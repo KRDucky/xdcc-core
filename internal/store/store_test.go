@@ -82,8 +82,8 @@ func TestResumeFromCheckpoint(t *testing.T) {
 	if res := w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer}); !res.Recorded || res.Durable != 25_000 {
 		t.Fatalf("%+v", res)
 	}
-	feed(w, data[25_000:30_000], 0, 1000) // written after D: untrusted on resume
-	close(w.Jobs())                       // the task ends: Checkpoint(Failure) records 30000
+	noErr(t, feed(w, data[25_000:30_000], 0, 1000)) // written after D: untrusted on resume
+	close(w.Jobs())                                 // the task ends: Checkpoint(Failure) records 30000
 	<-w.Exited()
 
 	w, acc, _ := e.begin(r)
@@ -142,7 +142,7 @@ func TestResumeMismatch(t *testing.T) {
 	data := content(5, 10_000)
 	r := e.req("m.bin", uint64(len(data)))
 	w, _, _ := e.begin(r)
-	feed(w, data[:5000], 0, 1000)
+	noErr(t, feed(w, data[:5000], 0, 1000))
 	close(w.Jobs())
 	<-w.Exited()
 	before := e.read("m.bin.xdccpart")
@@ -187,7 +187,7 @@ func TestHeldReasons(t *testing.T) {
 	e := newEnv(t)
 	r := e.req("h.bin", 1000)
 	w, _, _ := e.begin(r)
-	feed(w, content(6, 500), 0, 100)
+	noErr(t, feed(w, content(6, 500), 0, 100))
 	close(w.Jobs())
 	<-w.Exited()
 	side := e.read("h.bin.xdccmeta")
@@ -224,7 +224,7 @@ func TestHeldReasons(t *testing.T) {
 	})
 	t.Run("orphan", func(t *testing.T) {
 		reset()
-		os.Remove(filepath.Join(e.dir, "h.bin.xdccmeta"))
+		noErr(t, os.Remove(filepath.Join(e.dir, "h.bin.xdccmeta")))
 		e.mustHold(r, HeldOrphan)
 	})
 	t.Run("shorter", func(t *testing.T) {
@@ -239,7 +239,7 @@ func TestHeldReasons(t *testing.T) {
 	})
 	t.Run("partial missing", func(t *testing.T) {
 		reset()
-		os.Remove(filepath.Join(e.dir, "h.bin.xdccpart"))
+		noErr(t, os.Remove(filepath.Join(e.dir, "h.bin.xdccpart")))
 		e.mustHold(r, HeldPartialMissing)
 	})
 	t.Run("stale temp removed", func(t *testing.T) {
@@ -263,8 +263,8 @@ func TestAttacks(t *testing.T) {
 	t.Run("symlink partial", func(t *testing.T) {
 		e := newEnv(t)
 		outside := filepath.Join(t.TempDir(), "victim")
-		os.WriteFile(outside, []byte("secret"), 0o600)
-		os.Symlink(outside, filepath.Join(e.dir, "s.bin.xdccpart"))
+		noErr(t, os.WriteFile(outside, []byte("secret"), 0o600))
+		noErr(t, os.Symlink(outside, filepath.Join(e.dir, "s.bin.xdccpart")))
 		e.mustHold(e.req("s.bin", 10), HeldNotRegular)
 		if b, _ := os.ReadFile(outside); string(b) != "secret" {
 			t.Fatal("victim changed")
@@ -277,14 +277,14 @@ func TestAttacks(t *testing.T) {
 		close(w.Jobs())
 		<-w.Exited()
 		outside := filepath.Join(t.TempDir(), "victim")
-		os.WriteFile(outside, e.read("s.bin.xdccmeta"), 0o600)
-		os.Remove(filepath.Join(e.dir, "s.bin.xdccmeta"))
-		os.Symlink(outside, filepath.Join(e.dir, "s.bin.xdccmeta"))
+		noErr(t, os.WriteFile(outside, e.read("s.bin.xdccmeta"), 0o600))
+		noErr(t, os.Remove(filepath.Join(e.dir, "s.bin.xdccmeta")))
+		noErr(t, os.Symlink(outside, filepath.Join(e.dir, "s.bin.xdccmeta")))
 		e.mustHold(r, HeldCorruptSidecar)
 	})
 	t.Run("directory partial", func(t *testing.T) {
 		e := newEnv(t)
-		os.Mkdir(filepath.Join(e.dir, "d.bin.xdccpart"), 0o700)
+		noErr(t, os.Mkdir(filepath.Join(e.dir, "d.bin.xdccpart"), 0o700))
 		e.mustHold(e.req("d.bin", 10), HeldNotRegular)
 	})
 	t.Run("hard link", func(t *testing.T) {
@@ -293,14 +293,14 @@ func TestAttacks(t *testing.T) {
 		w, _, _ := e.begin(r)
 		close(w.Jobs())
 		<-w.Exited()
-		os.Link(filepath.Join(e.dir, "l.bin.xdccpart"), filepath.Join(e.dir, "elsewhere"))
+		noErr(t, os.Link(filepath.Join(e.dir, "l.bin.xdccpart"), filepath.Join(e.dir, "elsewhere")))
 		e.mustHold(r, HeldUnexpectedLinks)
 	})
 	t.Run("symlink final", func(t *testing.T) {
 		e := newEnv(t)
 		outside := filepath.Join(t.TempDir(), "victim")
-		os.WriteFile(outside, []byte("secret"), 0o600)
-		os.Symlink(outside, filepath.Join(e.dir, "f.bin"))
+		noErr(t, os.WriteFile(outside, []byte("secret"), 0o600))
+		noErr(t, os.Symlink(outside, filepath.Join(e.dir, "f.bin")))
 		data := content(7, 100)
 		res, sh := e.download("f.bin", data, Job{})
 		if KindOf(res.Err) != KindFinalExists {
@@ -320,9 +320,9 @@ func TestAttacks(t *testing.T) {
 		e := newEnv(t)
 		data := content(8, 1000)
 		w, _, sh := e.begin(e.req("w.bin", 1000))
-		feed(w, data, 0, 100)
+		noErr(t, feed(w, data, 0, 100))
 		// An attacker swaps the partial name for another file.
-		os.Rename(filepath.Join(e.dir, "w.bin.xdccpart"), filepath.Join(e.dir, "moved"))
+		noErr(t, os.Rename(filepath.Join(e.dir, "w.bin.xdccpart"), filepath.Join(e.dir, "moved")))
 		e.write("w.bin.xdccpart", []byte("evil"))
 		res := w.Do(Job{Kind: JobFinalize})
 		close(w.Jobs())
@@ -361,8 +361,8 @@ func TestConflictPolicies(t *testing.T) {
 	if len(rep.Entries) != 1 || rep.Entries[0].Row != RowConflict || rep.Entries[0].Held != HeldFinalConflict {
 		t.Fatalf("%+v", rep)
 	}
-	os.Remove(filepath.Join(e.dir, "c.bin.xdccpart"))
-	os.Remove(filepath.Join(e.dir, "c.bin.xdccmeta"))
+	noErr(t, os.Remove(filepath.Join(e.dir, "c.bin.xdccpart")))
+	noErr(t, os.Remove(filepath.Join(e.dir, "c.bin.xdccmeta")))
 
 	res, _ = e.download("c.bin", data, Job{Conflict: ConflictRename})
 	if res.Err != nil || res.Path != "c (2).bin" {
@@ -398,7 +398,7 @@ func TestDiskFull(t *testing.T) {
 func TestDiscard(t *testing.T) {
 	e := newEnv(t)
 	w, _, _ := e.begin(e.req("x.bin", 100))
-	feed(w, content(11, 50), 0, 10)
+	noErr(t, feed(w, content(11, 50), 0, 10))
 	if res := w.Do(Job{Kind: JobDiscard}); KindOf(res.Err) != KindInvalid {
 		t.Fatal("discard with an open gate")
 	}
@@ -427,7 +427,7 @@ func TestCancelBeforeFinalizeKeepsPartial(t *testing.T) {
 	e := newEnv(t)
 	data := content(12, 1000)
 	w, _, sh := e.begin(e.req("k.bin", 1000))
-	feed(w, data, 0, 100)
+	noErr(t, feed(w, data, 0, 100))
 	sh.Gate.Cancel(false, false)
 	res := w.Do(Job{Kind: JobFinalize})
 	close(w.Jobs())

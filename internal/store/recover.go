@@ -72,7 +72,9 @@ func (s *Store) Recover() RecoveryReport {
 		if !present || (err == nil && sc.Phase != PhaseFinalizing) {
 			continue
 		}
-		rep.Entries = append(rep.Entries, s.recoverOne(b))
+		if e, ok := s.recoverOne(b); ok {
+			rep.Entries = append(rep.Entries, e)
+		}
 	}
 	return rep
 }
@@ -98,26 +100,29 @@ func (s *Store) sidecars() ([]string, error) {
 	return out, nil
 }
 
-// recoverOne applies the §7.10 table to one finalizing sidecar.
-func (s *Store) recoverOne(base string) (e RecoveryEntry) {
+// recoverOne applies the §7.10 table to one finalizing sidecar. It reports
+// false, with no entry, when the sidecar is gone or no longer finalizing by
+// the time it is read here: another request or pass settled it after the
+// caller looked, and there is nothing to recover.
+func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 	e.Name = base
 	partial := base + suffixPartial
 	sc, present, err := s.fs.readSidecar(base + suffixSidecar)
 	switch {
 	case errors.Is(err, errSidecarVersion):
 		e.Held = HeldUnknownVersion
-		return e
+		return e, true
 	case errors.Is(err, errSidecarCorrupt):
 		e.Held = HeldCorruptSidecar
-		return e
+		return e, true
 	case err != nil:
 		e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, err // an I/O error reading it is row 6
-		return e
+		return e, true
 	case !present || sc.Phase != PhaseFinalizing:
-		return e
+		return RecoveryEntry{}, false
 	case sc.FinalName == nil || !validFinalName(base, *sc.FinalName):
 		e.Held = HeldCorruptSidecar
-		return e
+		return e, true
 	}
 	final := *sc.FinalName
 	e.Final = final
@@ -143,11 +148,11 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry) {
 				f.Close()
 				if errors.Is(err, unix.EWOULDBLOCK) {
 					e.Held = HeldBusy
-					return e
+					return e, true
 				}
 				e.Err = err
 				e.Row, e.Held = RowUnknown, HeldPublicationUnknown
-				return e
+				return e, true
 			}
 			defer f.Close()
 		}
@@ -198,7 +203,7 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry) {
 	default:
 		e.Row, e.Held = RowBothMissing, HeldPartialMissing
 	}
-	return e
+	return e, true
 }
 
 // republish is row 1: check length and digest, then repeat from F2.

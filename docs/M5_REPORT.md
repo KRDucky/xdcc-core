@@ -43,7 +43,7 @@
 ## Bugs found and fixed during M5
 
 1. **A swapped partial name could be published as ours.** F2 acts on names, so an attacker who renames the partial away and puts another file at its name would have had that file published and reported `Completed`. F2 now refuses to run unless P still holds this file's identity. After a successful rename or link, it confirms by lookup that N holds this file; anything else goes through the probe.
-2. **Inode reuse on ext4.** ext4 gives a freed inode number to the next file at once. After a crash, a replaced partial can therefore have the inode recorded in the sidecar's `file_id`, and recovery would treat it as ours. The sidecar now records `file_birth`, the `statx` birth time, and identity compares it whenever both sides have one. Without a birth time, row 1's SHA-256 check is the remaining defence when a digest was recorded.
+2. **Inode reuse on ext4.** ext4 gives a freed inode number to the next file at once. After a crash, a replaced partial can therefore have the inode recorded in the sidecar's `file_id`, and recovery would treat it as ours. The sidecar now records `file_birth`, the `statx` birth time, and identity requires equal birth times; a missing birth time matches only a missing one, never any birth time (second review of PR #9). Where the filesystem gives no birth time at all, row 1's SHA-256 check is the remaining defence when a digest was recorded.
 
 ## Choices made
 

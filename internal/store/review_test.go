@@ -4,6 +4,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -310,4 +311,170 @@ func TestFinalizeDeclinedPlanHasCause(t *testing.T) {
 			t.Fatalf("%+v", res)
 		}
 	})
+}
+
+// Regression tests for the second round of the PR #9 review.
+
+// TestRecoverSidecarSettledMeanwhile: a sidecar that is removed between the
+// scan and recoverOne's own read adds no entry to the report.
+func TestRecoverSidecarSettledMeanwhile(t *testing.T) {
+	e := newEnv(t)
+	finalizing(t, e, content(48, 2000))
+	release, entered := make(chan struct{}), make(chan struct{})
+	// The scan's read passes; recoverOne's read waits.
+	e.arm(Failpoint{Step: StepReadSidecar, Mode: FailBlock, Skip: 1, Times: 1, Release: release, Entered: entered})
+	done := make(chan RecoveryReport, 1)
+	go func() { done <- e.s.Recover() }()
+	<-entered
+	noErr(t, os.Remove(filepath.Join(e.dir, "c.bin.xdccmeta")))
+	close(release)
+	if rep := <-done; len(rep.Entries) != 0 || rep.ScanErr != nil {
+		t.Fatalf("%+v", rep)
+	}
+}
+
+// TestIdentityBirthNotWildcard: an unknown birth time matches only an
+// unknown birth time, so a reused inode number is not taken for the file.
+func TestIdentityBirthNotWildcard(t *testing.T) {
+	cases := []struct {
+		recorded, current int64
+		want              bool
+	}{{0, 0, true}, {5, 5, true}, {0, 5, false}, {5, 0, false}, {5, 6, false}}
+	for _, c := range cases {
+		id := identity{dev: 1, ino: 2, birth: c.recorded}
+		if got := id.is(fileInfo{dev: 1, ino: 2, birth: c.current}); got != c.want {
+			t.Errorf("recorded birth %d, current %d: %v", c.recorded, c.current, got)
+		}
+	}
+
+	// A sidecar with no birth time, for a partial whose filesystem gives one:
+	// recovery cannot confirm the file and must not publish it.
+	e := newEnv(t)
+	data := content(49, 2000)
+	finalizing(t, e, data)
+	f, err := os.Open(filepath.Join(e.dir, "c.bin.xdccpart"))
+	noErr(t, err)
+	info, err := fstat(f)
+	f.Close()
+	noErr(t, err)
+	if info.birth == 0 {
+		t.Skip("the test directory's filesystem gives no birth time")
+	}
+	sc, present, err := e.s.fs.readSidecar("c.bin.xdccmeta")
+	if err != nil || !present || sc.FileBirth == nil {
+		t.Fatalf("sidecar %+v %v %v", sc, present, err)
+	}
+	sc.FileBirth = nil
+	e.write("c.bin.xdccmeta", sc.encode())
+	rep := e.s.Recover()
+	if len(rep.Entries) != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	if en := rep.Entries[0]; en.Row != RowUnknown || en.Held != HeldPublicationUnknown || en.Published {
+		t.Fatalf("%+v", en)
+	}
+	if e.exists("c.bin") || !e.exists("c.bin.xdccpart") || !e.exists("c.bin.xdccmeta") {
+		t.Fatalf("acted on an unconfirmed file: %v", names(e.listing()))
+	}
+}
+
+// TestFinalizeNotClaimedKeepsPartialPrivate: a partial left behind after F0
+// gets its private mode back, whether finalisation lost the gate to a cancel
+// or F0 itself failed.
+func TestFinalizeNotClaimedKeepsPartialPrivate(t *testing.T) {
+	mode := func(t *testing.T, e *env, n string) os.FileMode {
+		t.Helper()
+		fi, err := os.Stat(filepath.Join(e.dir, n))
+		noErr(t, err)
+		return fi.Mode().Perm()
+	}
+	t.Run("cancelled during F0", func(t *testing.T) {
+		e := newEnv(t)
+		w, _, sh := e.begin(e.req("q.bin", 1000))
+		noErr(t, feed(w, content(50, 1000), 0, 100))
+		release, entered := make(chan struct{}), make(chan struct{})
+		e.arm(Failpoint{Step: StepF0, Mode: FailBlock, Release: release, Entered: entered})
+		done := make(chan Result, 1)
+		go func() { done <- w.Do(Job{Kind: JobFinalize}) }()
+		<-entered
+		if d := sh.Gate.Cancel(false, false); d != machine.CancelAccepted {
+			t.Fatalf("cancel %v", d)
+		}
+		close(release) // F0 runs its chmod, then loses the gate
+		res := <-done
+		close(w.Jobs())
+		<-w.Exited()
+		if res.Claimed || res.Err != nil || e.exists("q.bin") {
+			t.Fatalf("%+v", res)
+		}
+		if m := mode(t, e, "q.bin.xdccpart"); m != partialMode {
+			t.Fatalf("partial mode %o, want %o", m, partialMode)
+		}
+	})
+	t.Run("F0 failed", func(t *testing.T) {
+		e := newEnv(t)
+		w, _, _ := e.begin(e.req("q.bin", 1000))
+		noErr(t, feed(w, content(51, 1000), 0, 100))
+		e.arm(Failpoint{Step: StepF0, Mode: FailAfter, Err: syscall.EIO})
+		res := w.Do(Job{Kind: JobFinalize})
+		close(w.Jobs())
+		<-w.Exited()
+		if res.Claimed || KindOf(res.Err) != KindDurability || e.exists("q.bin") {
+			t.Fatalf("%+v", res)
+		}
+		if m := mode(t, e, "q.bin.xdccpart"); m != partialMode {
+			t.Fatalf("partial mode %o, want %o", m, partialMode)
+		}
+	})
+}
+
+// TestNoJobsAfterDiscard: once discard has deleted the files, no later job,
+// and not the exit checkpoint, may write a sidecar with no partial.
+func TestNoJobsAfterDiscard(t *testing.T) {
+	e := newEnv(t)
+	r := e.req("y.bin", 1000)
+	data := content(52, 1000)
+	w, _, sh := e.begin(r)
+	noErr(t, feed(w, data[:500], 0, 100))
+	sh.Gate.Close(true)
+	if res := w.Do(Job{Kind: JobDiscard}); res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if res := w.Do(Job{Kind: JobChunk, Data: data[500:600]}); KindOf(res.Err) != KindClosed || !errors.Is(res.Err, errDiscarded) {
+		t.Fatalf("chunk after discard: %+v", res)
+	}
+	if res := w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer}); KindOf(res.Err) != KindClosed || res.Recorded {
+		t.Fatalf("checkpoint after discard: %+v", res)
+	}
+	close(w.Jobs())
+	<-w.Exited()
+	if l := e.listing(); len(l) != 0 {
+		t.Fatalf("left behind: %v", names(l))
+	}
+	// The name is free: a new request starts again.
+	w, acc, _ := e.begin(r)
+	close(w.Jobs())
+	<-w.Exited()
+	if acc.D != 0 || acc.E != 0 {
+		t.Fatalf("%+v", acc)
+	}
+}
+
+// TestWrappedStoreErrorMessage: a storage error inside another wrapper is
+// named once in the message, with the wrapper's context kept.
+func TestWrappedStoreErrorMessage(t *testing.T) {
+	inner := &Error{Kind: KindDurability, Op: "CP4", Err: syscall.EIO}
+	got := ioError("begin", &os.PathError{Op: "x", Path: "p", Err: inner}).Error()
+	if want := "store: begin: x p: store: CP4: durability failed: " + syscall.EIO.Error(); got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	h := ioError("begin", fmt.Errorf("recover: %w", held("lock", HeldBusy))).Error()
+	if want := "store: begin: recover: store: lock: held (busy)"; h != want {
+		t.Fatalf("%q, want %q", h, want)
+	}
+	// A wrapper of another kind still names its own kind.
+	d := (&Error{Kind: KindFinalExists, Op: "F2", Err: &Error{Kind: KindIO, Op: "F2", Err: syscall.EIO}}).Error()
+	if want := "store: F2: final name exists: store: F2: I/O error: " + syscall.EIO.Error(); d != want {
+		t.Fatalf("%q, want %q", d, want)
+	}
 }

@@ -25,6 +25,9 @@ const (
 // DefaultMode is the final permission of a published file (SECURITY.md §6).
 const DefaultMode os.FileMode = 0o640
 
+// partialMode is the permission of a partial until F0 gives it the final one.
+const partialMode = 0o600
+
 // Options configures a Store.
 type Options struct {
 	// Mode is the final permission. Execute bits are always cleared.
@@ -125,8 +128,16 @@ func (s *Store) sidecarIdentity(sc Sidecar) (identity, bool) {
 	return id, true
 }
 
+// is reports whether i is the file with this identity. Birth times must be
+// equal, and an unknown birth (0) is not a wildcard: it matches only a file
+// whose birth is also unknown. A sidecar written on a filesystem without
+// statx birth times still resumes there, where every lookup gives 0 too. A
+// recorded birth with none now, or none recorded with one now, means the
+// identity cannot be confirmed; a reused inode number must never pass for
+// the original file, so recovery then holds the partial as publication
+// unknown for the host to decide.
 func (id identity) is(i fileInfo) bool {
-	return id.dev == i.dev && id.ino == i.ino && (id.birth == 0 || i.birth == 0 || id.birth == i.birth)
+	return id.dev == i.dev && id.ino == i.ino && id.birth == i.birth
 }
 
 // ProbeResult is the publication probe's classification (ARCHITECTURE.md §6).
@@ -238,7 +249,7 @@ func (s *Store) Begin(req Request, sh *Shared) (*Worker, machine.Accounting, err
 	base := req.base()
 	sc, scPresent, scErr := s.fs.readSidecar(base + suffixSidecar)
 	if scErr == nil && scPresent && sc.Phase == PhaseFinalizing {
-		entry := s.recoverOne(base)
+		entry, _ := s.recoverOne(base) // nothing to recover leaves an empty entry
 		if entry.Held != HeldNone {
 			return nil, machine.Accounting{}, held("begin", entry.Held)
 		}
@@ -276,7 +287,7 @@ func (s *Store) Begin(req Request, sh *Shared) (*Worker, machine.Accounting, err
 // durable_offset 0 through CP3 to CP6, before any data (§7.9 "Creation").
 func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, error) {
 	base := req.base()
-	part, err := s.fs.open(StepCreate, base+suffixPartial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	part, err := s.fs.open(StepCreate, base+suffixPartial, os.O_RDWR|os.O_CREATE|os.O_EXCL, partialMode)
 	if err != nil {
 		if errors.Is(err, unix.EEXIST) {
 			return nil, machine.Accounting{}, held("create", HeldBusy) // another request created it first

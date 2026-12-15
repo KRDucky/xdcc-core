@@ -166,3 +166,12 @@ func mustEqual(t *testing.T, got, want []byte) {
 		t.Fatalf("content differs: %d bytes, want %d", len(got), len(want))
 	}
 }
+
+// noErr fails the test at once on a setup error, so a failed setup is never
+// reported as the behaviour under test.
+func noErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

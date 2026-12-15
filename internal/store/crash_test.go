@@ -133,7 +133,7 @@ func finalizing(t *testing.T, e *env, data []byte) {
 	e.arm(Failpoint{Step: StepF2Rename, Mode: FailCrash})
 	e.arm(Failpoint{Step: StepF2Link, Mode: FailCrash})
 	w, _, _ := e.begin(e.req("c.bin", uint64(len(data))))
-	feed(w, data, 0, 1000)
+	noErr(t, feed(w, data, 0, 1000))
 	sum := sha256.Sum256(data)
 	w.Do(Job{Kind: JobFinalize, SHA256: &sum})
 	close(w.Jobs())

@@ -807,6 +807,10 @@ type dmRun struct {
 	owner               string
 	unresolvedListed    bool
 	touchedWhileUnknown []string
+	// noCAS models a gate whose close ignores a claim, to show that the
+	// discard check can fire (TestDMDiscardNeedsClosedGate). The real gate
+	// is machine.Gate: it leaves open at most once, by CAS.
+	noCAS bool
 }
 
 func dmNewRun(f2 string, sight []string, rename bool) *dmRun {
@@ -944,9 +948,21 @@ func dmPReconcile(r *dmRun) {
 	}
 }
 
+// closeGate is machine.Gate.Close, which shutdown (AfterTaskExit) and the
+// host's CancelAndDiscard (Gate.Cancel) both call: open to closed only. A run
+// starts claimed, so it never closes, which is why no discard may happen.
+func (r *dmRun) closeGate() {
+	if r.gate == "open" || r.noCAS {
+		r.gate = "closed"
+	}
+}
+
 // dmPShutdown ports p_shutdown: at the deadline a final pass has run, the
-// reconciler stops, and the report is written.
+// reconciler stops, and the report is written. Unlike the Python, it also
+// tries to close the gate, as the supervisor does when the task exits; with a
+// real gate this changes nothing, so the printed numbers stand.
 func dmPShutdown(r *dmRun) {
+	r.closeGate()
 	if r.outcome == "" && dmOrderP[r.ledger] >= dmOrderP["published"] {
 		r.commit("Completed")
 	}
@@ -971,9 +987,13 @@ func dmMayRepublish(r *dmRun) bool {
 }
 
 // dmPHost ports p_host: the host tries discard and retry at this point.
-// Neither may touch an unknown file.
+// Neither may touch an unknown file. The discard is CancelAndDiscard: it
+// closes the gate if it can, and Worker.discard runs only on a closed gate.
+// The Python checks may_discard without the close, so the check could never
+// fire there.
 func dmPHost(r *dmRun) {
 	if r.outcome == "" {
+		r.closeGate()
 		if dmMayDiscard(r) {
 			r.touchedWhileUnknown = append(r.touchedWhileUnknown, "discard")
 		}
@@ -1006,9 +1026,12 @@ func dmPCheck(r *dmRun) []string {
 		if r.ledger == "intent" && r.workerEnded {
 			problems = append(problems, "F2 never started, but no outcome")
 		}
-		if len(r.touchedWhileUnknown) > 0 {
-			problems = append(problems, "acted on files while publication was unknown")
-		}
+	}
+	// Checked whatever the final outcome: a discard or republish made while
+	// publication was unknown is unsafe even if a later probe settles it.
+	// The Python checks it only for runs that end unresolved.
+	if len(r.touchedWhileUnknown) > 0 {
+		problems = append(problems, "acted on files while publication was unknown")
 	}
 	return problems
 }
@@ -1180,7 +1203,9 @@ func TestDMPublicationProbeCases(t *testing.T) {
 
 // dmExploreProbes ports explore_probes: worker, reconciler, and shutdown in
 // every order, for every F2 result and lookup schedule.
-func dmExploreProbes(t *testing.T, rename bool) (seen, bad, writes int, tally map[string]int) {
+// noCAS replaces the gate with one whose close ignores a claim; discards
+// counts the runs where a discard was allowed while publication was unknown.
+func dmExploreProbes(t *testing.T, rename, noCAS bool) (seen, bad, writes, discards int, tally map[string]int) {
 	work := []string{"F2start", "F2effect", "F2return", "commit"}
 	others := [][]dmEv{
 		{{"r", "attempt"}, {"r", "attempt"}, {"s", "deadline"}},
@@ -1212,6 +1237,7 @@ func dmExploreProbes(t *testing.T, rename bool) (seen, bad, writes int, tally ma
 						for _, rest := range others {
 							for _, order := range dmInterleavings(steps, rest) {
 								r := dmNewRun(f2, sight, rename)
+								r.noCAS = noCAS
 								for _, e := range order {
 									switch e.who {
 									case "w":
@@ -1240,8 +1266,13 @@ func dmExploreProbes(t *testing.T, rename bool) (seen, bad, writes int, tally ma
 								if len(problems) > 0 {
 									bad++
 								}
+								if slices.Contains(r.touchedWhileUnknown, "discard") {
+									discards++
+								}
 								for _, x := range problems {
-									t.Logf("VIOLATION %s %s %v %s %v", x, f2, sight, ft.mode, order)
+									if !noCAS {
+										t.Logf("VIOLATION %s %s %v %s %v", x, f2, sight, ft.mode, order)
+									}
 								}
 								key := r.outcome
 								if key == "" {
@@ -1259,7 +1290,7 @@ func dmExploreProbes(t *testing.T, rename bool) (seen, bad, writes int, tally ma
 			}
 		}
 	}
-	return seen, bad, writes, tally
+	return seen, bad, writes, discards, tally
 }
 
 // TestDMProbeInterleavings ports "Exhaustive interleavings: F2 result, lookup
@@ -1278,10 +1309,25 @@ func TestDMProbeInterleavings(t *testing.T) {
 		name   string
 		rename bool
 	}{{"rename path", true}, {"hard-link path", false}} {
-		seen, bad, writes, tally := dmExploreProbes(t, c.rename)
-		if seen != 60160 || bad != 0 || writes != 0 || !maps.Equal(tally, want) {
-			t.Errorf("%s: %d interleavings, %d violations, %d probe jobs changed a name, %v; want 60160, 0, 0, %v",
-				c.name, seen, bad, writes, tally, want)
+		seen, bad, writes, discards, tally := dmExploreProbes(t, c.rename, false)
+		if seen != 60160 || bad != 0 || writes != 0 || discards != 0 || !maps.Equal(tally, want) {
+			t.Errorf("%s: %d interleavings, %d violations, %d probe jobs changed a name, %d discards, %v; want 60160, 0, 0, 0, %v",
+				c.name, seen, bad, writes, discards, tally, want)
+		}
+	}
+}
+
+// TestDMDiscardNeedsClosedGate shows that the discard check in dmPHost is
+// live: with a gate whose close ignores the claim, the host's discard runs
+// while publication is unknown and the exploration reports it. With the real
+// gate (TestDMProbeInterleavings) the claim keeps the gate from closing and
+// no discard happens. This is not in the Python, which prints no such line.
+func TestDMDiscardNeedsClosedGate(t *testing.T) {
+	for _, rename := range []bool{true, false} {
+		seen, bad, _, discards, _ := dmExploreProbes(t, rename, true)
+		if seen != 60160 || discards == 0 || bad < discards {
+			t.Errorf("rename %v: %d interleavings, %d violations, %d discards while unknown; want 60160 and discards reported",
+				rename, seen, bad, discards)
 		}
 	}
 }

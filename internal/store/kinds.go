@@ -84,9 +84,15 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
-	s := "store: " + e.Op + ": " + e.Kind.String()
-	if e.Kind == KindHeld {
-		s += " (" + e.Held.String() + ")"
+	s := "store: " + e.Op
+	// A cause that wraps a storage error of the same kind and held reason
+	// already names them; saying them again would repeat its text.
+	var inner *Error
+	if e.Err == nil || !errors.As(e.Err, &inner) || inner.Kind != e.Kind || inner.Held != e.Held {
+		s += ": " + e.Kind.String()
+		if e.Kind == KindHeld {
+			s += " (" + e.Held.String() + ")"
+		}
 	}
 	if e.Err != nil {
 		s += ": " + e.Err.Error()

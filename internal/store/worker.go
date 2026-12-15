@@ -106,10 +106,11 @@ type Worker struct {
 	sc   Sidecar // the last sidecar made durable
 	acc  machine.Accounting
 
-	poisoned bool // a sync failed: nothing after D is trusted, ever (INV-19)
-	ended    bool // the attempt ended: chunk jobs are dropped
-	crashed  bool
-	dirSync  bool
+	poisoned  bool // a sync failed: nothing after D is trusted, ever (INV-19)
+	ended     bool // the attempt ended: chunk jobs are dropped
+	crashed   bool
+	discarded bool // the partial and sidecar are deleted: every later job is refused
+	dirSync   bool
 
 	jobs   chan Job
 	exited chan Exit
@@ -156,7 +157,7 @@ func (w *Worker) run() {
 			j.Reply <- r
 		}
 	}
-	if !w.crashed {
+	if !w.crashed && !w.discarded { // a checkpoint would recreate a discarded sidecar
 		w.checkpoint(machine.TriggerFailure)
 	}
 	w.release()
@@ -177,6 +178,11 @@ func (w *Worker) do(j Job) Result {
 	if w.crashed {
 		return w.result(j.Kind, &Error{Kind: KindClosed, Op: j.Kind.String(), Err: errCrash})
 	}
+	if w.discarded {
+		// A chunk or checkpoint now would write a sidecar with no partial,
+		// which every later request would hold as partial missing.
+		return w.result(j.Kind, &Error{Kind: KindClosed, Op: j.Kind.String(), Err: errDiscarded})
+	}
 	var r Result
 	switch j.Kind {
 	case JobChunk:
@@ -194,7 +200,9 @@ func (w *Worker) do(j Job) Result {
 	case JobFinalize:
 		r = w.finalize(j)
 	case JobDiscard:
-		r = w.result(j.Kind, w.discard())
+		err := w.discard()
+		w.discarded = err == nil
+		r = w.result(j.Kind, err)
 	default:
 		r = w.result(j.Kind, &Error{Kind: KindInvalid, Op: "job"})
 	}
@@ -371,11 +379,18 @@ func (w *Worker) finalize(j Job) Result {
 		return ignoringEINTR(func() error { return unix.Fsync(int(w.part.Fd())) })
 	})
 	if err != nil {
+		if !errors.Is(err, errCrash) {
+			w.restorePrivate()
+		}
 		r.Err = w.syncFailed("F0", err)
 		return r
 	}
-	// G: claim the gate. Losing to Cancel means doing nothing at all.
+	// G: claim the gate. Losing to Cancel means publishing nothing, and the
+	// partial that stays behind gets its private mode back from F0.
 	if _, ok := w.sh.Gate.Claim(); !ok {
+		if err := w.restorePrivate(); err != nil {
+			r.Err = ioError("F0", err)
+		}
 		return r
 	}
 	r.Claimed = true
@@ -430,6 +445,16 @@ func (w *Worker) finalize(j Job) Result {
 		return r
 	}
 }
+
+// restorePrivate gives an unpublished partial back the mode it is created
+// with, undoing F0's chmod, so a partial that stays behind after a cancelled
+// or failed finalisation is not readable by the group.
+func (w *Worker) restorePrivate() error {
+	return w.part.Chmod(partialMode)
+}
+
+// errDiscarded refuses a job sent after a successful discard.
+var errDiscarded = errors.New("the transfer was discarded")
 
 // Reasons the F1 checkpoint plan declines to advance without an error.
 var (
