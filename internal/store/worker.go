@@ -85,13 +85,13 @@ type Result struct {
 	MD5    [16]byte
 	CRC32  uint32
 	// JobFinalize
-	Claimed bool   // false: the gate was closed first and nothing was done
+	Claimed bool   // false: the gate was closed first and nothing was done, or the job panicked (read the ledger)
 	Path    string // the published name
 }
 
 // Exit describes how a worker ended.
 type Exit struct {
-	Panicked bool
+	Panicked bool // a job or the exit checkpoint panicked
 	Crashed  bool // a FailCrash failpoint stopped it
 }
 
@@ -110,6 +110,7 @@ type Worker struct {
 	ended     bool // the attempt ended: chunk jobs are dropped
 	crashed   bool
 	discarded bool // the partial and sidecar are deleted: every later job is refused
+	panicked  bool // a job panicked: no state is trusted, every later job is refused
 	dirSync   bool
 
 	jobs   chan Job
@@ -132,6 +133,8 @@ func (w *Worker) start() { go w.run() }
 func (w *Worker) Jobs() chan<- Job { return w.jobs }
 
 // Exited receives one Exit when the worker has stopped and released its lock.
+// After a job panics it is sent at once, without waiting for the job channel
+// to close; the worker then only answers later jobs as closed.
 func (w *Worker) Exited() <-chan Exit { return w.exited }
 
 // Do submits j and waits for its result. It is for callers that own the job
@@ -144,23 +147,55 @@ func (w *Worker) Do(j Job) Result {
 }
 
 func (w *Worker) run() {
+	sent := false
 	defer func() {
-		if r := recover(); r != nil {
+		if r := recover(); r != nil { // a panic outside a job: the exit checkpoint
 			w.exit.Panicked = true
 			w.release()
 		}
-		w.exited <- w.exit
+		if !sent {
+			w.exited <- w.exit
+		}
 	}()
 	for j := range w.jobs {
-		r := w.do(j)
+		r := w.runJob(j)
 		if j.Reply != nil {
 			j.Reply <- r
 		}
+		if w.panicked && !sent {
+			// Release the lock and report the exit now, as a panic that
+			// ended the goroutine would, but keep receiving: every later job
+			// is answered as closed, so no caller in Do waits forever.
+			w.release()
+			w.exited <- w.exit
+			sent = true
+		}
 	}
-	if !w.crashed && !w.discarded { // a checkpoint would recreate a discarded sidecar
+	// A checkpoint would recreate a discarded sidecar, and after a panic
+	// nothing the worker holds is trusted enough to record.
+	if !w.crashed && !w.discarded && !w.panicked {
 		w.checkpoint(machine.TriggerFailure)
 	}
 	w.release()
+}
+
+// errPanicked is the cause of the error a panicking job returns, and of every
+// later job's refusal.
+var errPanicked = errors.New("the storage worker panicked")
+
+// runJob runs j and turns a panic in it into a KindInternal result, so the
+// job's caller is answered. The worker is then poisoned for good: the panic
+// may have left the accounting, the sidecar record or the descriptor half
+// updated, so no later job, and not the exit checkpoint, acts on them.
+func (w *Worker) runJob(j Job) (r Result) {
+	defer func() {
+		if p := recover(); p != nil {
+			w.panicked, w.ended = true, true
+			w.exit.Panicked = true
+			r = w.result(j.Kind, &Error{Kind: KindInternal, Op: j.Kind.String(), Err: fmt.Errorf("%w: %v", errPanicked, p)})
+		}
+	}()
+	return w.do(j)
 }
 
 func (w *Worker) release() {
@@ -177,6 +212,9 @@ func (w *Worker) result(k JobKind, err error) Result {
 func (w *Worker) do(j Job) Result {
 	if w.crashed {
 		return w.result(j.Kind, &Error{Kind: KindClosed, Op: j.Kind.String(), Err: errCrash})
+	}
+	if w.panicked {
+		return w.result(j.Kind, &Error{Kind: KindClosed, Op: j.Kind.String(), Err: errPanicked})
 	}
 	if w.discarded {
 		// A chunk or checkpoint now would write a sidecar with no partial,
@@ -395,7 +433,12 @@ func (w *Worker) finalize(j Job) Result {
 	}
 	r.Claimed = true
 	w.sh.Ledger.Advance(machine.LedgerClaimed)
+	// fail ends a claimed finalisation that did not publish: F1 failed, or F2
+	// is conclusively not published (Absent, or Different with no rename
+	// left). The partial stays at P, so it gets its private mode back from
+	// F0. This is best effort: r.Err already says why the job failed.
 	fail := func(kind machine.ErrorKind, intent bool, err error) Result {
+		w.restorePrivate()
 		r.Err = err
 		w.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
 			Retry: machine.Classify(kind), IntentPersisted: intent})

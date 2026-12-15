@@ -424,7 +424,7 @@ So a goroutine having ended, or having been cancelled, tells you nothing about a
 | State owned | File handles, advisory lock, sidecar, `V`, `W`, `D`, poison flag |
 | Transfer task ends | The transfer task is the only sender on the job channel, and closes it in a deferred call, so it closes on return or panic. Closing cannot interrupt a running job. The worker finishes the queued jobs, since a closed channel still yields its buffered items, then runs `Checkpoint(Failure)`, releases the lock, and exits. |
 | Client shutdown | There is no runtime to drop. `Shutdown` stops waiting at its deadline, and a worker still in a job keeps running while the process lives, listed in `StorageBusy`. |
-| Panic in the worker | Recovered by its top-level deferred function, which sends the exit signal. The supervisor then reads the ledger ("After the worker exits"). |
+| Panic in the worker | A panic in a job is recovered around that job: the job's caller gets an `Internal` error naming the panic, the worker releases its lock and sends the exit signal at once, and it answers every later job as closed, without an exit checkpoint, since nothing it holds is trusted after the panic. A panic outside a job is recovered by the top-level deferred function, which sends the exit signal. The supervisor then reads the ledger ("After the worker exits"). |
 | Process exit | `main` returning, `os.Exit`, or a signal stops the worker at an arbitrary point. This is a process crash, and §7.9 and §7.10 recovery applies. |
 | A second transfer on the partial | Refused while the lock is held, as `Held(Busy)` |
 

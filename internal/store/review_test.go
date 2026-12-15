@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/KRDucky/xdcc-core/internal/machine"
 	"github.com/KRDucky/xdcc-core/policy"
@@ -476,5 +477,180 @@ func TestWrappedStoreErrorMessage(t *testing.T) {
 	d := (&Error{Kind: KindFinalExists, Op: "F2", Err: &Error{Kind: KindIO, Op: "F2", Err: syscall.EIO}}).Error()
 	if want := "store: F2: final name exists: store: F2: I/O error: " + syscall.EIO.Error(); d != want {
 		t.Fatalf("%q, want %q", d, want)
+	}
+}
+
+// Regression tests for the third round of the PR #9 review.
+
+// doWithin runs w.Do(j), failing the test if no result arrives in time, so a
+// lost reply fails instead of hanging the test binary.
+func doWithin(t *testing.T, w *Worker, j Job) Result {
+	t.Helper()
+	done := make(chan Result, 1)
+	go func() { done <- w.Do(j) }()
+	select {
+	case r := <-done:
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%v job: no reply", j.Kind)
+		return Result{}
+	}
+}
+
+// TestJobPanicAnswersCaller: a job that panics answers its caller with an
+// internal error, the worker exits at once and releases its lock, and every
+// later job is refused as closed instead of blocking its caller.
+func TestJobPanicAnswersCaller(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		step Step
+		job  func(data []byte) Job
+	}{
+		{"chunk", StepWrite, func(data []byte) Job { return Job{Kind: JobChunk, Data: data[500:600]} }},
+		{"verify", StepRead, func([]byte) Job { return Job{Kind: JobVerify} }},
+		{"finalize", StepF2Rename, func([]byte) Job { return Job{Kind: JobFinalize} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			r := e.req("p.bin", 1000)
+			data := content(60, 1000)
+			w, _, _ := e.begin(r)
+			noErr(t, feed(w, data[:500], 0, 100))
+			if res := w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer}); res.Err != nil || !res.Recorded {
+				t.Fatalf("checkpoint: %+v", res)
+			}
+			if c.name != "chunk" {
+				noErr(t, feed(w, data, 500, 100))
+			}
+			e.arm(Failpoint{Step: c.step, Mode: FailPanic, Times: 1})
+			res := doWithin(t, w, c.job(data))
+			if KindOf(res.Err) != KindInternal || !errors.Is(res.Err, errPanicked) ||
+				!strings.Contains(res.Err.Error(), "injected panic") {
+				t.Fatalf("panicking job: %+v", res)
+			}
+			// The exit is reported without closing the job channel.
+			select {
+			case ex := <-w.Exited():
+				if !ex.Panicked || ex.Crashed {
+					t.Fatalf("%+v", ex)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("no exit after the panic")
+			}
+			// More jobs than the queue holds: each is answered, none blocks.
+			for range JobQueue + 2 {
+				if res := doWithin(t, w, Job{Kind: JobChunk, Data: data[600:700]}); KindOf(res.Err) != KindClosed || !errors.Is(res.Err, errPanicked) {
+					t.Fatalf("job after the panic: %+v", res)
+				}
+			}
+			close(w.Jobs())
+			if e.exists("p.bin") {
+				t.Fatal("published after a panic")
+			}
+			sc, present, err := e.s.fs.readSidecar("p.bin.xdccmeta")
+			if err != nil || !present {
+				t.Fatalf("sidecar: present %v, err %v", present, err)
+			}
+			if c.name == "finalize" {
+				// F1 recorded the intent before F2 panicked; the lock is
+				// released, so recovery can take the partial.
+				f, err := os.Open(filepath.Join(e.dir, "p.bin.xdccpart"))
+				noErr(t, err)
+				defer f.Close()
+				if sc.Phase != PhaseFinalizing || unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+					t.Fatalf("sidecar %+v, or the lock is still held", sc)
+				}
+				return
+			}
+			// No exit checkpoint ran: the sidecar still says D = 500, and the
+			// lock is released, so the request resumes from there.
+			if sc.DurableOffset != 500 {
+				t.Fatalf("sidecar %+v", sc)
+			}
+			w2, acc, _ := e.begin(r)
+			close(w2.Jobs())
+			<-w2.Exited()
+			if acc.D != 500 {
+				t.Fatalf("%+v", acc)
+			}
+		})
+	}
+}
+
+// TestCreateLockFailureLeavesNothing: when the lock fails right after the
+// exclusive create, the new partial is removed, so the next request creates
+// it again instead of holding it as an orphan. A crash leaves it.
+func TestCreateLockFailureLeavesNothing(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mode FailMode
+	}{{"before", FailBefore}, {"after", FailAfter}} { // after: the lock was taken
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.arm(Failpoint{Step: StepLock, Mode: c.mode, Err: syscall.EIO, Times: 1})
+			r := e.req("lk.bin", 1000)
+			if _, _, err := e.s.Begin(r, &Shared{}); KindOf(err) != KindIO || !errors.Is(err, syscall.EIO) {
+				t.Fatalf("begin: %v", err)
+			}
+			if got := names(e.listing()); len(got) != 0 {
+				t.Fatalf("left behind: %v", got)
+			}
+			w, acc, _ := e.begin(r)
+			close(w.Jobs())
+			<-w.Exited()
+			if acc.E != 0 || acc.D != 0 {
+				t.Fatalf("%+v", acc)
+			}
+		})
+	}
+	t.Run("crash", func(t *testing.T) {
+		e := newEnv(t)
+		e.arm(Failpoint{Step: StepLock, Mode: FailCrash, Times: 1})
+		if _, _, err := e.s.Begin(e.req("lk.bin", 1000), &Shared{}); !errors.Is(err, errCrash) {
+			t.Fatalf("begin: %v", err)
+		}
+		if !e.exists("lk.bin.xdccpart") {
+			t.Fatal("a simulated crash removed the partial")
+		}
+	})
+}
+
+// TestFinalizeFailureKeepsPartialPrivate: a claimed finalisation that fails
+// without publishing (F1 failed, F2 absent, F2 different) leaves the partial
+// with its private mode, not the final mode F0 gave it.
+func TestFinalizeFailureKeepsPartialPrivate(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(e *env)
+		kind  ErrorKind
+	}{
+		{"F1 failed", func(e *env) {
+			e.arm(Failpoint{Step: StepCP3, Mode: FailBefore, Err: syscall.EIO, Times: 1})
+		}, KindIO},
+		{"F2 absent", func(e *env) {
+			e.arm(Failpoint{Step: StepF2Rename, Mode: FailBefore, Err: syscall.EIO, Times: 1})
+		}, KindIO},
+		{"F2 different", func(e *env) { e.write("fp.bin", []byte("someone else's")) }, KindFinalExists},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			w, _, sh := e.begin(e.req("fp.bin", 1000))
+			noErr(t, feed(w, content(61, 1000), 0, 100))
+			c.setup(e)
+			res := w.Do(Job{Kind: JobFinalize})
+			close(w.Jobs())
+			<-w.Exited()
+			if !res.Claimed || res.Path != "" || KindOf(res.Err) != c.kind {
+				t.Fatalf("%+v", res)
+			}
+			if o, ok := sh.Outcome.Load(); !ok || o.Kind != machine.TerminalFailed {
+				t.Fatalf("outcome %+v %v", o, ok)
+			}
+			fi, err := os.Stat(filepath.Join(e.dir, "fp.bin.xdccpart"))
+			noErr(t, err)
+			if m := fi.Mode().Perm(); m != partialMode {
+				t.Fatalf("partial mode %o, want %o", m, partialMode)
+			}
+		})
 	}
 }

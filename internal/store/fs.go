@@ -63,6 +63,7 @@ const (
 	FailAfter                  // act, then return Err: an error after the operation acted
 	FailCrash                  // stop as a killed process would, before acting
 	FailBlock                  // wait until Release is closed, then act
+	FailPanic                  // panic before acting: a bug in the worker
 )
 
 // Failpoint injects one failure. Skip lets the first Skip hits pass; Times
@@ -131,6 +132,8 @@ func (f *failpoints) do(s Step, op func() error) error {
 		return p.Err
 	case FailCrash:
 		return errCrash
+	case FailPanic:
+		panic("store: injected panic at " + s.String())
 	case FailBlock:
 		if p.Entered != nil {
 			p.once.Do(func() { close(p.Entered) })

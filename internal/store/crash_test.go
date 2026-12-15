@@ -537,8 +537,10 @@ func TestSyncFailureThenEveryTrigger(t *testing.T) {
 				e := newEnv(t)
 				data := content(26, 4000)
 				w, _, sh := e.begin(e.req("s.bin", 4000))
-				feed(w, data[:1000], 0, 500)
-				w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer})
+				noErr(t, feed(w, data[:1000], 0, 500))
+				if r := w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer}); r.Err != nil || !r.Recorded {
+					t.Fatalf("first checkpoint: %+v", r)
+				}
 				e.arm(Failpoint{Step: step, Mode: FailBefore, Err: syscall.EIO, Times: 1})
 				w.feedRaw(data[1000:2000])
 				r := w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer})
@@ -559,7 +561,15 @@ func TestSyncFailureThenEveryTrigger(t *testing.T) {
 				close(w.Jobs())
 				<-w.Exited()
 				e.reopen()
-				sc, _, _ := e.s.fs.readSidecar("s.bin.xdccmeta")
+				// The sidecar recorded D = 1000 before the failure, so it must
+				// be readable; a zero value would pass the check below.
+				sc, present, err := e.s.fs.readSidecar("s.bin.xdccmeta")
+				if err != nil || !present {
+					t.Fatalf("sidecar: present %v, err %v", present, err)
+				}
+				if sc.DurableOffset < 1000 {
+					t.Fatalf("D %d lost the first checkpoint", sc.DurableOffset)
+				}
 				if sc.DurableOffset > 1000 && step == StepCP2 {
 					t.Fatalf("D %d covers unsynced data", sc.DurableOffset)
 				}

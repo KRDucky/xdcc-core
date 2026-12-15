@@ -295,10 +295,22 @@ func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, er
 		return nil, machine.Accounting{}, ioError("create", err)
 	}
 	info, err := fstat(part)
-	if err == nil {
-		err = s.fs.lock(part)
-	}
 	if err != nil {
+		// Without the descriptor's identity the name cannot be shown to
+		// still hold this file, so it is left; removing it could delete a
+		// file this call did not create.
+		part.Close()
+		return nil, machine.Accounting{}, ioError("create", err)
+	}
+	if err := s.fs.lock(part); err != nil {
+		// Nothing is written yet, so only the new partial is removed: kept,
+		// it would be an orphan that holds every later request for the name.
+		// Whoever else may hold the lock can only be holding it as an orphan
+		// too, since a partial gets its first sidecar only from its creator.
+		if !errors.Is(err, errCrash) { // a killed process cleans nothing up
+			s.removeCreated(base, info)
+			s.fs.syncDir(stepCount)
+		}
 		part.Close()
 		return nil, machine.Accounting{}, ioError("create", err)
 	}
@@ -331,10 +343,16 @@ func (s *Store) abandonCreate(base string, info fileInfo) {
 			return // keep the partial: a sidecar without it would be held as missing
 		}
 	}
+	s.removeCreated(base, info)
+	s.fs.syncDir(stepCount)
+}
+
+// removeCreated removes the partial a failed create made, only if the name
+// still holds that file (info is the new descriptor's fstat). Best effort.
+func (s *Store) removeCreated(base string, info fileInfo) {
 	if l := s.fs.stat(stepCount, base+suffixPartial); l.present && l.info.sameFile(info) {
 		s.fs.unlink(stepCount, base+suffixPartial)
 	}
-	s.fs.syncDir(stepCount)
 }
 
 func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPresent bool, scErr error) (*Worker, machine.Accounting, error) {
