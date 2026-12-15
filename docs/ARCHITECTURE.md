@@ -1017,6 +1017,7 @@ Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot bud
   "wire_name_b64": "...",
   "final_name": null,
   "file_id": null,
+  "file_birth": null,
   "size": 6442450944,
   "durable_offset": 1073741824,
   "sha256": null,
@@ -1027,7 +1028,7 @@ Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot bud
 }
 ```
 
-`crc32` covers the other fields. It detects a torn or stale write and is not a security control. Unknown versions are refused and never overwritten. `file_id` is the inode, without the device, which can change across a restart. F1 records it, and it stays null if the filesystem gives no stable identity.
+`crc32` covers the other fields. It detects a torn or stale write and is not a security control. Unknown versions are refused and never overwritten. `file_id` is the inode, without the device, which can change across a restart. F1 records it, and it stays null if the filesystem gives no stable identity. `file_birth` is the inode's birth time from `statx` in nanoseconds, null where the filesystem gives none. M5 found that ext4 reuses a freed inode number at once, so after a restart an inode alone can name a different file; identity compares the birth time too whenever both sides have one.
 
 `seq` increases on every write, including phase records. **Atomic rename is not durability.** It gives readers old-or-new, but a crash can persist the rename before the new file's data, and `fsync` on a file does not necessarily persist its directory entry ([fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html)). The ordered protocol below handles both. `research/durability_model.py` shows the earlier procedure losing its sidecar under a pessimistic model, and this one staying safe.
 
@@ -1210,6 +1211,18 @@ These partials have no transfer and no outcome, so a recovery job's results appe
 | Linux, local journaling filesystem | `os.File.Sync` (fsync), `unix.Fdatasync` | `Sync()` on a directory's `*os.File` (fsync on a directory fd) | `RENAME_NOREPLACE` | Designed for. Claimed only for filesystems tested at level L3. |
 | NFS, SMB, FUSE, overlay | Server or driver dependent | Varies | May return `EINVAL` | No power-loss claim. Must fail explicitly. |
 | Device that ignores flushes | Cannot be detected | Cannot be detected | n/a | No guarantee is possible |
+
+**Measured in M5** (`internal/store` `TestPlatformBehaviour` and the full store suite, Linux 7.3, 2026-12-15; ext4, xfs, btrfs and tmpfs on loop devices in a privileged container, ZFS on the host). Level L1 only: these results say nothing about power loss.
+
+| Filesystem | `RENAME_NOREPLACE` | onto an existing name | `linkat` | onto an existing name | directory `fsync` | stable identity across rename | missing name | symlink under `RESOLVE_NO_SYMLINKS` | `..` under `RESOLVE_BENEATH` | Store suite |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ext4 | ok | `EEXIST` | ok | `EEXIST` | ok | yes, but inode numbers are reused at once (`file_birth` needed) | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+| xfs | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+| btrfs | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+| tmpfs | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+| ZFS (OpenZFS) | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+
+None of these returned `EINVAL` for `RENAME_NOREPLACE`, so the hard-link path is tested by failpoint, not by a real filesystem. FA-1 and FA-2 are not observable on local filesystems by these tests; they remain assumptions, and network and FUSE filesystems remain untested.
 
 `fsync(2)` itself notes that some older kernels and less-used filesystems may not flush disk caches. Durability here means "subject to the platform honouring its sync calls".
 

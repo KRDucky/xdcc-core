@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package store
+
+import (
+	"bytes"
+	"crypto/md5"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"os"
+
+	"github.com/KRDucky/xdcc-core/internal/machine"
+	"golang.org/x/sys/unix"
+)
+
+// Shared is the state a transfer's tasks share with its worker: the gate, the
+// ledger and the outcome cell (ARCHITECTURE.md §6). It outlives the worker.
+type Shared struct {
+	Gate    machine.Gate
+	Ledger  machine.Ledger
+	Outcome machine.OutcomeCell
+	// Handoff receives the record when publication is unknown and the worker
+	// exits without an outcome. Nil means no reconciler: the record is closed
+	// and startup recovery owns the partial.
+	Handoff chan<- *Record
+}
+
+// JobKind is a storage job.
+type JobKind uint8
+
+const (
+	JobChunk JobKind = iota
+	JobCheckpoint
+	JobVerify
+	JobFinalize
+	JobDiscard
+	jobKindCount
+)
+
+var jobNames = [jobKindCount]string{"chunk", "checkpoint", "verify", "finalize", "discard"}
+
+func (k JobKind) String() string {
+	if k < jobKindCount {
+		return jobNames[k]
+	}
+	return "unknown job"
+}
+
+// ConflictPolicy decides what happens when the final name exists.
+type ConflictPolicy uint8
+
+const (
+	ConflictFail   ConflictPolicy = iota // FinalExists
+	ConflictRename                       // "name (1).ext", through the same no-replace path
+)
+
+// maxRename bounds the rename candidates tried.
+const maxRename = 99
+
+// Job is one storage job. Reply, if not nil, receives exactly one Result.
+type Job struct {
+	Kind      JobKind
+	Data      []byte          // JobChunk
+	Trigger   machine.Trigger // JobCheckpoint
+	Final     string          // JobFinalize: the final name N, default the request name
+	Conflict  ConflictPolicy  // JobFinalize
+	Integrity machine.IntegrityLevel
+	SHA256    *[32]byte // JobFinalize: recorded in the sidecar, checked by recovery
+	MD5       *[16]byte
+	Reply     chan<- Result
+}
+
+// Result is a job's result.
+type Result struct {
+	Kind       JobKind
+	Err        error
+	Accounting machine.Accounting
+	Durable    uint64 // D after the job
+	Recorded   bool   // a checkpoint advanced the sidecar
+	DirSync    bool   // false when the last directory sync was unsupported
+	// JobVerify
+	SHA256 [32]byte
+	MD5    [16]byte
+	CRC32  uint32
+	// JobFinalize
+	Claimed bool   // false: the gate was closed first and nothing was done
+	Path    string // the published name
+}
+
+// Exit describes how a worker ended.
+type Exit struct {
+	Panicked bool
+	Crashed  bool // a FailCrash failpoint stopped it
+}
+
+// Worker owns one partial: its descriptor, lock, sidecar, V, W, D and the
+// poison flag. It runs jobs strictly in order on its own goroutine.
+type Worker struct {
+	s    *Store
+	req  Request
+	sh   *Shared
+	part *os.File
+	id   identity
+	sc   Sidecar // the last sidecar made durable
+	acc  machine.Accounting
+
+	poisoned bool // a sync failed: nothing after D is trusted, ever (INV-19)
+	ended    bool // the attempt ended: chunk jobs are dropped
+	crashed  bool
+	dirSync  bool
+
+	jobs   chan Job
+	exited chan Exit
+	exit   Exit
+}
+
+// JobQueue is the depth of a worker's job channel.
+const JobQueue = 16
+
+func newWorker(s *Store, req Request, sh *Shared, part *os.File, info fileInfo, sc Sidecar, acc machine.Accounting) *Worker {
+	return &Worker{s: s, req: req, sh: sh, part: part, id: s.idOf(info), sc: sc, acc: acc,
+		dirSync: true, jobs: make(chan Job, JobQueue), exited: make(chan Exit, 1)}
+}
+
+func (w *Worker) start() { go w.run() }
+
+// Jobs is the job channel. The transfer task is its only sender and closes it
+// when it ends; closing cannot interrupt a running job.
+func (w *Worker) Jobs() chan<- Job { return w.jobs }
+
+// Exited receives one Exit when the worker has stopped and released its lock.
+func (w *Worker) Exited() <-chan Exit { return w.exited }
+
+// Do submits j and waits for its result. It is for callers that own the job
+// channel.
+func (w *Worker) Do(j Job) Result {
+	reply := make(chan Result, 1)
+	j.Reply = reply
+	w.jobs <- j
+	return <-reply
+}
+
+func (w *Worker) run() {
+	defer func() {
+		if r := recover(); r != nil {
+			w.exit.Panicked = true
+			w.release()
+		}
+		w.exited <- w.exit
+	}()
+	for j := range w.jobs {
+		r := w.do(j)
+		if j.Reply != nil {
+			j.Reply <- r
+		}
+	}
+	if !w.crashed {
+		w.checkpoint(machine.TriggerFailure)
+	}
+	w.release()
+}
+
+func (w *Worker) release() {
+	if w.part != nil {
+		w.part.Close() // closing the descriptor releases the flock
+		w.part = nil
+	}
+}
+
+func (w *Worker) result(k JobKind, err error) Result {
+	return Result{Kind: k, Err: err, Accounting: w.acc, Durable: w.acc.D, DirSync: w.dirSync}
+}
+
+func (w *Worker) do(j Job) Result {
+	if w.crashed {
+		return w.result(j.Kind, &Error{Kind: KindClosed, Op: j.Kind.String(), Err: errCrash})
+	}
+	var r Result
+	switch j.Kind {
+	case JobChunk:
+		if w.ended {
+			// Queued chunks are dropped once the attempt ends (M3 finding).
+			return w.result(j.Kind, &Error{Kind: KindClosed, Op: "chunk"})
+		}
+		r = w.result(j.Kind, w.chunk(j.Data))
+	case JobCheckpoint:
+		rec, err := w.checkpoint(j.Trigger)
+		r = w.result(j.Kind, err)
+		r.Recorded = rec
+	case JobVerify:
+		r = w.verify()
+	case JobFinalize:
+		r = w.finalize(j)
+	case JobDiscard:
+		r = w.result(j.Kind, w.discard())
+	default:
+		r = w.result(j.Kind, &Error{Kind: KindInvalid, Op: "job"})
+	}
+	if r.Err != nil {
+		w.ended = true
+		if errors.Is(r.Err, errCrash) {
+			w.crashed = true
+			w.exit.Crashed = true
+			w.release() // a killed process's descriptors close with it
+		}
+	}
+	return r
+}
+
+// chunk processes received bytes (§7.6 "Processing a chunk"): the first part
+// is compared with the partial at P + V, the rest written at E + W.
+func (w *Worker) chunk(data []byte) error {
+	n := uint64(len(data))
+	a := &w.acc
+	if a.P+a.R+n > a.Z || a.P+a.R+n < a.P+a.R {
+		return &Error{Kind: KindOverrun, Op: "chunk"}
+	}
+	compare, write := a.Split(a.R, n)
+	if compare > 0 {
+		buf := make([]byte, compare)
+		if err := w.s.fs.fp.do(StepRead, func() error {
+			_, err := w.part.ReadAt(buf, int64(a.P+a.V))
+			return err
+		}); err != nil {
+			return ioError("chunk", err)
+		}
+		if !bytes.Equal(buf, data[:compare]) {
+			return &Error{Kind: KindResumeMismatch, Op: "chunk"}
+		}
+		a.V += compare
+		a.R += compare
+	}
+	if write == 0 {
+		return nil
+	}
+	if a.W == 0 && a.L > a.E {
+		// The tail after E is untrusted; it is cut at the first new write
+		// (§7.9 "Between checkpoints").
+		if err := w.s.fs.fp.do(StepTruncate, func() error { return w.part.Truncate(int64(a.E)) }); err != nil {
+			return ioError("chunk", err)
+		}
+		a.L = a.E
+	}
+	if err := w.s.fs.fp.do(StepWrite, func() error {
+		_, err := w.part.WriteAt(data[compare:], int64(a.E+a.W))
+		return err
+	}); err != nil {
+		return ioError("chunk", err)
+	}
+	a.W += write
+	a.R += write
+	return nil
+}
+
+// checkpoint is CP1 to CP7 (§7.9). It reports whether the sidecar advanced.
+// Every failure ends the attempt; a sync failure also poisons the worker.
+func (w *Worker) checkpoint(t machine.Trigger) (bool, error) {
+	target, ok, err := machine.PlanCheckpoint(w.acc, w.acc.D, w.poisoned, t) // CP1
+	if err != nil {
+		return false, &Error{Kind: KindInternal, Op: "checkpoint", Err: err}
+	}
+	if !ok {
+		return false, nil
+	}
+	if err := w.s.fs.fdatasync(StepCP2, w.part); err != nil { // CP2
+		return false, w.syncFailed("CP2", err)
+	}
+	next := w.sc
+	next.DurableOffset = target
+	if err := w.writeSidecar(next); err != nil {
+		return false, err
+	}
+	w.acc.D = target // CP7
+	return true, nil
+}
+
+// writeSidecar is CP3 to CP6: temp file, fsync, rename, directory sync.
+func (w *Worker) writeSidecar(next Sidecar) error {
+	base := w.req.base()
+	next.Seq = w.sc.Seq + 1
+	next.Updated = w.s.timestamp()
+	tmp, err := w.s.fs.open(stepCount, base+suffixTemp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return ioError("CP3", err)
+	}
+	b := next.encode()
+	err = w.s.fs.fp.do(StepCP3, func() error { _, err := tmp.Write(b); return err })
+	if err != nil {
+		tmp.Close()
+		return ioError("CP3", err)
+	}
+	if err := w.s.fs.fsync(StepCP4, tmp); err != nil {
+		tmp.Close()
+		return w.syncFailed("CP4", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return ioError("CP4", err)
+	}
+	if err := w.s.fs.rename(StepCP5, base+suffixTemp, base+suffixSidecar); err != nil {
+		return ioError("CP5", err)
+	}
+	w.sc = next // the rename happened: readers see the new record
+	unsupported, err := w.s.fs.syncDir(StepCP6)
+	if err != nil {
+		return w.syncFailed("CP6", err)
+	}
+	if unsupported {
+		w.dirSync = false
+	}
+	return nil
+}
+
+func (w *Worker) syncFailed(op string, err error) error {
+	if errors.Is(err, errCrash) {
+		return err
+	}
+	w.poisoned = true // never retried on the same data (LWN 752063)
+	return &Error{Kind: KindDurability, Op: op, Err: err}
+}
+
+// verify reads the whole file and returns its digests.
+func (w *Worker) verify() Result {
+	r := w.result(JobVerify, nil)
+	sh, mh, ch := sha256.New(), md5.New(), crc32.NewIEEE()
+	buf := make([]byte, 256<<10)
+	var off uint64
+	for off < w.acc.Z {
+		n := min(uint64(len(buf)), w.acc.Z-off)
+		err := w.s.fs.fp.do(StepRead, func() error {
+			_, err := w.part.ReadAt(buf[:n], int64(off))
+			return err
+		})
+		if err != nil {
+			r.Err = ioError("verify", err)
+			return r
+		}
+		sh.Write(buf[:n])
+		mh.Write(buf[:n])
+		ch.Write(buf[:n])
+		off += n
+	}
+	copy(r.SHA256[:], sh.Sum(nil))
+	copy(r.MD5[:], mh.Sum(nil))
+	r.CRC32 = ch.Sum32()
+	return r
+}
+
+// finalize is F0 to F6 (§7.10), one uninterrupted job. The gate claim is its
+// first action after F0, so it can never say Claimed for work not started.
+func (w *Worker) finalize(j Job) Result {
+	r := w.result(JobFinalize, nil)
+	base := w.req.base()
+	final := j.Final
+	if final == "" {
+		final = base
+	}
+	// F0: final permissions, then fsync. Still cancellable.
+	err := w.s.fs.fp.do(StepF0, func() error {
+		if err := w.part.Chmod(w.s.mode); err != nil {
+			return err
+		}
+		return ignoringEINTR(func() error { return unix.Fsync(int(w.part.Fd())) })
+	})
+	if err != nil {
+		r.Err = w.syncFailed("F0", err)
+		return r
+	}
+	// G: claim the gate. Losing to Cancel means doing nothing at all.
+	if _, ok := w.sh.Gate.Claim(); !ok {
+		return r
+	}
+	r.Claimed = true
+	w.sh.Ledger.Advance(machine.LedgerClaimed)
+	fail := func(kind machine.ErrorKind, intent bool, err error) Result {
+		r.Err = err
+		w.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
+			Retry: machine.Classify(kind), IntentPersisted: intent})
+		return r
+	}
+	for attempt := 0; ; attempt++ {
+		if err := w.recordIntent(j, final); err != nil { // F1
+			if errors.Is(err, errCrash) {
+				r.Err = err
+				return r
+			}
+			intent := w.sc.Phase == PhaseFinalizing
+			return fail(machine.KindDurabilityFailed, intent, err)
+		}
+		w.sh.Ledger.Advance(machine.LedgerIntentDurable)
+		w.sh.Ledger.Advance(machine.LedgerPublishInFlight)
+		linked, res, err := w.publish(final) // F2
+		if errors.Is(err, errCrash) {
+			r.Err = err
+			return r
+		}
+		switch res {
+		case ProbeSame:
+			w.sh.Ledger.Advance(machine.LedgerPublished)
+			r.Path = final
+			return w.cleanup(r, j, final, linked) // F3 to F6
+		case ProbeAbsent:
+			return fail(machine.KindStorage, true, &Error{Kind: KindIO, Op: "F2", Err: err})
+		case ProbeDifferent:
+			if j.Conflict != ConflictRename || attempt >= maxRename {
+				return fail(machine.KindFinalExists, true, &Error{Kind: KindFinalExists, Op: "F2", Err: err})
+			}
+			// The ledger's only backward move: back to IntentDurable for
+			// the new name's F1.
+			w.sh.Ledger.Advance(machine.LedgerIntentDurable)
+			final = conflictName(base, attempt+1)
+			continue
+		}
+		// Indeterminate: hand the record over and exit with no outcome.
+		w.sh.Ledger.Advance(machine.LedgerPublishUnknown)
+		w.handOff(final)
+		r.Err = &Error{Kind: KindIO, Op: "F2", Err: fmt.Errorf("publication unknown: %w", err)}
+		return r
+	}
+}
+
+// recordIntent is F1: phase finalizing, final name, file id, D = Z, through
+// rule CE with trigger Finalize, then CP2 to CP7.
+func (w *Worker) recordIntent(j Job, final string) error {
+	target, ok, err := machine.PlanCheckpoint(w.acc, w.acc.D, w.poisoned, machine.TriggerFinalize)
+	if err != nil || !ok {
+		return &Error{Kind: KindInternal, Op: "F1", Err: err}
+	}
+	if err := w.s.fs.fdatasync(StepCP2, w.part); err != nil {
+		return w.syncFailed("F1", err)
+	}
+	next := w.sc
+	next.Phase = PhaseFinalizing
+	next.FinalName = &final
+	ino := w.id.ino
+	next.FileID = &ino
+	if w.id.birth != 0 {
+		birth := w.id.birth
+		next.FileBirth = &birth
+	}
+	next.DurableOffset = target
+	if j.SHA256 != nil {
+		s := fmt.Sprintf("%x", *j.SHA256)
+		next.SHA256 = &s
+	}
+	if j.MD5 != nil {
+		s := fmt.Sprintf("%x", *j.MD5)
+		next.MD5 = &s
+	}
+	if err := w.writeSidecar(next); err != nil {
+		return err
+	}
+	w.acc.D = target
+	return nil
+}
+
+// publish is F2: no-replace rename, or a hard link where renameat2 is
+// unsupported. A returned error proves nothing, so anything but success
+// goes through the probe. It reports whether the hard-link path was used.
+func (w *Worker) publish(final string) (bool, ProbeResult, error) {
+	partial := w.req.base() + suffixPartial
+	// F2 acts on names. Refuse if P no longer names this file, and confirm
+	// N's identity afterwards, so a swapped name is never reported as ours.
+	if l := w.s.fs.stat(StepLookupPartial, partial); !l.present || !w.id.is(l.info) {
+		return false, w.s.probe(final, partial, w.id), &Error{Kind: KindIO, Op: "F2", Err: errors.New("partial name no longer holds this file")}
+	}
+	confirm := func(linked bool) (bool, ProbeResult, error) {
+		res := w.s.probe(final, partial, w.id)
+		if res == ProbeSame {
+			return linked, res, nil
+		}
+		return linked, res, &Error{Kind: KindIO, Op: "F2", Err: errors.New("published name does not hold this file")}
+	}
+	err := w.s.fs.renameNoReplace(partial, final)
+	if err == nil {
+		return confirm(false)
+	}
+	if errors.Is(err, errCrash) {
+		return false, ProbeIndeterminate, err
+	}
+	linked := false
+	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) {
+		linked = true
+		err = w.s.fs.link(partial, final)
+		if err == nil {
+			return confirm(true)
+		}
+		if errors.Is(err, errCrash) {
+			return true, ProbeIndeterminate, err
+		}
+		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EOPNOTSUPP) {
+			// Neither path exists here: fail explicitly, never check-then-rename.
+			if res := w.s.probe(final, partial, w.id); res != ProbeAbsent {
+				return true, res, err
+			}
+			return true, ProbeAbsent, &Error{Kind: KindUnsupported, Op: "F2", Err: err}
+		}
+	}
+	return linked, w.s.probe(final, partial, w.id), err
+}
+
+// cleanup is F3 to F6. Once F2 has succeeded the transfer is not reported as
+// failed; later problems are reported on Completed.
+func (w *Worker) cleanup(r Result, j Job, final string, linked bool) Result {
+	out := machine.Outcome{Kind: machine.TerminalCompleted, Integrity: j.Integrity, Publication: machine.PublicationDurable}
+	unsupported, err := w.s.fs.syncDir(StepF3)
+	switch {
+	case errors.Is(err, errCrash):
+		r.Err = err
+		return r
+	case err != nil:
+		out.Publication = machine.PublicationNameUnconfirmed
+	case unsupported:
+		out.Publication = machine.PublicationNameDurabilityUnknown
+	}
+	if err == nil && linked {
+		err = w.s.fs.unlink(StepF4Unlink, w.req.base()+suffixPartial)
+		if err == nil {
+			_, err = w.s.fs.syncDir(StepF4Sync)
+		}
+	}
+	if err == nil {
+		err = w.s.fs.unlink(StepF5Unlink, w.req.base()+suffixSidecar)
+		if err == nil {
+			_, err = w.s.fs.syncDir(StepF5Sync)
+		}
+	}
+	if errors.Is(err, errCrash) {
+		r.Err = err
+		return r
+	}
+	if err != nil {
+		out.CleanupPending = true
+	} else {
+		w.sh.Ledger.Advance(machine.LedgerCleaned)
+	}
+	w.sh.Outcome.Commit(out) // F6
+	return r
+}
+
+// handOff passes the record to the reconciler, keeping the descriptor and
+// lock. Without one, it closes the record and startup recovery owns it.
+func (w *Worker) handOff(final string) {
+	rec := &Record{s: w.s, sh: w.sh, part: w.part, id: w.id, base: w.req.base(), final: final}
+	w.part = nil
+	w.ended = true
+	if w.sh.Handoff == nil {
+		rec.Close()
+		return
+	}
+	w.sh.Handoff <- rec
+}
+
+// discard deletes the partial and sidecar of a cancelled transfer. It runs
+// only after the gate is closed with discard, so it never races publication,
+// and deletes only the file this worker holds.
+func (w *Worker) discard() error {
+	if w.sh.Gate.Load() != machine.GateClosedDiscard {
+		return &Error{Kind: KindInvalid, Op: "discard", Err: errors.New("gate is not closed for discard")}
+	}
+	base := w.req.base()
+	return w.s.fs.fp.do(StepDiscard, func() error {
+		if l := w.s.fs.stat(stepCount, base+suffixPartial); l.present && w.id.is(l.info) {
+			if err := w.s.fs.unlink(stepCount, base+suffixPartial); err != nil && !isNotExist(err) {
+				return ioError("discard", err)
+			}
+		}
+		if err := w.s.fs.unlink(stepCount, base+suffixSidecar); err != nil && !isNotExist(err) {
+			return ioError("discard", err)
+		}
+		_, err := w.s.fs.syncDir(stepCount)
+		return err
+	})
+}
+
+// Record is a reconciliation record: a claimed transfer whose publication is
+// unknown (§6 "Reconciliation"). It holds the partial's descriptor and lock,
+// so the inode is not reused and new requests see Held(Busy).
+type Record struct {
+	s           *Store
+	sh          *Shared
+	part        *os.File
+	id          identity
+	base, final string
+}
+
+// Probe is a probe job: it only inspects and commits. It never runs F2 to
+// F5, deletes, or applies a conflict policy. It reports whether the record is
+// settled; a settled record has released its lock.
+func (rec *Record) Probe(afterPanic bool) (ProbeResult, bool) {
+	res := rec.s.probe(rec.final, rec.base+suffixPartial, rec.id)
+	switch res {
+	case ProbeSame:
+		rec.sh.Ledger.Advance(machine.LedgerPublished)
+		rec.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalCompleted,
+			Publication: machine.PublicationNameUnconfirmed, CleanupPending: true})
+	case ProbeAbsent:
+		kind := machine.KindStorage
+		if afterPanic {
+			kind = machine.KindInternal
+		}
+		rec.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
+			Retry: machine.Classify(kind), IntentPersisted: true})
+	case ProbeDifferent:
+		rec.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: machine.KindFinalExists,
+			Retry: machine.Classify(machine.KindFinalExists), IntentPersisted: true})
+	default:
+		return res, false
+	}
+	rec.Close()
+	return res, true
+}
+
+// Close releases the record's descriptor and lock.
+func (rec *Record) Close() {
+	if rec.part != nil {
+		rec.part.Close()
+		rec.part = nil
+	}
+}

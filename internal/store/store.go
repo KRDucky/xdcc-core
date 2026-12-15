@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package store
+
+import (
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/KRDucky/xdcc-core/internal/machine"
+	"github.com/KRDucky/xdcc-core/policy"
+	"golang.org/x/sys/unix"
+)
+
+// File name suffixes (SECURITY.md §5 rule 7 refuses names ending in them).
+const (
+	suffixPartial = ".xdccpart"
+	suffixSidecar = ".xdccmeta"
+	suffixTemp    = ".xdccmeta.tmp"
+)
+
+// DefaultMode is the final permission of a published file (SECURITY.md §6).
+const DefaultMode os.FileMode = 0o640
+
+// Options configures a Store.
+type Options struct {
+	// Mode is the final permission. Execute bits are always cleared.
+	Mode os.FileMode
+	// Now is the clock for sidecar timestamps, default time.Now.
+	Now func() time.Time
+}
+
+// Store is one download directory.
+type Store struct {
+	fs   *dirFS
+	dev  uint64 // the directory's device: identity after a restart is (dev, file_id)
+	mode os.FileMode
+	now  func() time.Time
+	uid  uint32
+	path string
+}
+
+// Open opens the download directory. This is the only lookup by absolute path
+// (SECURITY.md §6).
+func Open(path string, opts Options) (*Store, error) {
+	return open(path, opts, nil)
+}
+
+func open(path string, opts Options, fp *failpoints) (*Store, error) {
+	if !filepath.IsAbs(path) {
+		return nil, &Error{Kind: KindInvalid, Op: "open", Err: errors.New("directory path must be absolute")}
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, ioError("open", &os.PathError{Op: "open", Path: path, Err: err})
+	}
+	dir := os.NewFile(uintptr(fd), path)
+	info, err := fstat(dir)
+	if err != nil {
+		dir.Close()
+		return nil, ioError("open", err)
+	}
+	if opts.Mode == 0 {
+		opts.Mode = DefaultMode
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	return &Store{
+		fs: &dirFS{dir: dir, fp: fp}, dev: info.dev, mode: opts.Mode.Perm() &^ 0o111,
+		now: opts.Now, uid: uint32(os.Geteuid()), path: path,
+	}, nil
+}
+
+// Close closes the directory descriptor. Workers keep their own descriptors.
+func (s *Store) Close() error { return s.fs.dir.Close() }
+
+// Path is the directory's path, as given to Open.
+func (s *Store) Path() string { return s.path }
+
+// Request identifies a transfer's partial. Name is the base name: the
+// partial is Name.xdccpart and the sidecar Name.xdccmeta.
+type Request struct {
+	Name     policy.SafeName
+	Network  string
+	Bot      string
+	Pack     uint32
+	WireName []byte
+	Size     uint64
+	Overlap  uint64 // O, bytes re-read and compared on resume
+}
+
+func (r Request) base() string { return string(r.Name.Bytes()) }
+
+func (r Request) matches(sc Sidecar) bool {
+	return sc.Network == r.Network && sc.Bot == r.Bot && sc.Pack == r.Pack &&
+		sc.WireNameB64 == base64.StdEncoding.EncodeToString(r.WireName) && sc.Size == r.Size
+}
+
+func (s *Store) timestamp() string { return s.now().UTC().Format(time.RFC3339Nano) }
+
+// identity is a file's identity: device, inode, and birth time where the
+// filesystem records one. A filesystem can reuse a freed inode number at
+// once (ext4 does), so after a restart the inode alone can name a different
+// file; the birth time tells them apart.
+type identity struct {
+	dev, ino uint64
+	birth    int64 // 0: unknown
+}
+
+func (s *Store) idOf(i fileInfo) identity { return identity{i.dev, i.ino, i.birth} }
+
+// sidecarIdentity is the identity recorded at F1, on this directory's device.
+func (s *Store) sidecarIdentity(sc Sidecar) (identity, bool) {
+	if sc.FileID == nil {
+		return identity{}, false
+	}
+	id := identity{dev: s.dev, ino: *sc.FileID}
+	if sc.FileBirth != nil {
+		id.birth = *sc.FileBirth
+	}
+	return id, true
+}
+
+func (id identity) is(i fileInfo) bool {
+	return id.dev == i.dev && id.ino == i.ino && (id.birth == 0 || i.birth == 0 || id.birth == i.birth)
+}
+
+// ProbeResult is the publication probe's classification (ARCHITECTURE.md §6).
+type ProbeResult uint8
+
+const (
+	ProbeSame          ProbeResult = iota // published at N
+	ProbeAbsent                           // not published, file still at P
+	ProbeDifferent                        // another file owns N, file still at P
+	ProbeIndeterminate                    // an inspection failed or the file is at neither name
+	probeCount
+)
+
+var probeNames = [probeCount]string{"same", "absent", "different", "indeterminate"}
+
+func (p ProbeResult) String() string {
+	if p < probeCount {
+		return probeNames[p]
+	}
+	return "unknown probe result"
+}
+
+// probe compares N and P with the file's identity, by no-follow lookups.
+// A failed inspection is never evidence about publication.
+func (s *Store) probe(final, partial string, id identity) ProbeResult {
+	n := s.fs.stat(StepLookupFinal, final)
+	if n.present && id.is(n.info) {
+		return ProbeSame
+	}
+	if n.failed() {
+		return ProbeIndeterminate
+	}
+	p := s.fs.stat(StepLookupPartial, partial)
+	if !p.present || !id.is(p.info) {
+		return ProbeIndeterminate
+	}
+	if n.absent {
+		return ProbeAbsent
+	}
+	return ProbeDifferent
+}
+
+// validFinalName accepts a final name from a sidecar only if the name policy
+// would have produced it: the sidecar is untrusted input after a restart.
+func validFinalName(n string) bool {
+	sn, err := policy.SafeNameFromBytes([]byte(n))
+	return err == nil && string(sn.Bytes()) == n
+}
+
+// conflictName is the n-th rename candidate: "name (n).ext" (SECURITY.md §6).
+func conflictName(base string, n int) string {
+	ext := ""
+	if i := strings.LastIndexByte(base, '.'); i > 0 {
+		base, ext = base[:i], base[i:]
+	}
+	return base + " (" + itoa(n) + ")" + ext
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
+
+// Begin opens or creates the partial for req and starts its worker. A new
+// request runs finalisation recovery for this partial first (§7.10). The
+// returned accounting is the attempt's starting point (§7.6).
+func (s *Store) Begin(req Request, sh *Shared) (*Worker, machine.Accounting, error) {
+	if req.Name.IsZero() {
+		return nil, machine.Accounting{}, &Error{Kind: KindInvalid, Op: "begin", Err: errors.New("zero name")}
+	}
+	if sh == nil {
+		sh = &Shared{}
+	}
+	base := req.base()
+	sc, scPresent, scErr := s.fs.readSidecar(base + suffixSidecar)
+	if scErr == nil && scPresent && sc.Phase == PhaseFinalizing {
+		entry := s.recoverOne(base)
+		if entry.Held != HeldNone {
+			return nil, machine.Accounting{}, held("begin", entry.Held)
+		}
+		if entry.Err != nil {
+			return nil, machine.Accounting{}, ioError("begin", entry.Err)
+		}
+		// Recovery published or kept the partial; reread what is left.
+		sc, scPresent, scErr = s.fs.readSidecar(base + suffixSidecar)
+		if scErr == nil && scPresent && sc.Phase == PhaseFinalizing {
+			return nil, machine.Accounting{}, held("begin", HeldPublicationUnknown)
+		}
+	}
+
+	part, err := s.fs.open(StepOpen, base+suffixPartial, os.O_RDWR, 0)
+	switch {
+	case err == nil:
+		return s.resume(req, sh, part, sc, scPresent, scErr)
+	case errors.Is(err, errCrash):
+		return nil, machine.Accounting{}, &Error{Kind: KindIO, Op: "begin", Err: errCrash}
+	case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR):
+		return nil, machine.Accounting{}, held("begin", HeldNotRegular) // a symlink, or a path that leaves the directory
+	case errors.Is(err, unix.EISDIR):
+		return nil, machine.Accounting{}, held("begin", HeldNotRegular)
+	case !isNotExist(err):
+		return nil, machine.Accounting{}, ioError("begin", err)
+	}
+	if scErr != nil || scPresent {
+		// A sidecar without its partial: synced data is gone.
+		return nil, machine.Accounting{}, held("begin", HeldPartialMissing)
+	}
+	return s.create(req, sh)
+}
+
+// create makes a new partial: exclusive create, then the first sidecar with
+// durable_offset 0 through CP3 to CP6, before any data (§7.9 "Creation").
+func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, error) {
+	base := req.base()
+	part, err := s.fs.open(StepCreate, base+suffixPartial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return nil, machine.Accounting{}, held("create", HeldBusy) // another request created it first
+		}
+		return nil, machine.Accounting{}, ioError("create", err)
+	}
+	info, err := fstat(part)
+	if err == nil {
+		err = s.fs.lock(part)
+	}
+	if err != nil {
+		part.Close()
+		return nil, machine.Accounting{}, ioError("create", err)
+	}
+	acc, _ := machine.NewAccounting(req.Size, 0, 0, req.Overlap)
+	now := s.timestamp()
+	w := newWorker(s, req, sh, part, info, Sidecar{
+		Version: sidecarVersion, Phase: PhaseReceiving, Network: req.Network, Bot: req.Bot,
+		Pack: req.Pack, WireNameB64: base64.StdEncoding.EncodeToString(req.WireName),
+		Size: req.Size, Created: now, Updated: now,
+	}, acc)
+	if err := w.writeSidecar(w.sc); err != nil {
+		w.release()
+		return nil, machine.Accounting{}, err
+	}
+	w.start()
+	return w, acc, nil
+}
+
+func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPresent bool, scErr error) (*Worker, machine.Accounting, error) {
+	fail := func(err error) (*Worker, machine.Accounting, error) {
+		part.Close()
+		return nil, machine.Accounting{}, err
+	}
+	info, err := fstat(part)
+	if err != nil {
+		return fail(ioError("begin", err))
+	}
+	switch {
+	case !info.regular():
+		return fail(held("begin", HeldNotRegular))
+	case info.uid != s.uid:
+		return fail(held("begin", HeldForeignOwner))
+	}
+	if err := s.fs.lock(part); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return fail(held("begin", HeldBusy))
+		}
+		return fail(ioError("begin", err))
+	}
+	if info.nlink != 1 {
+		return fail(held("begin", HeldUnexpectedLinks))
+	}
+	switch {
+	case errors.Is(scErr, errSidecarVersion):
+		return fail(held("begin", HeldUnknownVersion))
+	case errors.Is(scErr, errSidecarCorrupt):
+		return fail(held("begin", HeldCorruptSidecar))
+	case scErr != nil:
+		return fail(ioError("begin", scErr))
+	case !scPresent:
+		return fail(held("begin", HeldOrphan))
+	case !req.matches(sc):
+		return fail(held("begin", HeldIdentityMismatch))
+	}
+	acc, err := machine.NewAccounting(req.Size, uint64(info.size), sc.DurableOffset, req.Overlap)
+	switch {
+	case errors.Is(err, machine.ErrShorterThanCheckpoint):
+		return fail(held("begin", HeldShorterThanCheckpoint))
+	case err != nil:
+		return fail(held("begin", HeldLongerThanSize))
+	}
+	// A stale temporary sidecar from an interrupted CP3 to CP5 (§7.9).
+	if err := s.fs.unlink(stepCount, req.base()+suffixTemp); err != nil && !isNotExist(err) {
+		return fail(ioError("begin", err))
+	}
+	w := newWorker(s, req, sh, part, info, sc, acc)
+	w.start()
+	return w, acc, nil
+}

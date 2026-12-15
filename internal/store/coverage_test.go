@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+// TestRecoveryCleanupFailures: a failed step during recovery's cleanup
+// leaves CleanupPending, and the next pass finishes.
+func TestRecoveryCleanupFailures(t *testing.T) {
+	data := content(30, 1500)
+	cases := []struct {
+		name  string
+		prep  func(e *env)
+		fp    Failpoint
+		row   Row
+		final bool
+	}{
+		{"row 1 F3", nil, Failpoint{Step: StepF3, Mode: FailBefore, Err: syscall.EIO}, RowRepublish, true},
+		{"row 1 F5 unlink", nil, Failpoint{Step: StepF5Unlink, Mode: FailBefore, Err: syscall.EIO}, RowRepublish, true},
+		{"row 1 F5 sync", nil, Failpoint{Step: StepF5Sync, Mode: FailBefore, Err: syscall.EIO}, RowRepublish, true},
+		{"row 1 link path F4", func(e *env) { e.arm(Failpoint{Step: StepF2Rename, Mode: FailBefore, Err: unix.EINVAL}) },
+			Failpoint{Step: StepF4Unlink, Mode: FailBefore, Err: syscall.EIO}, RowRepublish, true},
+		{"row 1 link path F4 sync", func(e *env) { e.arm(Failpoint{Step: StepF2Rename, Mode: FailBefore, Err: unix.EINVAL}) },
+			Failpoint{Step: StepF4Sync, Mode: FailBefore, Err: syscall.EIO}, RowRepublish, true},
+		{"row 2 F3", func(e *env) {
+			os.Rename(filepath.Join(e.dir, "c.bin.xdccpart"), filepath.Join(e.dir, "c.bin"))
+		}, Failpoint{Step: StepF3, Mode: FailBefore, Err: syscall.EIO}, RowPublished, true},
+		{"row 3 F4", func(e *env) {
+			os.Link(filepath.Join(e.dir, "c.bin.xdccpart"), filepath.Join(e.dir, "c.bin"))
+		}, Failpoint{Step: StepF4Unlink, Mode: FailBefore, Err: syscall.EIO}, RowTwoNames, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			finalizing(t, e, data)
+			if c.prep != nil {
+				c.prep(e)
+			}
+			e.arm(c.fp)
+			rep := e.s.Recover()
+			en := rep.Entries[0]
+			if en.Row != c.row || !en.CleanupPending || en.Err == nil || en.Published != c.final {
+				t.Fatalf("%+v", en)
+			}
+			e.reopen()
+			rep = e.s.Recover()
+			// After a failed F5 sync the sidecar is already gone: nothing is left to recover.
+			done := len(rep.Entries) == 0 && c.fp.Step == StepF5Sync
+			if !done && (len(rep.Entries) != 1 || rep.Entries[0].CleanupPending || rep.Entries[0].Err != nil) {
+				t.Fatalf("second pass %+v", rep)
+			}
+			mustEqual(t, e.read("c.bin"), data)
+			if len(e.listing()) != 1 {
+				t.Fatal(names(e.listing()))
+			}
+		})
+	}
+	t.Run("row 2 wrong size", func(t *testing.T) {
+		e := newEnv(t)
+		finalizing(t, e, data)
+		os.Rename(filepath.Join(e.dir, "c.bin.xdccpart"), filepath.Join(e.dir, "c.bin"))
+		os.Truncate(filepath.Join(e.dir, "c.bin"), 10)
+		if en := e.s.Recover().Entries[0]; !en.CleanupPending || en.Err == nil || !e.exists("c.bin.xdccmeta") {
+			t.Fatalf("%+v", en)
+		}
+	})
+	t.Run("row 1 short partial", func(t *testing.T) {
+		e := newEnv(t)
+		finalizing(t, e, data)
+		os.Truncate(filepath.Join(e.dir, "c.bin.xdccpart"), 10)
+		if en := e.s.Recover().Entries[0]; en.Held != HeldShorterThanCheckpoint || e.exists("c.bin") {
+			t.Fatalf("%+v", en)
+		}
+	})
+	t.Run("row 1 digest unreadable", func(t *testing.T) {
+		e := newEnv(t)
+		finalizing(t, e, data)
+		e.arm(Failpoint{Step: StepRead, Mode: FailBefore, Err: syscall.EIO})
+		if en := e.s.Recover().Entries[0]; en.Held != HeldPublicationUnknown || e.exists("c.bin") {
+			t.Fatalf("%+v", en)
+		}
+	})
+	t.Run("row 1 repeated F2 different", func(t *testing.T) {
+		e := newEnv(t)
+		finalizing(t, e, data)
+		// N appears between the lookups and F2.
+		e.arm(Failpoint{Step: StepF2Rename, Mode: FailBefore, Err: syscall.EEXIST})
+		e.arm(Failpoint{Step: StepLookupFinal, Mode: FailBefore, Err: syscall.ENOENT, Times: 1})
+		e.write("c.bin", []byte("racer"))
+		if en := e.s.Recover().Entries[0]; en.Held != HeldFinalConflict || string(e.read("c.bin")) != "racer" {
+			t.Fatalf("%+v", en)
+		}
+	})
+	t.Run("corrupt and unknown sidecars", func(t *testing.T) {
+		e := newEnv(t)
+		finalizing(t, e, data)
+		e.write("c.bin.xdccmeta", []byte(`{"version":7}`))
+		if en := e.s.Recover().Entries[0]; en.Held != HeldUnknownVersion {
+			t.Fatalf("%+v", en)
+		}
+		e.write("c.bin.xdccmeta", []byte(`{"version":1}`))
+		if en := e.s.Recover().Entries[0]; en.Held != HeldCorruptSidecar {
+			t.Fatalf("%+v", en)
+		}
+	})
+}
+
+func TestPartialsListing(t *testing.T) {
+	e := newEnv(t)
+	data := content(31, 1000)
+	// receiving, healthy
+	w, _, _ := e.begin(e.req("ok.bin", 1000))
+	feed(w, data[:500], 0, 100)
+	close(w.Jobs())
+	<-w.Exited()
+	side := e.read("ok.bin.xdccmeta")
+	// finalizing
+	finalizing(t, e, data)
+	// orphan, missing partial, longer, shorter, version, corrupt, links, dir
+	e.write("orphan.bin.xdccpart", []byte("x"))
+	e.write("missing.bin.xdccmeta", side)
+	for _, n := range []string{"long", "short", "links", "dir"} {
+		e.write(n+".bin.xdccmeta", side)
+	}
+	e.write("long.bin.xdccpart", make([]byte, 2000))
+	e.write("short.bin.xdccpart", make([]byte, 10))
+	e.write("links.bin.xdccpart", make([]byte, 500))
+	os.Link(filepath.Join(e.dir, "links.bin.xdccpart"), filepath.Join(e.dir, "links2"))
+	os.Mkdir(filepath.Join(e.dir, "dir.bin.xdccpart"), 0o700)
+	e.write("ver.bin.xdccmeta", []byte(`{"version":3}`))
+	e.write("bad.bin.xdccmeta", []byte(`{`))
+
+	parts, err := e.s.Partials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]HeldReason{
+		"ok.bin": HeldNone, "c.bin": HeldPublicationUnknown, "orphan.bin": HeldOrphan,
+		"missing.bin": HeldPartialMissing, "long.bin": HeldLongerThanSize, "short.bin": HeldShorterThanCheckpoint,
+		"links.bin": HeldUnexpectedLinks, "dir.bin": HeldNotRegular, "ver.bin": HeldUnknownVersion,
+		"bad.bin": HeldCorruptSidecar,
+	}
+	if len(parts) != len(want) {
+		t.Fatalf("%d partials: %+v", len(parts), parts)
+	}
+	for _, p := range parts {
+		if want[p.Name] != p.Held {
+			t.Errorf("%s: held %v, want %v", p.Name, p.Held, want[p.Name])
+		}
+	}
+	if e.s.Path() != e.dir {
+		t.Fatal("path")
+	}
+}
+
+func TestNames(t *testing.T) {
+	for s := Step(0); s <= stepCount; s++ {
+		if s.String() == "" {
+			t.Fatal(s)
+		}
+	}
+	if stepCount.String() != "unknown step" || heldCount.String() != "unknown held reason" ||
+		kindCount.String() != "unknown kind" || rowCount.String() != "unknown row" ||
+		probeCount.String() != "unknown probe result" || jobKindCount.String() != "unknown job" {
+		t.Fatal("out-of-range names")
+	}
+	for r := HeldReason(0); r < heldCount; r++ {
+		if r.String() == "" || r.String() == "unknown held reason" {
+			t.Fatal(r)
+		}
+	}
+	for r := Row(0); r < rowCount; r++ {
+		_ = r.String()
+	}
+	for p := ProbeResult(0); p < probeCount; p++ {
+		_ = p.String()
+	}
+	for k := JobKind(0); k < jobKindCount; k++ {
+		_ = k.String()
+	}
+	if KindOf(os.ErrClosed) != KindInternal || HeldOf(os.ErrClosed) != HeldNone {
+		t.Fatal("foreign errors")
+	}
+	if err := (&Error{Kind: KindHeld, Held: HeldBusy, Op: "x", Err: os.ErrClosed}); err.Error() == "" || err.Unwrap() != os.ErrClosed {
+		t.Fatal("error text")
+	}
+	if conflictName("noext", 3) != "noext (3)" || conflictName("a.b.c", 1) != "a.b (1).c" || conflictName(".hidden", 2) != ".hidden (2)" {
+		t.Fatal("conflict names")
+	}
+}

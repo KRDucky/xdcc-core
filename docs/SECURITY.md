@@ -185,7 +185,7 @@ Rejecting is preferred to guessing. Hosts can supply `name_override`.
 
 ## 6. Filesystem operations
 
-**Proposed for M5.** The download directory is opened once as a directory handle, and that open, confined to the storage constructor, is the only lookup by absolute path. Every later lookup is relative to the handle through `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` (`golang.org/x/sys/unix`, Linux 5.6 or newer). The Rust design used `cap_std::fs::Dir` for the same confinement.
+**Implemented in M5** (`internal/store`). The download directory is opened once as a directory handle, and that open, confined to the storage constructor, is the only lookup by absolute path. Every later lookup is relative to the handle through `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` (`golang.org/x/sys/unix`, Linux 5.6 or newer). The Rust design used `cap_std::fs::Dir` for the same confinement.
 
 | Step | Operation |
 |---|---|
