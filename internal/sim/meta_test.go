@@ -37,9 +37,9 @@ func TestIndependence(t *testing.T) {
 	}
 }
 
-// TestHeadersAndPurity: every file carries the licence header, and nothing
-// uses unsafe, reflect or cgo (GO_PORT §3).
-func TestHeadersAndPurity(t *testing.T) {
+// TestHeaders: every file carries the licence header (GO_PORT §3). The ban
+// on unsafe, reflect and cgo is enforced repository-wide by CI.
+func TestHeaders(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -48,11 +48,6 @@ func TestHeadersAndPurity(t *testing.T) {
 		}
 		if !bytes.HasPrefix(b, []byte("// SPDX-License-Identifier: GPL-3.0-or-later\n")) {
 			t.Errorf("%s: missing SPDX header", f)
-		}
-		for _, bad := range []string{`"unsafe"`, `"reflect"`, `import "C"`} {
-			if bytes.Contains(b, []byte(bad)) && !strings.HasSuffix(f, "meta_test.go") {
-				t.Errorf("%s uses %s", f, bad)
-			}
 		}
 	}
 }
