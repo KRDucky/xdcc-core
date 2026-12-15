@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package xdcc
+
+import (
+	"context"
+	"iter"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/KRDucky/xdcc-core/policy"
+)
+
+// EventKind says which fields of an Event are set.
+type EventKind uint8
+
+const (
+	EventRequested             EventKind = iota // Attempt
+	EventQueued                                 // QueuePosition, Notice
+	EventOfferAccepted                          // Name, Size
+	EventOfferRejected                          // Cause
+	EventResumeRequested                        // Position
+	EventResumeAccepted                         // Position
+	EventConnected                              // Peer
+	EventBotNotice                              // Notice
+	EventRetrying                               // Attempt, After, Cause
+	EventPublicationUnresolved                  // Unresolved
+	EventFinished                               // Outcome: always last, from the outcome cell
+	eventKindCount
+)
+
+var eventKindNames = [...]string{
+	"requested", "queued", "offer accepted", "offer rejected", "resume requested",
+	"resume accepted", "connected", "bot notice", "retrying", "publication unresolved", "finished",
+}
+
+func (k EventKind) String() string {
+	if k < eventKindCount {
+		return eventKindNames[k]
+	}
+	return "unknown event"
+}
+
+// NoticeText is a bot notice with control bytes replaced, safe to display.
+type NoticeText string
+
+func noticeText(b []byte) NoticeText {
+	out := make([]byte, 0, len(b))
+	for _, c := range b {
+		if c < 0x20 || c == 0x7f {
+			c = '?'
+		}
+		out = append(out, c)
+	}
+	return NoticeText(out)
+}
+
+// Event is one observation. Kind says which fields are set.
+type Event struct {
+	Kind             EventKind
+	Attempt          uint32
+	QueuePosition    uint32
+	HasQueuePosition bool
+	Notice           NoticeText
+	Name             policy.SafeName
+	Size             uint64
+	Position         uint64
+	Peer             netip.AddrPort
+	After            time.Duration
+	Cause            ErrorKind
+	Unresolved       UnresolvedTransfer
+	Outcome          TerminalState
+}
+
+// EventItemKind says which field of an EventItem is set.
+type EventItemKind uint8
+
+const (
+	ItemSnapshot EventItemKind = iota // first item of every stream
+	ItemEvent
+	ItemLagged // events were dropped for this subscriber
+)
+
+// EventItem is one item of an event stream.
+type EventItem struct {
+	Kind     EventItemKind
+	Snapshot Status // ItemSnapshot
+	Event    Event  // ItemEvent
+	Missed   uint64 // ItemLagged
+}
+
+// subscriberCapacity is each subscriber's channel capacity (§6).
+const subscriberCapacity = 256
+
+type subscriber struct {
+	ch     chan Event
+	mu     sync.Mutex
+	missed uint64
+}
+
+// hub fans events out to subscribers without ever waiting (OE-2).
+type hub struct {
+	mu     sync.Mutex
+	subs   map[*subscriber]struct{}
+	closed bool          // the stream has ended: no new events
+	end    chan struct{} // closed when the stream ends
+}
+
+func newHub() *hub { return &hub{subs: map[*subscriber]struct{}{}, end: make(chan struct{})} }
+
+func (h *hub) publish(ev Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	for s := range h.subs {
+		select {
+		case s.ch <- ev:
+		default: // OE-3: drop the new event and count it
+			s.mu.Lock()
+			s.missed++
+			s.mu.Unlock()
+		}
+	}
+}
+
+// finish ends every stream. Streams then yield Finished, derived from the
+// outcome cell, if there is an outcome.
+func (h *hub) finish() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closed {
+		h.closed = true
+		close(h.end)
+	}
+}
+
+func (h *hub) subscribe() (*subscriber, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := &subscriber{ch: make(chan Event, subscriberCapacity)}
+	if h.closed {
+		return s, false
+	}
+	h.subs[s] = struct{}{}
+	return s, true
+}
+
+func (h *hub) unsubscribe(s *subscriber) {
+	h.mu.Lock()
+	delete(h.subs, s)
+	h.mu.Unlock()
+}
+
+func (s *subscriber) takeMissed() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.missed
+	s.missed = 0
+	return m
+}
+
+// events is Transfer.Events: Snapshot, then events with Lagged where some
+// were dropped, then Finished if there is an outcome.
+func (t *Transfer) events(ctx context.Context) iter.Seq[EventItem] {
+	return func(yield func(EventItem) bool) {
+		s, live := t.hub.subscribe()
+		defer t.hub.unsubscribe(s)
+		if !yield(EventItem{Kind: ItemSnapshot, Snapshot: t.status.get()}) {
+			return
+		}
+		lagged := func() bool {
+			if m := s.takeMissed(); m > 0 {
+				return yield(EventItem{Kind: ItemLagged, Missed: m})
+			}
+			return true
+		}
+		for live {
+			select {
+			case ev := <-s.ch:
+				if !lagged() || !yield(EventItem{Kind: ItemEvent, Event: ev}) {
+					return
+				}
+			case <-t.hub.end:
+				live = false
+			case <-ctx.Done():
+				return
+			}
+		}
+		// Deliver what is already buffered, then the outcome.
+		for {
+			select {
+			case ev := <-s.ch:
+				if !lagged() || !yield(EventItem{Kind: ItemEvent, Event: ev}) {
+					return
+				}
+				continue
+			default:
+			}
+			break
+		}
+		if !lagged() {
+			return
+		}
+		if o, ok := t.Outcome(); ok {
+			yield(EventItem{Kind: ItemEvent, Event: Event{Kind: EventFinished, Outcome: o}})
+		}
+	}
+}

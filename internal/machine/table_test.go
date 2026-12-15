@@ -88,15 +88,18 @@ var columns = []column{
 	{"reconciled same", func(*world) Input { return Input{Kind: InReconciled, Probe: ProbeSame} }},
 	{"cancel", func(*world) Input { return Input{Kind: InCancel} }},
 	{"link down", func(*world) Input { return Input{Kind: InLinkDown} }},
+	{"abort", func(*world) Input { return Input{Kind: InAbort, Err: KindLinkStalled} }},
 }
 
 const (
 	cancelled = "cancelled"
 	linkLost  = "failed: IRC link lost"
+	// The engine aborts with LinkStalled here; any kind behaves the same.
+	linkStalled = "failed: IRC link stalled"
 )
 
 // negotiationCommon are the moves every non-terminal Negotiation state shares.
-var negotiationCommon = map[string]string{"cancel": cancelled, "link down": linkLost}
+var negotiationCommon = map[string]string{"cancel": cancelled, "link down": linkLost, "abort": linkStalled}
 
 var transitions = map[string]map[string]string{
 	"preflight":  {"preflight": "requesting"},
@@ -133,7 +136,7 @@ var transitions = map[string]map[string]string{
 	"draining": {
 		"bytes": "failed: sender sent more than the offered size", "peer closed": "verifying",
 		"timer drain": "verifying", "checkpoint sync failed": "failed: durability failed",
-		"cancel": cancelled,
+		"cancel": cancelled, "abort": linkStalled,
 	},
 	"verifying": {
 		"verify short": "failed: size mismatch", "checkpoint sync failed": "failed: durability failed",
@@ -157,6 +160,7 @@ func dataMoves() map[string]string {
 		"timer stall":            "failed: transfer stalled",
 		"checkpoint sync failed": "failed: durability failed",
 		"cancel":                 cancelled,
+		"abort":                  linkStalled,
 	}
 }
 

@@ -227,6 +227,7 @@ const (
 	InReconciled                      // Probe: a reconciler probe for an unknown publication
 	InCancel                          // the engine closed the gate for this transfer
 	InLinkDown                        // the IRC link went down
+	InAbort                           // Err: the engine ended the attempt, such as LinkStalled
 	inputCount
 )
 
@@ -234,7 +235,7 @@ var inputNames = [inputCount]string{
 	"preflight", "request sent", "notice", "offer", "verdict", "accept",
 	"socket ready", "socket failed", "bytes", "chunk done", "peer closed",
 	"timer", "checkpoint done", "verify done", "gate claimed", "gate lost",
-	"finalize done", "reconciled", "cancel", "link down",
+	"finalize done", "reconciled", "cancel", "link down", "abort",
 }
 
 func (k InputKind) String() string {

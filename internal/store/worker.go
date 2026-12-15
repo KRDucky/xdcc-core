@@ -21,6 +21,10 @@ type Shared struct {
 	Gate    machine.Gate
 	Ledger  machine.Ledger
 	Outcome machine.OutcomeCell
+	// Committed, if set, is called once by whichever goroutine commits the
+	// outcome, right after the commit, with the published name for a
+	// completion. It must not block.
+	Committed func(o machine.Outcome, final string)
 	// Handoff receives the record when publication is unknown and the worker
 	// exits without an outcome. Nil means no reconciler: the record is closed
 	// and startup recovery owns the partial.
@@ -92,6 +96,7 @@ type Result struct {
 	SHA256 [32]byte
 	MD5    [16]byte
 	CRC32  uint32
+	Length uint64 // fstat length of the open partial (§7.5 check 8)
 	// JobFinalize
 	Claimed bool   // false: the gate was closed first and nothing was done, or the job panicked (read the ledger)
 	Path    string // the published name
@@ -403,6 +408,12 @@ func (w *Worker) verify() Result {
 	copy(r.SHA256[:], sh.Sum(nil))
 	copy(r.MD5[:], mh.Sum(nil))
 	r.CRC32 = ch.Sum32()
+	info, err := fstat(w.part)
+	if err != nil {
+		r.Err = ioError("verify", err)
+		return r
+	}
+	r.Length = uint64(info.size)
 	return r
 }
 
@@ -453,8 +464,8 @@ func (w *Worker) finalize(j Job) Result {
 	fail := func(kind machine.ErrorKind, intent bool, err error) Result {
 		w.restorePrivate()
 		r.Err = err
-		w.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
-			Retry: machine.Classify(kind), IntentPersisted: intent})
+		w.sh.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
+			Retry: machine.Classify(kind), IntentPersisted: intent}, "")
 		return r
 	}
 	for attempt := 0; ; attempt++ {
@@ -643,7 +654,7 @@ func (w *Worker) cleanup(r Result, j Job, final string, linked bool) Result {
 	} else {
 		w.sh.Ledger.Advance(machine.LedgerCleaned)
 	}
-	w.sh.Outcome.Commit(out) // F6
+	w.sh.commit(out, final) // F6
 	return r
 }
 
@@ -703,18 +714,18 @@ func (rec *Record) Probe(afterPanic bool) (ProbeResult, bool) {
 	switch res {
 	case ProbeSame:
 		rec.sh.Ledger.Advance(machine.LedgerPublished)
-		rec.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalCompleted,
-			Publication: machine.PublicationNameUnconfirmed, CleanupPending: true})
+		rec.sh.commit(machine.Outcome{Kind: machine.TerminalCompleted,
+			Publication: machine.PublicationNameUnconfirmed, CleanupPending: true}, rec.final)
 	case ProbeAbsent:
 		kind := machine.KindStorage
 		if afterPanic {
 			kind = machine.KindInternal
 		}
-		rec.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
-			Retry: machine.Classify(kind), IntentPersisted: true})
+		rec.sh.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
+			Retry: machine.Classify(kind), IntentPersisted: true}, "")
 	case ProbeDifferent:
-		rec.sh.Outcome.Commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: machine.KindFinalExists,
-			Retry: machine.Classify(machine.KindFinalExists), IntentPersisted: true})
+		rec.sh.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: machine.KindFinalExists,
+			Retry: machine.Classify(machine.KindFinalExists), IntentPersisted: true}, "")
 	default:
 		return res, false
 	}
@@ -731,3 +742,20 @@ func (rec *Record) Close() {
 		rec.s.unref()
 	}
 }
+
+// commit commits o and, if it won, calls Committed.
+func (sh *Shared) commit(o machine.Outcome, final string) bool {
+	if !sh.Outcome.Commit(o) {
+		return false
+	}
+	if sh.Committed != nil {
+		sh.Committed(o, final)
+	}
+	return true
+}
+
+// Shared returns the transfer state the record belongs to.
+func (rec *Record) Shared() *Shared { return rec.sh }
+
+// Final returns the final name the record was publishing.
+func (rec *Record) Final() string { return rec.final }

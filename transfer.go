@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package xdcc
+
+import (
+	"context"
+	"iter"
+	"sync"
+	"sync/atomic"
+
+	"github.com/KRDucky/xdcc-core/internal/machine"
+	"github.com/KRDucky/xdcc-core/internal/store"
+	"github.com/KRDucky/xdcc-core/policy"
+)
+
+// Transfer is a handle to one requested pack. It is safe for concurrent
+// use. A handle the host stops using needs no action (OE-11).
+type Transfer struct {
+	c   *Client
+	id  TransferID
+	req PackRequest
+	sh  store.Shared
+
+	ctx  context.Context // cancelled by Cancel, CancelAndDiscard and Shutdown
+	stop context.CancelFunc
+
+	mailbox  chan mail
+	overflow atomic.Bool   // an offer or ACCEPT was lost to a full mailbox
+	nudge    chan struct{} // capacity 1: wakes the task after an overflow
+	dropped  atomic.Uint64 // notices lost to a full mailbox
+
+	status statusCell
+	hub    *hub
+
+	done       chan struct{} // closed after the outcome is committed
+	term       atomic.Pointer[TerminalState]
+	unresolved atomic.Pointer[UnresolvedTransfer]
+
+	mu        sync.Mutex
+	name      policy.SafeName // the final name, once known
+	size      uint64
+	attempts  uint32
+	discarded PartialDisposition
+
+	taskDone   chan struct{} // closed when the transfer task returns
+	workerBusy atomic.Bool   // a storage job is running
+	handedOff  atomic.Bool   // a reconciliation record holds the slot
+	slotHeld   atomic.Bool
+}
+
+type transfer = Transfer
+
+func (t *Transfer) deliver(m mail) {
+	select {
+	case t.mailbox <- m:
+		return
+	default:
+	}
+	switch m.kind {
+	case mailNotice:
+		t.dropped.Add(1) // a lost notice is a lost IRC message
+	default:
+		t.overflow.Store(true) // §6: fails the attempt with MailboxOverflow
+		select {
+		case t.nudge <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// ID returns the transfer's ID.
+func (t *Transfer) ID() TransferID { return t.id }
+
+// Status returns the latest status.
+func (t *Transfer) Status() Status { return t.status.get() }
+
+// WatchStatus returns a watch on the status. Close it when done.
+func (t *Transfer) WatchStatus() *StatusWatch { return t.status.watch() }
+
+// Events returns the event stream. Each range over it is one subscription:
+// Snapshot first, then events, with Lagged where some were dropped, then
+// Finished if there is an outcome (§6, OE-1 to OE-8).
+func (t *Transfer) Events(ctx context.Context) iter.Seq[EventItem] { return t.events(ctx) }
+
+// Outcome returns the committed outcome without waiting.
+func (t *Transfer) Outcome() (TerminalState, bool) {
+	if p := t.term.Load(); p != nil {
+		return *p, true
+	}
+	return TerminalState{}, false
+}
+
+// Unresolved reports an unknown publication (§6). It is false once
+// terminal.
+func (t *Transfer) Unresolved() (UnresolvedTransfer, bool) {
+	if _, ok := t.Outcome(); ok {
+		return UnresolvedTransfer{}, false
+	}
+	if p := t.unresolved.Load(); p != nil {
+		return *p, true
+	}
+	return UnresolvedTransfer{}, false
+}
+
+// Wait waits for the outcome. It needs no event consumer, and may stay
+// pending while publication is unknown (§6); returning because ctx ended
+// changes nothing.
+func (t *Transfer) Wait(ctx context.Context) (TerminalState, error) {
+	select {
+	case <-t.done:
+		o, _ := t.Outcome()
+		return o, nil
+	case <-ctx.Done():
+		return TerminalState{}, ctx.Err()
+	}
+}
+
+// Cancel stops the transfer and keeps its partial. It is synchronous and
+// idempotent, and never waits for the link.
+func (t *Transfer) Cancel() CancelDisposition { return t.cancel(false) }
+
+// CancelAndDiscard stops the transfer and deletes its partial and sidecar.
+// A published file is never deleted: after TooLate nothing is discarded.
+func (t *Transfer) CancelAndDiscard() CancelDisposition { return t.cancel(true) }
+
+func (t *Transfer) cancel(discard bool) CancelDisposition {
+	_, committed := t.sh.Outcome.Load()
+	d := t.sh.Gate.Cancel(discard, committed)
+	if d == machine.CancelAccepted {
+		t.stop()
+	}
+	return d
+}
+
+// onCommit runs once, in whichever goroutine committed the outcome: the
+// transfer task, the storage worker, the reconciler or the supervisor.
+func (t *Transfer) onCommit(o machine.Outcome, final string) {
+	t.mu.Lock()
+	name, size, attempts, disc := t.name, t.size, t.attempts, t.discarded
+	t.mu.Unlock()
+	ts := TerminalState{Kind: o.Kind}
+	switch o.Kind {
+	case machine.TerminalCompleted:
+		if final == "" {
+			final = string(name.Bytes())
+		}
+		ts.Completed = Completed{Path: final, Size: size, Integrity: o.Integrity,
+			Publication: o.Publication, CleanupPending: o.CleanupPending, Attempts: attempts}
+	case machine.TerminalFailed:
+		e := &TransferError{Kind: o.Failure, Retry: o.Retry, IntentPersisted: o.IntentPersisted}
+		ts.Failure = e
+	case machine.TerminalCancelled:
+		ts.Partial = disc
+	}
+	t.term.Store(&ts)
+	t.unresolved.Store(nil)
+	st := map[machine.TerminalKind]PublicState{machine.TerminalCompleted: StateCompleted,
+		machine.TerminalFailed: StateFailed, machine.TerminalCancelled: StateCancelled}[o.Kind]
+	t.status.update(func(s *Status) { s.State = st })
+	close(t.done) // OE-1: the cell first, then Finished from it
+	t.hub.finish()
+	if t.handedOff.Load() {
+		t.c.releaseSlot(t)
+	}
+	t.c.finished(t)
+}
+
+// setFailure attaches detail to a failure before it is committed.
+func (t *Transfer) commit(o machine.Outcome) bool {
+	if !t.sh.Outcome.Commit(o) {
+		return false
+	}
+	t.onCommit(o, "")
+	return true
+}
+
+func (t *Transfer) emit(ev Event) { t.hub.publish(ev) }
+
+func (t *Transfer) setUnresolved(owner ResolutionOwner, cause UnresolvedCause) {
+	t.mu.Lock()
+	u := UnresolvedTransfer{ID: t.id, Stage: t.sh.Ledger.Load(), FinalName: string(t.name.Bytes()),
+		Owner: owner, Cause: cause, Attempts: t.attempts}
+	t.mu.Unlock()
+	t.unresolved.Store(&u)
+	t.status.update(func(s *Status) { s.State = StatePublicationUnknown })
+	t.emit(Event{Kind: EventPublicationUnresolved, Unresolved: u})
+	if owner == OwnerNextStartup {
+		t.hub.finish() // the stream ends with no Finished (§6)
+	}
+}

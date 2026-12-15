@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package xdcc
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KRDucky/xdcc-core/internal/sim"
+	"github.com/KRDucky/xdcc-core/link"
+	"github.com/KRDucky/xdcc-core/policy"
+	"github.com/KRDucky/xdcc-core/proto"
+)
+
+// pump is a minimal host: it connects to the simulated server, registers,
+// joins, and bridges the socket to a link pair. It answers PING, filters
+// outbound items by epoch, and reconnects on Reconnect.
+type pump struct {
+	t    *testing.T
+	addr string
+	nick string
+	host link.HostLink
+
+	mu    sync.Mutex
+	epoch link.LinkEpoch
+	conn  net.Conn
+	wg    sync.WaitGroup
+	quit  chan struct{}
+	sent  []string // outbound lines written, for assertions
+}
+
+func newPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
+	p := &pump{t: t, addr: addr, nick: nick, host: host, quit: make(chan struct{})}
+	p.wg.Add(1)
+	go p.writer()
+	p.connect()
+	t.Cleanup(p.close)
+	return p
+}
+
+func (p *pump) connect() {
+	conn, err := net.Dial("tcp", p.addr)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.epoch++
+	epoch := p.epoch
+	p.conn = conn
+	p.mu.Unlock()
+	conn.Write([]byte("NICK " + p.nick + "\r\nUSER u 0 * :u\r\n"))
+	p.wg.Add(1)
+	go p.reader(conn, epoch)
+}
+
+func (p *pump) reader(conn net.Conn, epoch link.LinkEpoch) {
+	defer p.wg.Done()
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 16<<10), 16<<10)
+	ctx := context.Background()
+	for sc.Scan() {
+		raw := sc.Bytes()
+		switch {
+		case strings.HasPrefix(string(raw), "PING"):
+			conn.Write([]byte("PONG" + string(raw[4:]) + "\r\n"))
+			continue
+		case strings.Contains(string(raw), " 001 "):
+			conn.Write([]byte("JOIN #chan\r\n"))
+			continue
+		case strings.Contains(string(raw), " 366 "):
+			p.host.Inbound.Deliver(ctx, link.LinkEvent{Kind: link.LinkReady, Epoch: epoch,
+				OwnNick: []byte(p.nick), CaseMapping: proto.CaseMappingRFC1459})
+			continue
+		}
+		l, err := link.NewInboundLine(raw)
+		if err != nil {
+			continue
+		}
+		if p.host.Inbound.Deliver(ctx, link.LinkEvent{Kind: link.LinkLine, Epoch: epoch, Line: l}) != nil {
+			return
+		}
+	}
+	p.host.Inbound.Deliver(ctx, link.LinkEvent{Kind: link.LinkDown, Epoch: epoch, Reason: link.DownConnectionLost})
+}
+
+func (p *pump) writer() {
+	defer p.wg.Done()
+	for it := range p.host.Outbound.C() {
+		p.mu.Lock()
+		conn, cur := p.conn, p.epoch
+		if it.Epoch == cur {
+			p.sent = append(p.sent, string(it.Line.Bytes()))
+		}
+		p.mu.Unlock()
+		if it.Epoch == cur && conn != nil {
+			conn.Write(it.Line.ToWire())
+		}
+	}
+}
+
+// reconnect drops the IRC connection and opens a new one, a new epoch.
+func (p *pump) reconnect() {
+	p.mu.Lock()
+	conn := p.conn
+	p.mu.Unlock()
+	conn.Close()
+	p.connect()
+}
+
+func (p *pump) lines() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.sent...)
+}
+
+func (p *pump) close() {
+	p.mu.Lock()
+	conn := p.conn
+	p.mu.Unlock()
+	if conn != nil {
+		conn.Close()
+	}
+	p.host.Inbound.Close()
+}
+
+// rig is a simulated network, a bot, a pump and a client.
+type rig struct {
+	t   *testing.T
+	srv *sim.Server
+	bot *sim.Bot
+	p   *pump
+	c   *Client
+	dir string
+	cfg Config
+}
+
+type rigOpt func(*Config)
+
+func loopbackPolicy(t *testing.T) *policy.NetPolicy {
+	prefix, err := policy.NewIPPrefix(netip.MustParseAddr("127.0.0.0"), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	np, err := policy.NewNetPolicy(policy.NetPolicyConfig{Allow: []policy.IPPrefix{prefix}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return np
+}
+
+func testDir(t *testing.T) string {
+	dir, err := os.MkdirTemp(os.Getenv("TMPDIR"), "xdcc-engine-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+func newRig(t *testing.T, bc sim.BotConfig, opts ...rigOpt) *rig {
+	t.Helper()
+	srv, err := sim.NewServer(sim.ServerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	if bc.Nick == "" {
+		bc.Nick = "Bot"
+	}
+	if bc.Channels == nil {
+		bc.Channels = []string{"#chan"}
+	}
+	if bc.ConnectWait == 0 {
+		bc.ConnectWait = 5 * time.Second
+	}
+	if bc.IdleTimeout == 0 {
+		bc.IdleTimeout = 5 * time.Second
+	}
+	if bc.Packs == nil {
+		bc.Packs = []sim.Pack{{Number: 1, Name: "file.bin", Content: sim.Seeded(1, 300_000)}}
+	}
+	bot, err := sim.NewBot(srv, bc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bot.Stop)
+	r := &rig{t: t, srv: srv, bot: bot, dir: testDir(t)}
+	irc, host := link.New(link.LinkConfig{})
+	r.cfg = Config{
+		Link: irc, Network: "sim", DownloadDir: r.dir,
+		Security: SecurityPolicy{Net: loopbackPolicy(t)},
+		Timeouts: Timeouts{Offer: 5 * time.Second, Connect: 5 * time.Second, Stall: 5 * time.Second,
+			DrainGrace: time.Second, Accept: 5 * time.Second},
+		Retry:            RetryPolicy{Base: 50 * time.Millisecond, Cap: 200 * time.Millisecond, MaxAttempts: 5, ProgressReset: 1, AfterDelayBase: 100 * time.Millisecond},
+		ShutdownDeadline: 5 * time.Second,
+	}
+	for _, o := range opts {
+		o(&r.cfg)
+	}
+	c, err := NewClient(context.Background(), r.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.c = c
+	t.Cleanup(func() { c.Shutdown(context.Background(), ShutdownGraceful) })
+	r.p = newPump(t, srv.Addr(), "me", host)
+	return r
+}
+
+func (r *rig) request(pack uint32, mods ...func(PackRequest) PackRequest) *Transfer {
+	r.t.Helper()
+	bot, err := proto.ParseBotNick([]byte("Bot"))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	req := NewPackRequest(bot, proto.PackRef{Kind: proto.PackNumber, Value: pack})
+	for _, m := range mods {
+		req = m(req)
+	}
+	tr, err := r.c.Request(context.Background(), req)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return tr
+}
+
+func wait(t *testing.T, tr *Transfer, d time.Duration) TerminalState {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	o, err := tr.Wait(ctx)
+	if err != nil {
+		t.Fatalf("no outcome: %v, status %+v", err, tr.Status())
+	}
+	return o
+}
+
+func (r *rig) mustComplete(tr *Transfer, content sim.Content) TerminalState {
+	r.t.Helper()
+	o := wait(r.t, tr, 30*time.Second)
+	if o.Kind != TerminalCompleted {
+		r.t.Fatalf("outcome %v: %v", o.Kind, o.Err())
+	}
+	data, err := os.ReadFile(filepath.Join(r.dir, o.Completed.Path))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if sha256.Sum256(data) != content.SHA256() || uint64(len(data)) != content.Size() {
+		r.t.Fatalf("content differs: %d bytes", len(data))
+	}
+	return o
+}
+
+func (r *rig) listing() []string {
+	ents, _ := os.ReadDir(r.dir)
+	var out []string
+	for _, e := range ents {
+		out = append(out, e.Name())
+	}
+	return out
+}
