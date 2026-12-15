@@ -607,7 +607,9 @@ func TestCancelInResumeStates(t *testing.T) {
 			return r, tr
 		}, true},
 		{"retry wait", func(t *testing.T) (*rig, *Transfer) {
-			r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Faults: []sim.Fault{{Kind: sim.FaultResetAt, Offset: 100_000, Attempt: 1}}},
+			// FIN, not RST: an RST discards data not yet read, and the
+			// partial could then be empty on a slow machine.
+			r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Faults: []sim.Fault{{Kind: sim.FaultCloseAt, Offset: 100_000, Attempt: 1}}},
 				func(c *Config) { c.Retry.Base, c.Retry.Cap = time.Minute, time.Minute })
 			tr := r.request(1)
 			waitState(t, tr, StateRetryWait)
