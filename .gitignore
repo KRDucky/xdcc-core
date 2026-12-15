@@ -1,7 +1,12 @@
-/target/
-/fuzz/target/
-/fuzz/artifacts/
-/fuzz/coverage/
-/fuzz/corpus/
+# Go test binaries, coverage profiles, distiller output
+*.test
+*.out
+*.distilled
+
+# Research scripts
 **/__pycache__/
 *.pyc
+
+# Local agent state
+/.claude/
+/.handoff/

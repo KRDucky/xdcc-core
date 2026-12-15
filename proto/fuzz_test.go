@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Native fuzz targets, ported from fuzz/fuzz_targets/{irc_line,ctcp,dcc_message}.rs
+// Native fuzz targets, ported from fuzz/fuzz_targets/{irc_line,ctcp,dcc_message}.rs (Rust, removed in G0)
 // and the checks in fuzz/src/lib.rs.
 //
 // A target fails on any broken property or panic. Allocation is measured with

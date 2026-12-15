@@ -3,7 +3,7 @@
 package policy_test
 
 // Native Go fuzz targets with the invariants and input layouts of
-// fuzz/fuzz_targets/policy_{name,net,rate}.rs. Seeds converted from
+// fuzz/fuzz_targets/policy_{name,net,rate}.rs (Rust, removed in G0). Seeds converted from
 // fuzz/seeds/policy_*/ are in testdata/fuzz/<target>/.
 //
 // Allocation checks use TotalAlloc deltas (see alloc_test.go). The fuzzing

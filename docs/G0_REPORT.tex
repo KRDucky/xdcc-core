@@ -1,0 +1,247 @@
+% Typeset from docs/G0_REPORT.md (pandoc -t latex, hand-set preamble). Compile with xelatex.
+\documentclass[11pt,a4paper]{article}
+\usepackage{fontspec}
+\setmainfont{TeX Gyre Pagella}
+\setmonofont{DejaVu Sans Mono}[Scale=0.82]
+\usepackage[margin=24mm]{geometry}
+\usepackage{longtable,booktabs,array,calc}
+\newcounter{none}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\usepackage{enumitem}
+\setlist{itemsep=2pt}
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\setlength{\parindent}{0pt}\setlength{\parskip}{6pt plus 2pt}
+\renewcommand{\arraystretch}{1.15}
+\sloppy
+\usepackage{fancyhdr}\pagestyle{fancy}\fancyhf{}
+\lhead{\small XDCC Core}\rhead{\small G0 Go port report}\cfoot{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\title{\textbf{XDCC Core}\\[4pt]\large G0: Go port report}
+\author{Milestone G0, branch \texttt{go-port}}
+\date{15 December 2026}
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\textbf{Date:} 2026-12-15. \textbf{Authorization:} the owner decided on 2026-12-15 to move
+the library to Go if it works under Go, relicensed it GPL-3.0-or-later, and
+authorised commits to branch \texttt{go-port}. Push, pull request and merge await the
+owner. M4 and later milestones, E1 and publication remain unauthorized.
+
+\section{Outcome}\label{outcome}
+
+M1 (protocol codecs) and M2 (safety policies) now exist in Go as packages
+\texttt{proto} and \texttt{policy} of module \texttt{github.com/KRDucky/xdcc-core}. Every Rust test was
+ported. The Rust implementation's own results, recorded as golden vectors, are
+replayed by the Go tests and match, apart from ten documented differences
+(\texttt{GO\_PORT.md} §4): the owner accepted GD-1, GD-2 is mitigated, and GD-3 to
+GD-10 await review. The Rust tree is removed; it remains in git history at
+commit \texttt{e3eef9c}.
+
+As before, nothing here touches a network, a file or a live bot, so no
+compatibility is claimed.
+
+\section{What was built}\label{what-was-built}
+
+{\def\LTcaptype{none}
+\begin{longtable}[]{@{}>{\raggedright\arraybackslash}p{0.20\linewidth}>{\raggedright\arraybackslash}p{0.76\linewidth}@{}}
+\toprule\noalign{}
+Item & Content \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\texttt{proto} & IRC line parsing and framing, CTCP, DCC offers and RESUME/ACCEPT, XDCC commands, outbound line building, casemapping, \texttt{WireName} \\
+\texttt{policy} & Filename sanitising (\texttt{SafeName}), destination policy (\texttt{NetPolicy}, \texttt{ApprovedAddr}), offer rate limiting, \texttt{Limits} \\
+\texttt{internal/golden} & Loader for gzipped golden vectors, and the distiller that chose which vectors to keep \\
+Tests & 128 test and fuzz functions in \texttt{proto}, 129 in \texttt{policy}, 3 in \texttt{internal/golden}: unit, property (\texttt{rapid}), allocation, unforgeable-type and golden tests \\
+Fuzz & Six native targets with all 216 Rust seeds converted to Go corpus files \\
+CI & \texttt{.github/workflows/ci.yml}: gofmt, \texttt{go\ mod\ tidy\ -diff}, \texttt{go\ mod\ verify}, vet, staticcheck, ban on \texttt{unsafe}/\texttt{reflect}/cgo, tests with \texttt{CGO\_ENABLED=0}, tests under \texttt{-race}, govulncheck, licence check, 60 s fuzz per target, research model checks \\
+Docs & \texttt{GO\_PORT.md}, ADR 0002, and README, CONTRIBUTING, SECURITY, ARCHITECTURE, DEVELOPMENT\_PLAN, PROTOCOL\_SPEC and PROJECT\_MEMORY updated to Go \\
+\end{longtable}
+}
+
+Dependencies: \texttt{golang.org/x/text} v0.44.0 (Unicode tables) and, for tests only,
+\texttt{pgregory.net/rapid} v1.3.0.
+
+\section{How equivalence was established}\label{how-equivalence-was-established}
+
+Porting tests alongside the code can repeat a misreading in both, so the Go code
+was also checked against what the Rust code actually did.
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  Two Rust test files, run only on request, called the Rust API on every
+  unit-test input, every fuzz seed, table sweeps (every Unicode scalar, every
+  reserved name, every special address range), and fixed-seed random samples,
+  and wrote input and result as JSON lines: 94,843 lines, 27 MB.
+\item
+  Go golden tests replay each line through the Go API and require the same
+  result, error kind included.
+\item
+  The set was distilled to 41,560 lines, 640 KB gzipped. All 35,943 curated and
+  table-sweep lines are kept. Of 58,900 random-sample lines, 5,617 are kept: those
+  that reached new code, produced a new result shape, or fell on every 20th
+  sample. Each golden test's coverage profile is identical on the full and the
+  distilled set.
+\item
+  Sensitivity checks: a changed port number in a DCC vector, an approval turned
+  into a \texttt{Private} refusal, and a changed rate decision each made the replay
+  fail, as did a missing or empty golden file.
+\end{enumerate}
+
+Results on the distilled set, Go 1.27.5:
+
+{\def\LTcaptype{none}
+\begin{longtable}[]{@{}lr>{\raggedright\arraybackslash}p{0.62\linewidth}@{}}
+\toprule\noalign{}
+File & Vectors & Result \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\texttt{proto\_irc} & 740 & all match \\
+\texttt{proto\_framer} & 486 & all match \\
+\texttt{proto\_ctcp} & 813 & all match \\
+\texttt{proto\_dcc} & 3,212 & all match \\
+\texttt{proto\_number} & 171 & all match \\
+\texttt{proto\_outbound} & 729 & all match \\
+\texttt{proto\_xdcc} & 611 & all match \\
+\texttt{policy\_name} & 23,716 & 23,671 match; 45 skipped under GD-1, 11 of them near the 200-byte cut \\
+\texttt{policy\_net} & 7,202 & all match (6,983 checks, 214 prefixes, 5 policies) \\
+\texttt{policy\_rate} & 370 & all match (15 configurations, 355 streams, 19,874 decisions) \\
+\texttt{policy\_limits} & 430 & all match \\
+\texttt{policy\_unicode} & 3,080 & differs only at the 34 GD-1 scalars, which a test pins \\
+\end{longtable}
+}
+
+On the full 27 MB set before distillation, 795 name lines were skipped under
+GD-1, 161 near the cut. A skip applies only when the input holds a GD-1 scalar, both sides accept
+the name, and either their outputs decompose to the same characters or the name
+is near the cut; a difference in acceptance always fails.
+
+Mutation testing with a third-party tool was not run.
+
+\section{Allocation bounds}\label{allocation-bounds}
+
+Measured with \texttt{runtime.MemStats}, which counts the whole process, so repeatable
+calls take the least of three runs and fuzzing runs single-worker.
+
+{\def\LTcaptype{none}
+\begin{longtable}[]{@{}>{\raggedright\arraybackslash}p{0.40\linewidth}rr>{\raggedright\arraybackslash}p{0.30\linewidth}@{}}
+\toprule\noalign{}
+Measure & Rust & Go & Bound \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\texttt{LineFramer} & 8,702 B & 9,520 B & 16 KiB with the worst line \\
+Worst line decode & --- & 1,440 B & (framer + line: 10,960 B) \\
+\texttt{Privmsg} refused as too long, any body size up to 64 MiB & 0 B & 24 B & constant \\
+Worst sanitised name & --- & 1,744 B & 16 KiB \\
+Rate limiter, 4,096 slots, at construction & --- & 98,944 B & no growth after construction \\
+\end{longtable}
+}
+
+The differences come from Go size classes and interface boxing (GD-6). Every
+bound holds.
+
+\section{Checks run}\label{checks-run}
+
+All on Linux, Go 1.27.5, at the tree of this report:
+
+{\def\LTcaptype{none}
+\begin{longtable}[]{@{}>{\raggedright\arraybackslash}p{0.38\linewidth}>{\raggedright\arraybackslash}p{0.58\linewidth}@{}}
+\toprule\noalign{}
+Check & Result \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\texttt{gofmt\ -l\ .} & no files \\
+\texttt{go\ mod\ tidy\ -diff}, \texttt{go\ mod\ verify} & clean, all modules verified \\
+\texttt{go\ vet\ ./...}, staticcheck v0.8.2 & clean \\
+\texttt{unsafe}/\texttt{reflect}/cgo ban & no matches \\
+\texttt{CGO\_ENABLED=0\ go\ test\ ./...} & pass; statement coverage \texttt{proto} 86.9\,\%, \texttt{policy} 90.7\,\% \\
+\texttt{go\ test\ -race\ ./...} & pass \\
+Repeated full suite & 30 of 30 runs pass (at \texttt{e3eef9c}; since then only comments and docs changed) \\
+govulncheck v1.11.0 & no vulnerabilities found \\
+go-licenses v2.0.1 & only BSD-3-Clause and GPL-3.0 \\
+Fuzz, 60 s per target, \texttt{-parallel=1} & all six pass, no new crash inputs \\
+\end{longtable}
+}
+
+Hosted CI has not run the Go workflow yet: the branch is not pushed.
+
+\section{Known differences}\label{known-differences}
+
+See \texttt{GO\_PORT.md} §4 for the full table. In short:
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{GD-1} Unicode 17 instead of 18. Accepted by the owner.
+\item
+  \textbf{GD-2} Checked types have a zero value, which consumers must refuse (\texttt{IsZero}).
+\item
+  \textbf{GD-3} Hand-built zero values of other types get defined errors or behaviour.
+\item
+  \textbf{GD-4} IPv6 zones: refused when encoding, ignored by policy.
+\item
+  \textbf{GD-5} Negative integers clamped or refused.
+\item
+  \textbf{GD-6} Allocation figures differ; bounds hold.
+\item
+  \textbf{GD-7} Go-only error kinds for invalid addresses and limiter set-up; the zero \texttt{IPPrefix} is \texttt{0.0.0.0/0}.
+\item
+  \textbf{GD-8} Address text parsed by a port of the Rust grammar, not \texttt{netip.ParseAddr}.
+\item
+  \textbf{GD-9} Own NFC composition over \texttt{x/text} tables.
+\item
+  \textbf{GD-10} Caller-supplied hash seed for the rate limiter; \texttt{LineFramer} must not be copied.
+\end{itemize}
+
+\section{Problems met}\label{problems-met}
+
+\begin{itemize}
+\tightlist
+\item
+  \texttt{x/text}'s NFC inserts U+034F after 30 combining marks, so sanitised names would
+  not be stable under a second pass. Fixed with the library's own composition
+  (GD-9).
+\item
+  The allocation test failed about once in ten runs, because other goroutines
+  allocate during a measurement. Fixed by taking the least of three runs for calls
+  that can be repeated. The framer is stateful, so it is still measured once.
+\item
+  The first golden shape abstraction, a regular expression, matched across JSON
+  string boundaries. It was replaced by a small scanner with a regression test.
+\item
+  An unpinned mutation-testing tool was blocked by the session's safety checks and
+  was not used.
+\end{itemize}
+
+\section{Open items for the owner}\label{open-items-for-the-owner}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  Review GD-3 to GD-10.
+\item
+  Push \texttt{go-port} and open a pull request, so hosted CI runs the Go workflow.
+\item
+  Curator's \texttt{docs/DESIGN.md} still names a third-party IRC library for XDCC; it
+  should point at this module. That is a change in the Curator repository.
+\end{enumerate}
+
+\section{Next}\label{next}
+
+M3, the pure state machines (\texttt{ARCHITECTURE.md} §7), in a new package \texttt{internal/machine},
+checked against \texttt{docs/research/accounting\_check.py}.
+
+\end{document}

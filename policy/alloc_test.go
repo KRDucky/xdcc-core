@@ -3,7 +3,7 @@
 package policy_test
 
 // Checks the M2 allocation bounds for the policy layer. Port of
-// tests/policy_alloc_bound.rs.
+// tests/policy_alloc_bound.rs (Rust, removed in G0).
 //
 // Bytes are runtime.MemStats.TotalAlloc deltas around one call, in the test
 // goroutine, with no parallel tests in this package. Inputs are built before a

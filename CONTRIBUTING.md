@@ -1,70 +1,73 @@
 # Contributing to XDCC Core
 
-The library holds pure protocol codecs from M1 and pure safety policies from M2. Each
-later milestone needs separate owner authorization; see
-[the development plan](docs/DEVELOPMENT_PLAN.md). No network, storage, or transfer
-behavior exists yet.
+The library holds pure protocol codecs (package `proto`, M1) and pure safety
+policies (package `policy`, M2), ported from Rust to Go in G0. Each later
+milestone needs separate owner authorization; see
+[the development plan](docs/DEVELOPMENT_PLAN.md). No network, storage, or
+transfer behavior exists yet.
 
-Linux is the only supported platform. CI and future milestone acceptance target Linux;
-Windows and macOS support is out of scope.
+Linux is the only supported platform. CI and future milestone acceptance target
+Linux; Windows and macOS support is out of scope.
 
 ## Setup
 
-Install Rust using [rustup](https://rustup.rs/). The repository's
-`rust-toolchain.toml` selects Rust 1.88.0, rustfmt, and Clippy. The workspace uses
-edition 2024 and declares Rust 1.88 as its minimum supported version (MSRV).
+Install Go 1.27 or newer. The module has two dependencies:
+`golang.org/x/text` (Unicode normalisation tables for filenames) and
+`pgregory.net/rapid` (property tests only). Commit `go.sum` so builds resolve
+exactly the reviewed dependency graph.
 
-Run from the repository root:
+Run from the repository root, as CI does:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked
-cargo test --workspace --no-default-features --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
-cargo deny --workspace --locked check
+test -z "$(gofmt -l .)"
+go mod tidy -diff && go mod verify
+go vet ./...
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+CGO_ENABLED=0 go test -count=1 ./...
+go test -count=1 -race ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+go run github.com/google/go-licenses/v2@v2.0.1 check ./... \
+  --allowed_licenses=BSD-3-Clause,BSD-2-Clause,MIT,Apache-2.0,MPL-2.0,GPL-3.0,Unicode-3.0
 ```
 
-Install `cargo-deny` separately using the version in `.github/workflows/ci.yml`.
-This developer tool may require a newer Rust compiler than the library's MSRV.
-The library's only production dependency is `unicode-normalization` (NFC for filenames,
-with `tinyvec`), and dev-dependencies get the same licence review (`include-dev` in
-`deny.toml`). Commit `Cargo.lock` so CI resolves exactly the reviewed dependency graph
-when dependencies are added.
+Tool versions are pinned in `.github/workflows/ci.yml`; keep the two in step.
 
 ## Fuzzing
 
-`fuzz/` is excluded from the workspace, needs a nightly toolchain, and has its own
-lockfile and `deny.toml`. Install `cargo-fuzz` using the version in
-`.github/workflows/ci.yml`, then run from `fuzz/`:
+Fuzz targets are native Go fuzz functions: `FuzzIrcLine`, `FuzzCtcp` and
+`FuzzDccMessage` in `proto`, and `FuzzPolicyName`, `FuzzPolicyNet` and
+`FuzzPolicyRate` in `policy`. Seeds live in `<package>/testdata/fuzz/<Target>/`
+and run as ordinary tests with `go test`. To fuzz one target:
 
 ```sh
-mkdir -p /tmp/irc_line-corpus /tmp/ctcp-corpus /tmp/dcc_message-corpus
-mkdir -p /tmp/policy_name-corpus /tmp/policy_net-corpus /tmp/policy_rate-corpus
-cargo +nightly fuzz run irc_line /tmp/irc_line-corpus seeds/irc_line -- -max_len=20000
-cargo +nightly fuzz run ctcp /tmp/ctcp-corpus seeds/ctcp -- -max_len=70000
-cargo +nightly fuzz run dcc_message /tmp/dcc_message-corpus seeds/dcc_message -- -max_len=2048
-cargo +nightly fuzz run policy_name /tmp/policy_name-corpus seeds/policy_name -- -max_len=1024
-cargo +nightly fuzz run policy_net /tmp/policy_net-corpus seeds/policy_net -- -max_len=256
-cargo +nightly fuzz run policy_rate /tmp/policy_rate-corpus seeds/policy_rate -- -max_len=4096
+go test ./proto -run='^$' -fuzz='^FuzzIrcLine$' -fuzztime=60s -parallel=1
 ```
 
-Each target fails on over 16 KiB of library allocation for one input, and on a
-broken round trip or violated invariant. The policy targets also check that a
-rate limiter never grows after construction. `-max_len` is the longest useful
-input: 1024 for names (the limit is 512, so oversized input is covered), 256 for the
-address layout (header plus eight rules), and 4096 for rate-limiter operation
-streams. A crash becomes a seed in `fuzz/seeds/` and a named test. Seed filenames use
-lowercase ASCII, digits and hyphens only, so tools and archives handle them safely;
-hostile bytes go in the file contents.
+Use `-parallel=1`: each target fails on over 16 KiB of library allocation for
+one input, measured with process-wide heap counters, which parallel workers
+would inflate. Targets also fail on a panic, a broken round trip, or a violated
+invariant, and the rate target checks that a limiter never grows after
+construction. A crash input that `go test -fuzz` saves becomes a seed with a
+descriptive name (lowercase ASCII, digits and hyphens) and, where useful, a
+named test. Hostile bytes go in the file contents, never the name.
+
+## Golden vectors
+
+`testdata/golden/*.jsonl.gz` hold results of the former Rust implementation,
+replayed by each package's `golden_test.go`. They are distilled and can no
+longer be regenerated from this tree; [GO_PORT.md](docs/GO_PORT.md) §2 says how
+they were made. Do not edit them by hand. A change that alters a golden result
+is a behaviour change and needs the same review as one that alters a unit test.
 
 ## Change scope
 
 - Keep changes small and tied to an authorized milestone.
-- Unsafe Rust is forbidden, including tests. `unwrap` and `expect` are denied by
-  Clippy outside explicitly annotated test modules.
-- Public items require documentation. Treat the API sketches in `docs/` as
-  proposals rather than already implemented contracts.
+- Follow the conventions in [GO_PORT.md](docs/GO_PORT.md) §3: no `unsafe`,
+  `reflect` or cgo; no panic on any input; enums as `uint8` constants with
+  `String()`; errors as `XxxError{Kind}`; documented zero values.
+- Every Go file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
+- Exported identifiers require doc comments. Treat the API sketches in `docs/`
+  as proposals rather than already implemented contracts.
 - Add tests appropriate to each behavior and update the affected specification
   and `docs/PROJECT_MEMORY.md`.
 - Do not copy reference-client or bot source into this repository. Research
@@ -72,12 +75,10 @@ hostile bytes go in the file contents.
 - Make no bot compatibility or filesystem durability claims without recorded
   test evidence.
 
-The simulator is a separate unpublished crate.
-
 ## Review and licensing
 
 Changes are reviewed before merging. This repository uses GPL-3.0-or-later; see
-[LICENSE](LICENSE). No crate is publishable yet. Publishing requires a separate
-release decision and a fresh registry-name check.
+[LICENSE](LICENSE). No version is tagged yet. Tagging a release requires a
+separate release decision.
 
 Report suspected vulnerabilities using [SECURITY.md](SECURITY.md).

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Checks the M1 bound: no input makes the library allocate over 16 KiB.
-// Ported from tests/alloc_bound.rs.
+// Ported from tests/alloc_bound.rs (Rust, removed in G0).
 //
 // Go counts heap bytes with runtime.ReadMemStats TotalAlloc deltas, rounded up
 // to the allocator's size classes, and escape analysis may keep values on the

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Property tests for the protocol codecs, ported from tests/proto_properties.rs.
+// Property tests for the protocol codecs, ported from tests/proto_properties.rs (Rust, removed in G0).
 //
 // Round trips compare decoded values. Name and token bytes must match exactly.
 // Numbers and addresses are compared as values, because 00123 and 123, or a

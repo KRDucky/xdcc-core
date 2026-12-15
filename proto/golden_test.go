@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Replays the differential golden vectors written by
-// tests/golden_export_proto.rs (docs/GO_PORT.md §2). Each line holds an input
+// tests/golden_export_proto.rs (Rust, removed in G0) (docs/GO_PORT.md §2). Each line holds an input
 // and the Rust implementation's full observable result, rendered in a
 // canonical JSON form. This file renders the Go result in the same form and
 // requires identical bytes.

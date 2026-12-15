@@ -2,7 +2,7 @@
 
 package policy_test
 
-// Property tests for the safety policies. Port of tests/policy_properties.rs
+// Property tests for the safety policies. Port of tests/policy_properties.rs (Rust, removed in G0)
 // from proptest to rapid. Each property runs propertyRounds rapid checks, so
 // with rapid's default of 100 cases a run sees about as many cases as the Rust
 // suite's 2000.

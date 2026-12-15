@@ -1,6 +1,6 @@
 # Security reporting
 
-XDCC Core has pure protocol codecs from M1, pure safety policies from M2, and no
+XDCC Core is a Go library with pure protocol codecs (M1) and pure safety policies (M2), and no
 network, storage, or transfer handling. No release is supported for production use yet.
 
 ## Private reports

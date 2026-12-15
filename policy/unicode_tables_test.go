@@ -5,7 +5,7 @@ package policy_test
 // Checks every Unicode fact the sanitiser's buffer sizes rest on, for every
 // scalar value, against the tables this package actually uses (x/text). If a
 // future Unicode update breaks one, this fails rather than a bound quietly
-// becoming false. Port of tests/policy_unicode_tables.rs.
+// becoming false. Port of tests/policy_unicode_tables.rs (Rust, removed in G0).
 
 import (
 	"strings"

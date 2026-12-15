@@ -1,2 +1,5 @@
-# Fuzz seeds are exact protocol bytes, including CRLF and malformed whitespace.
-fuzz/seeds/** binary
+# Fuzz seeds are exact protocol bytes, quoted in Go corpus format; never normalise them.
+**/testdata/fuzz/** -text
+# Golden vectors are gzipped.
+*.gz binary
+*.pdf binary

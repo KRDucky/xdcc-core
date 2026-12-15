@@ -4,7 +4,7 @@ package policy_test
 
 // Differential replay of the Rust golden vectors (docs/GO_PORT.md §2).
 //
-// tests/golden_export_policy.rs ran the Rust policy API and wrote
+// tests/golden_export_policy.rs (Rust, removed in G0) ran the Rust policy API and wrote
 // testdata/golden/*.jsonl. Every line is replayed here and must give an
 // identical result, except name lines that differ only because of GD-1 below.
 //

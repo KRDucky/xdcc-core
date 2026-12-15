@@ -22,7 +22,7 @@ It adds no protocol behaviour. M3 starts after G0, in Go.
 | crate `xdcc-core` | module `github.com/KRDucky/xdcc-core`, `go 1.27` |
 | `src/proto/` | package `proto` (`proto/`) |
 | `src/policy/` | package `policy` (`policy/`) |
-| `crates/xdcc-sim` (empty stub) | dropped; M4 creates `sim/` when authorised |
+| `crates/xdcc-sim` (empty stub) | dropped; M4 creates `internal/sim` when authorised (`ARCHITECTURE.md` §3) |
 | `tests/*.rs` | `*_test.go` in the package they test (external `_test` package where the Rust test was an integration test) |
 | `fuzz/fuzz_targets/*.rs` | native `FuzzXxx` functions; Rust seeds moved to `testdata/fuzz/<FuzzName>/` in Go corpus format |
 | `proptest` | `pgregory.net/rapid` |
@@ -76,7 +76,7 @@ and altering a distilled vector (a rate decision, a network approval) fails the
 replay. Mutation testing with a third-party tool was not run.
 
 **Regenerating** (only possible while the Rust tree exists; it is in git
-history at `2f1d09b`):
+history at `e3eef9c`):
 
 ```sh
 GOLDEN_OUT=<dir> cargo test --locked --test golden_export_proto --test golden_export_policy -- --ignored
@@ -138,19 +138,29 @@ parallel:
 
 ## 4. Known differences from the Rust implementation
 
-Filled in during the port. Each entry: what differs, why, and who decides.
+Each entry: what differs, why, and who decides. GD-1 to GD-10 are the complete list found during G0.
 
 | # | Difference | Reason | Status |
 |---|---|---|---|
 | GD-1 | Unicode 17 tables instead of 18 for NFC and combining classes. 34 scalars differ, all only in combining class: U+05C8–05C9, U+1ADE–1ADF, U+1AEC–1AF0, U+10ECB–10ECF, U+10EF0–10EF9, U+1D127–1D128, U+1D250–1D252, U+1D25B–1D25C, U+1D25F, U+1D280–1D281. Next to other marks they can change mark order and which compositions happen, and so where a name is cut at 200 bytes; never whether it is accepted. | Go's `x/text` v0.44 and stdlib ship 17.0.0 | **Accepted by the owner, 2026-12-15.** `policy/golden_test.go` skips exactly these and fails if the set changes. Revisit when Go ships Unicode 18. |
 | GD-2 | Unforgeable types have a zero value | Go language | Mitigated as in §3; recorded in `SECURITY.md` |
+| GD-3 | Hand-built zero values get explicit handling. `DccMessage.Encode` returns the new kind `DccEncodeInvalidValue` for a zero `WireName`, `Token` or port, or an invalid address. `XdccCommand.Encode` returns `ErrInvalidXdccCommand` for pack 0 or an unknown kind (Rust's was infallible). A zero `BotNick` is refused as `OutboundEmpty`. A zero `LineContext` always reports "near limit". A zero `LineFramer` works and allocates its buffer on the first `Push`. Parsers never produce these values. | Go zero values (§3) | For review in G0. Valid inputs behave as in Rust, per the golden vectors. |
+| GD-4 | IPv6 zones. `proto` refuses a zoned address when encoding (`UnrepresentableAddress`), and `policy` judges a zoned address by the address alone. Rust's address types could not hold a zone. | `netip.Addr` carries an optional zone | For review in G0. Link-local addresses, the only ones with zones in practice, are refused unless an allow rule names them. |
+| GD-5 | Negative integers. Go uses `int` where Rust used `usize`. `NewLineContext`, `WithThreshold` and `LineBudgetReserving` clamp negatives to 0, and reservations saturate at `math.MaxInt`. Negative limit or rate configuration is refused (`LimitsNegative`, `RateNegative*`). Negative times count as 0. | Go has no unsigned `int` convention | For review in G0 |
+| GD-6 | Allocation figures. The framer allocates 9,520 bytes, against Rust's 8,702, because Go rounds to size classes. A `TooLong` `OutboundError` allocates 24 bytes and a refused `LimitsError` 32 bytes, where Rust allocated none. Every bound still holds: the worst framer plus line is 10,960 of 16,384 bytes. | Go heap and interface boxing | For review in G0 |
+| GD-7 | Policy-only error kinds: `RefusedInvalidAddr` and `PrefixInvalidAddr` for an invalid `netip.Addr`, and `ErrZeroSeed`, `ErrNilFingerprinter` and `ErrZeroLimiter` for the rate limiter. The zero `IPPrefix` is `0.0.0.0/0`, which denies all IPv4 in a deny list and clears nothing in an allow list. | Go zero values (§3) | For review in G0 |
+| GD-8 | Address text is parsed by a port of Rust's address grammar, not `netip.ParseAddr`, whose grammar differs and accepts zones. Values are stored as `netip.Addr`, and IPv6 is formatted by `netip`. | Keep Rust's accepted set exactly | Decided in the port |
+| GD-9 | NFC is the library's own composition code over `x/text`'s per-character tables (`policy/nfc.go`), because `x/text`'s NFC inserts U+034F after 30 combining marks (Stream-Safe Text Format), which would make names unstable. Tested against `x/text` and the Rust vectors. | `x/text` behaviour | Decided in the port |
+| GD-10 | The offer rate limiter takes its hash key from the caller: a `maphash.Seed` (the zero seed is refused) or a `Fingerprinter`. `SetCaseMapping` returns an error. `LineFramer` must not be copied, which Go cannot enforce; the doc comment says so. | No hidden randomness in pure packages (§3); Go has no `!Clone` | Decided in the port |
 
 ## 5. Order of work
 
+All done on 2026-12-15; see `G0_REPORT.md`.
+
 1. `go.mod`, packages `proto` and `policy` ported, with their tests and fuzz targets.
-2. Rust golden exporter, vectors generated, Go replay tests pass.
-3. CI rewritten for Go; docs updated (README, CONTRIBUTING, ARCHITECTURE stack and
-   API sketches, DEVELOPMENT_PLAN, PROJECT_MEMORY, SECURITY).
+2. Rust golden exporters, vectors generated and distilled, Go replay tests pass.
+3. CI rewritten for Go; docs updated (README, CONTRIBUTING, ARCHITECTURE,
+   DEVELOPMENT_PLAN, PROJECT_MEMORY, SECURITY, PROTOCOL_SPEC).
 4. Rust tree deleted (`Cargo.*`, `src/`, `tests/`, `fuzz/`, `crates/`,
-   `rust-toolchain.toml`, `deny.toml`).
+   `rust-toolchain.toml`, `deny.toml`). It remains in git history.
 5. G0 report (`docs/G0_REPORT.md`), then review and merge, then M3.
