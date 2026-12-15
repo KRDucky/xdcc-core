@@ -494,7 +494,10 @@ func (b *Bot) handleResume(nick, body string) {
 	}
 	// The tail is the last two fields, or three for a passive request.
 	var portStr, posStr, token string
-	passive := len(f) >= 6 && f[len(f)-3] == "0"
+	// The passive form ends "0 <position> <token>" [§8]. A filename can end
+	// in a "0" word too, so the form counts as passive only when the token
+	// names one of this nick's passive transfers.
+	passive := len(f) >= 6 && f[len(f)-3] == "0" && b.hasPassiveToken(nick, f[len(f)-1])
 	if passive {
 		portStr, posStr, token = f[len(f)-3], f[len(f)-2], f[len(f)-1]
 	} else {
@@ -540,6 +543,15 @@ func (b *Bot) handleResume(nick, body string) {
 	}
 	// The bot echoes the receiver's position string verbatim [I1 §9].
 	b.ctcp(nick, fmt.Sprintf("DCC ACCEPT %s %s %s", acceptName, portStr, posStr))
+}
+
+func (b *Bot) hasPassiveToken(nick, token string) bool {
+	for _, t := range b.transfers {
+		if t.passive && fold(t.nick) == fold(nick) && t.token == token {
+			return true
+		}
+	}
+	return false
 }
 
 // findResume is t_find_resume: by nick, then a case-insensitive substring of
@@ -621,7 +633,7 @@ func (b *Bot) handleTransfer(ev transferEvent) {
 			}
 			b.notice(t.nick, fmt.Sprintf("** Transfer Completed (%d kB, md5sum: %x)", t.size/1024, sum))
 		} else if ev.reason == "timeout waiting for connection" {
-			b.notice(t.nick, "** Closing Connection: DCC Timeout (180 Sec Timeout)")
+			b.notice(t.nick, fmt.Sprintf("** Closing Connection: DCC Timeout (%d Sec Timeout)", int(b.cfg.ConnectWait/time.Second)))
 		}
 		for i, x := range b.transfers {
 			if x == t {

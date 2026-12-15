@@ -135,3 +135,45 @@ func TestServerClose(t *testing.T) {
 	}
 	b.Stop()
 }
+
+// TestCloseWithSilentClient: a client that never registers does not stop
+// Close (Graphify finding on PR #8).
+func TestCloseWithSilentClient(t *testing.T) {
+	srv, err := NewServer(ServerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("tcp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	time.Sleep(50 * time.Millisecond) // let the server accept it
+	done := make(chan struct{})
+	go func() { srv.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(wait):
+		t.Fatal("Close hangs on an unregistered client")
+	}
+}
+
+// TestKickOnce: the kicked user sees one KICK line.
+func TestKickOnce(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{})
+	a := dialClient(t, srv, "alice")
+	a.send("JOIN #chan")
+	a.expect(" 366 ")
+	srv.Kick("#chan", "alice", "out")
+	a.expect("KICK #chan alice :out")
+	a.send("PING :marker")
+	for {
+		l := a.expect("")
+		if strings.Contains(l, "KICK") {
+			t.Fatal("second KICK line")
+		}
+		if strings.Contains(l, "marker") {
+			return
+		}
+	}
+}

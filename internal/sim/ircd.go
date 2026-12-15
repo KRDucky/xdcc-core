@@ -25,7 +25,8 @@ type Server struct {
 	lineLimit int
 
 	mu       sync.Mutex
-	users    map[string]*user // by folded nick
+	users    map[string]*user  // by folded nick
+	conns    map[net.Conn]bool // every accepted connection, registered or not
 	channels map[string]map[string]bool
 	closed   bool
 	wg       sync.WaitGroup
@@ -81,7 +82,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{ln: ln, name: "irc.sim", lineLimit: cfg.LineLimit,
-		users: map[string]*user{}, channels: map[string]map[string]bool{}}
+		users: map[string]*user{}, channels: map[string]map[string]bool{}, conns: map[net.Conn]bool{}}
 	s.wg.Add(1)
 	go s.accept()
 	return s, nil
@@ -101,10 +102,10 @@ func (s *Server) Close() error {
 	s.closed = true
 	var conns []net.Conn
 	var bots []*Bot
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
 	for _, u := range s.users {
-		if u.conn != nil {
-			conns = append(conns, u.conn)
-		}
 		if u.bot != nil {
 			bots = append(bots, u.bot)
 		}
@@ -128,6 +129,14 @@ func (s *Server) accept() {
 		if err != nil {
 			return
 		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			c.Close()
+			return
+		}
+		s.conns[c] = true
+		s.mu.Unlock()
 		u := &user{conn: c, out: make(chan []byte, 4096), host: "client.sim", ident: "user"}
 		s.wg.Add(2)
 		go s.writer(u)
@@ -406,6 +415,9 @@ func (s *Server) quit(u *user, reason string) {
 		}
 		if u.conn != nil {
 			u.conn.Close()
+			s.mu.Lock()
+			delete(s.conns, u.conn)
+			s.mu.Unlock()
 			u.qmu.Lock()
 			u.closed = true
 			close(u.out)
@@ -471,11 +483,8 @@ func (s *Server) Kick(channel, nick, reason string) {
 	if u == nil {
 		return
 	}
+	// part sends the KICK to every member, the kicked user included.
 	s.part(u, channel, "KICK "+channel+" "+u.nick+" :"+reason)
-	if u.bot == nil {
-		// part sent the KICK to the remaining members; the kicked user sees it too.
-		s.sendRaw(u, ":"+s.name+" KICK "+channel+" "+u.nick+" :"+reason)
-	}
 }
 
 // InjectRaw writes bytes to a client's connection exactly as given, with no

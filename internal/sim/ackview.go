@@ -68,7 +68,7 @@ func (v *ackView) narrow(value uint64) bool {
 			// B2: the value is the high half of a wide frame; the next four
 			// bytes complete it.
 			v.wide, v.guessedWide = true, true
-			v.highwater = value << 32
+			// highwater keeps its old value until the low half arrives.
 			putBE32(v.pending[:4], uint32(value))
 			v.npending = 4
 			return false

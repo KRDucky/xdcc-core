@@ -120,19 +120,27 @@ func (t *transfer) connect() (net.Conn, string) {
 	cfg := &t.bot.cfg
 	deadline := time.NewTimer(cfg.ConnectWait)
 	defer deadline.Stop()
+	// Reminders post through post(), so connect waits for any callback
+	// already running before it returns.
+	var rwg sync.WaitGroup
 	var reminders []*time.Timer
 	for _, at := range cfg.Reminders {
 		if at < cfg.ConnectWait {
 			left := cfg.ConnectWait - at
+			rwg.Add(1)
 			reminders = append(reminders, time.AfterFunc(at, func() {
+				defer rwg.Done()
 				t.post(transferEvent{kind: evReminder, left: left})
 			}))
 		}
 	}
 	defer func() {
 		for _, r := range reminders {
-			r.Stop()
+			if r.Stop() {
+				rwg.Done() // stopped before it ran
+			}
 		}
+		rwg.Wait()
 	}()
 
 	if !t.passive {
@@ -140,22 +148,29 @@ func (t *transfer) connect() (net.Conn, string) {
 		go func() {
 			c, err := t.ln.Accept()
 			if err != nil {
-				return
+				c = nil
 			}
-			got <- c
+			got <- c // nil once the listener is closed
 		}()
+		take := func() net.Conn {
+			t.ln.Close() // accept exactly one connection; ends a pending Accept
+			return <-got
+		}
 		select {
 		case c := <-got:
-			t.ln.Close() // accept exactly one connection
+			t.ln.Close()
+			if c == nil {
+				return nil, "cancelled"
+			}
 			return c, ""
 		case <-t.cancel:
+			if c := take(); c != nil {
+				c.Close()
+			}
 			return nil, "cancelled"
 		case <-deadline.C:
-			t.ln.Close()
-			select {
-			case c := <-got:
-				return c, ""
-			default:
+			if c := take(); c != nil {
+				return c, "" // accepted at the deadline: use it, never leak it
 			}
 			return nil, "timeout waiting for connection"
 		}
@@ -260,6 +275,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 	waitAck := func(target uint64) string {
 		idle := time.NewTimer(cfg.IdleTimeout)
 		defer idle.Stop()
+		last, _ := highwater()
 		for {
 			hw, err := highwater()
 			if hw >= target {
@@ -267,6 +283,10 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 			}
 			if err != nil {
 				return "peer closed"
+			}
+			if hw != last {
+				last = hw
+				idle.Reset(cfg.IdleTimeout) // the timeout is for no contact, not the whole wait
 			}
 			select {
 			case <-notify:

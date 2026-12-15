@@ -103,6 +103,9 @@ func (c *client) quiet(s string, d time.Duration) {
 	for time.Now().Before(deadline) {
 		l, ok := c.next(time.Until(deadline))
 		if !ok {
+			if time.Now().Before(deadline) {
+				c.t.Fatalf("%s: connection closed during the quiet window", c.nick)
+			}
 			return
 		}
 		if strings.Contains(l, s) {
@@ -434,7 +437,7 @@ func TestConnectTimeoutReminders(t *testing.T) {
 	c.expectOffer()
 	c.expect("** You have a DCC pending")
 	c.expect("** You have a DCC pending")
-	c.expect("** Closing Connection: DCC Timeout (180 Sec Timeout)")
+	c.expect("** Closing Connection: DCC Timeout (0 Sec Timeout)")
 }
 
 func TestRequireChannel(t *testing.T) {
@@ -773,4 +776,16 @@ func TestDeterminism(t *testing.T) {
 	if strings.Join(a, "\n") != strings.Join(b, "\n") {
 		t.Fatalf("traces differ:\n%s\n---\n%s", strings.Join(a, "\n"), strings.Join(b, "\n"))
 	}
+}
+
+// TestResumeNameEndingInZero: "DCC RESUME part 0 <port> <pos>" is the active
+// form for a file named "part 0", not a passive request.
+func TestResumeNameEndingInZero(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{Profile: IrofferLike, SpacesInFilenames: true,
+		Packs: []Pack{{Number: 1, Name: "part 0", Content: Seeded(9, 5000)}}})
+	c := dialClient(t, srv, "me")
+	c.privmsg("Bot", "XDCC SEND 1")
+	o := c.expectOffer()
+	c.privmsg("Bot", fmt.Sprintf("\x01DCC RESUME part 0 %d 100\x01", o.port))
+	c.expect(fmt.Sprintf(`DCC ACCEPT "part 0" %d 100`, o.port))
 }
