@@ -77,7 +77,8 @@ One module. Making `proto` a nested module later keeps its import path, so it is
 ```text
 xdcc-core/
 ├── go.mod                module github.com/KRDucky/xdcc-core, go 1.27
-├── *.go                  package xdcc: Client, Transfer, Event, TransferError, Config
+├── *.go                  package xdcc: Client, Transfer, Event, TransferError, Config,
+│                         and, unexported, the engine and DCC net layer (M6)
 ├── proto/                IRC lines, CTCP, DCC, XDCC commands, notices (implemented)
 ├── policy/               NetPolicy, filename sanitiser, limits (implemented)
 ├── profile/              Compatibility profiles
@@ -86,8 +87,6 @@ xdcc-core/
 ├── internal/
 │   ├── machine/          Negotiation and transfer state machines (M3)
 │   ├── store/            Partial files, sidecars, finalisation
-│   ├── dccnet/           Connect, listen, ACK framing (the net layer of §4)
-│   ├── engine/           Session actor, transfer tasks, retry
 │   ├── sim/              Fake IRC server and scriptable bot (M4)
 │   └── golden/           Golden-vector replay for tests (exists)
 ├── <package>/testdata/   Golden vectors and fuzz corpora, never compiled into a binary
@@ -95,7 +94,9 @@ xdcc-core/
 └── docs/                 Includes docs/research/, reproducible evidence that is never built or shipped
 ```
 
-The net layer is named `dccnet` so it does not shadow the standard library's `net` in files that import both. Go has no visibility level between one package and everyone, so anything outside `internal/` is importable by Curator and becomes API; the packages §8.1 calls internal live under `internal/`, and the toolchain refuses imports of them from other modules.
+**Changed in M6:** the engine (session actor, transfer tasks, retry, reconciler) and the DCC net layer (connect, reader, ACK writer) are unexported code in the root package, in `session.go`, `task.go`, `reconciler.go` and `dcc.go`, not packages `internal/engine` and `internal/dccnet`. The public types (`Transfer`, `Event`, `Status`, `TransferError`) are built and updated by the engine at every step; a separate package would have needed either exported setters on them, or a second copy of each type and a translation layer. Keeping both in one package keeps them unexported, so they are still not API under §8.1. The rules of §4 for those layers still apply, and are kept by file: `dcc.go` decides no policy, and the engine files parse no protocol. Passive listening (M8) is added the same way.
+
+Go has no visibility level between one package and everyone, so anything outside `internal/` is importable by Curator and becomes API; the packages §8.1 calls internal live under `internal/`, and the toolchain refuses imports of them from other modules.
 
 The CI check that forbids `unsafe`, `reflect` and cgo currently excludes all of `internal/`, for `internal/golden`. It must be narrowed to `internal/golden` before any library code is added under `internal/`.
 
@@ -105,7 +106,7 @@ Go has no build features. The split that features gave is enforced by import rul
 
 | Former feature | Go equivalent |
 |---|---|
-| `runtime` | Packages `xdcc` (root), `internal/engine`, `internal/dccnet`, `internal/store`, `link`. A host that imports only pure packages never links them. |
+| `runtime` | Packages `xdcc` (root, with the engine and DCC net layer), `internal/store`, `link`. A host that imports only pure packages never links them. |
 | `irc-client` | Package `link/ircclient`. It is the only package that imports `crypto/tls`. |
 | `hash-md5` | A configuration option, off by default. `crypto/md5` is in the standard library, so nothing is added to the module. |
 
@@ -113,7 +114,7 @@ Go has no build features. The split that features gave is enforced by import rul
 
 | Pure packages must not | Why |
 |---|---|
-| Import a runtime package: `xdcc`, `link`, `link/ircclient`, `internal/engine`, `internal/dccnet`, `internal/store` | The layering of §4 |
+| Import a runtime package: `xdcc`, `link`, `link/ircclient`, `internal/store` | The layering of §4 |
 | Directly import `os`, `io/fs`, `net` (but `net/netip` is allowed), `syscall`, `golang.org/x/sys/...`, `crypto/rand`, `math/rand`, `math/rand/v2`, `log`, `log/slog` | No I/O and no randomness (GO_PORT.md §3, Determinism) |
 | Contain a `go` statement | No goroutines |
 | Call `time.Now`, `time.Since`, `time.Until`, `time.Sleep`, `time.After`, `time.Tick`, `time.NewTimer`, `time.NewTicker`, or `time.AfterFunc` | Time is passed in. `time` itself is allowed, for `time.Duration`. |
@@ -129,11 +130,11 @@ Go has no build features. The split that features gave is enforced by import rul
 | `internal/machine` | States, transitions, invariants. Takes events and returns actions. | Do I/O. Time is passed in. |
 | `profile` | Compatibility values | Contain logic or weaken security |
 | `internal/store` | All filesystem access, through a directory descriptor and `openat2` lookups beneath it (§5) | Interpret network input as paths |
-| `internal/dccnet` | Sockets, ACK framing, listener lifetime | Decide policy. It receives an approved address type. |
-| `internal/engine` | Goroutines, channels, timers, retry | Contain protocol parsing |
+| DCC net layer (`dcc.go` in `xdcc`) | Sockets, ACK framing, listener lifetime | Decide policy. It receives an approved address type. |
+| Engine (`session.go`, `task.go`, `reconciler.go`, `client.go` in `xdcc`) | Goroutines, channels, timers, retry | Contain protocol parsing |
 | `link` | IRC channel pair, epochs, built-in pump | Understand DCC |
 
-`policy.ApprovedAddr` has unexported fields, and only `NetPolicy.Check` builds a non-zero one. `dccnet.Connect` will take that type and refuse its zero value. So the type system requires a decision, though more weakly than a compile-time proof, because any package can write the zero value (GO_PORT.md GD-2). `dccnet` must still check again immediately before connecting (SEC-2). `policy.SafeName` works the same way for SEC-4. It lives in `policy`, not `store`, because sanitising needs no filesystem and later layers share it.
+`policy.ApprovedAddr` has unexported fields, and only `NetPolicy.Check` builds a non-zero one. The engine's connect takes that type and refuses its zero value. So the type system requires a decision, though more weakly than a compile-time proof, because any package can write the zero value (GO_PORT.md GD-2). Connect still checks again immediately before dialling (SEC-2); both are in `attempt.connect` since M6. `policy.SafeName` works the same way for SEC-4. It lives in `policy`, not `store`, because sanitising needs no filesystem and later layers share it.
 
 ## 5. Dependencies
 
@@ -1236,7 +1237,7 @@ Everything below is a proposal, except §8.3, which is implemented. Names may ch
 
 | Stable from v0.1 | Internal |
 |---|---|
-| `Client`, `NewClient`, `Transfer`, `PackRequest`, `proto.PackRef`, `proto.BotNick` | `internal/engine`, `internal/machine`, actor messages |
+| `Client`, `NewClient`, `Transfer`, `PackRequest`, `proto.PackRef`, `proto.BotNick` | The unexported engine, `internal/machine`, actor messages |
 | `Event`, `EventItem`, `Status`, `Progress`, `TerminalState` | Timer implementation |
 | `TransferError`, `ErrorKind`, `RetryClass` | Sidecar internals |
 | `Config`, `SecurityPolicy`, `policy.NetPolicy`, `RetryPolicy` | ACK writer |

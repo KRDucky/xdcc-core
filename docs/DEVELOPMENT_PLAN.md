@@ -145,7 +145,7 @@ review, and post-merge CI run 41590039217 passed all seven jobs on Linux, macOS,
 
 | | |
 |---|---|
-| **Scope** | `engine`, `net`, `link`: session actor, `IrcLink` channel pair, epochs, active connect, ACK writer, outcome cell, status watch, event ring, supervisor, reconciler with probe and recovery jobs, cancellation, shutdown report |
+| **Scope** | Root package `xdcc` (engine and DCC net layer, unexported) and `link`: session actor, `IrcLink` channel pair, epochs, active connect, ACK writer, outcome cell, status watch, event ring, supervisor, reconciler with probe and recovery jobs, cancellation, shutdown report |
 | **Dependencies** | M3, M4, M5 |
 | **Deliverables** | End-to-end download against simulated bots over an `IrcLink` channel pair |
 | **Required tests** | All standard scenarios in §3.3. Cancel at each state. Duplicate offers. Slow disk. All tests in §3.6. |

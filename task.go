@@ -745,7 +745,17 @@ func (a *attempt) stopTimers() {
 }
 
 func (a *attempt) connect() {
+	// SEC-2: refuse the zero value (GD-2) and check again immediately
+	// before connecting.
+	if a.approved.IsZero() {
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
+		return
+	}
 	addr := a.approved.AddrPort()
+	if _, err := a.c.net.Check(addr.Addr(), addr.Port()); err != nil {
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
+		return
+	}
 	ctx, done, dials := a.t.ctx, a.done, a.dials
 	dial := a.c.cfg.Dial
 	go func() {
