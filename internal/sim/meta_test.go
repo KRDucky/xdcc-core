@@ -84,6 +84,9 @@ func TestContentDeterminism(t *testing.T) {
 	for off := uint64(0); off < size; {
 		p := make([]byte, 1+off%9000)
 		n := b.ReadAt(p, off)
+		if n == 0 {
+			t.Fatalf("no progress at %d", off)
+		}
 		pieces = append(pieces, p[:n]...)
 		off += uint64(n)
 	}

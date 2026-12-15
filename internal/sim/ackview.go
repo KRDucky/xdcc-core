@@ -2,6 +2,8 @@
 
 package sim
 
+import "math"
+
 // ackView is what a sender believes the receiver has acknowledged. It is a
 // Go port of SenderView in docs/research/ack_behaviour_model.py, which models
 // iroffer-dinoex's verify_acknowlede [I1, PROTOCOL_SPEC.md §11.3]:
@@ -76,10 +78,18 @@ func (v *ackView) narrow(value uint64) bool {
 			return false
 		}
 	}
-	if v.large {
-		for value < v.highwater {
-			value += 1 << 32
+	if v.large && value < v.highwater {
+		// Lift to the smallest value at or above the high-water mark with
+		// the same low 32 bits. Past the top of uint64 there is none: such
+		// an ACK carries nothing new, so the mark stays.
+		lifted := v.highwater&^0xffffffff | value&0xffffffff
+		if lifted < v.highwater {
+			if lifted > math.MaxUint64-1<<32 {
+				return true
+			}
+			lifted += 1 << 32
 		}
+		value = lifted
 	}
 	// A file within 32 bits keeps the most recent value, as S4's cumulative
 	// count implies.

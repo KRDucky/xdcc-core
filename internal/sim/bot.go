@@ -182,6 +182,9 @@ func (b *Bot) run() {
 			for _, t := range b.transfers {
 				<-t.finished
 			}
+			// Leave the server, so the nick and channels are free for a
+			// replacement bot. A bot that already quit is not found.
+			b.send("QUIT :Bot stopped")
 			return
 		case ev := <-b.inbox:
 			switch ev := ev.(type) {
@@ -657,6 +660,12 @@ func (b *Bot) handleTransfer(ev transferEvent) {
 		for len(b.queue) > 0 && len(b.transfers) < b.cfg.Slots {
 			q := b.queue[0]
 			b.queue = b.queue[1:]
+			if b.cfg.RequireChannel && !b.inBotChannel(q.nick) {
+				// Gone from the channels while queued: iroffer drops the
+				// request instead of sending to a nick it would refuse now.
+				b.record("end", fmt.Sprintf("dropped queued pack %d for %s: left the channels", q.pack.Number, q.nick))
+				continue
+			}
 			b.start(q.nick, q.pack, true)
 		}
 	}

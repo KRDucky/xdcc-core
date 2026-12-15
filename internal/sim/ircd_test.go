@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"math"
 	"net"
 	"strings"
 	"testing"
@@ -258,4 +259,75 @@ func TestGraphifyThirdRound(t *testing.T) {
 	if string(got) != "abc" || content.SHA256() != sum {
 		t.Fatal("Bytes kept the caller's slice")
 	}
+}
+
+// Graphify's fourth review of PR #8.
+func TestGraphifyFourthRound(t *testing.T) {
+	// A 4-byte ACK after a high-water mark near the top of uint64 ends.
+	v := newAckView(1<<40, 0, false, false)
+	v.highwater = math.MaxUint64 - 10
+	done := make(chan struct{})
+	go func() { v.narrow(5); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("narrow loops near 2^64")
+	}
+	if v.highwater != math.MaxUint64-10 {
+		t.Fatalf("mark moved to %d", v.highwater)
+	}
+	// The lift is the smallest value at or above the mark.
+	v = newAckView(1<<40, 0, false, false)
+	v.highwater = 5<<32 + 100
+	v.narrow(50)
+	if v.highwater != 6<<32+50 {
+		t.Fatalf("lifted to %d", v.highwater)
+	}
+	v.narrow(200)
+	if v.highwater != 6<<32+200 {
+		t.Fatalf("lifted to %d", v.highwater)
+	}
+
+	// A repeated JOIN is not announced again.
+	srv, bot := newWorld(t, BotConfig{})
+	a := dialClient(t, srv, "a")
+	b := dialClient(t, srv, "b")
+	a.send("JOIN #chan")
+	a.expect(" 366 ")
+	b.send("JOIN #chan")
+	b.expect(" 366 ")
+	a.expect(":b!")
+	b.send("JOIN #chan")
+	a.quiet(":b!", 200*time.Millisecond)
+
+	// A stopped bot frees its nick and channels.
+	bot.Stop()
+	if srv.InChannel("#chan", "Bot") {
+		t.Fatal("stopped bot still in the channel")
+	}
+	if _, err := NewBot(srv, BotConfig{Nick: "Bot", Channels: []string{"#chan"},
+		Packs: []Pack{{Number: 1, Name: "x", Content: Seeded(1, 10)}}}); err != nil {
+		t.Fatalf("replacement bot: %v", err)
+	}
+}
+
+// With RequireChannel, a nick that leaves while queued gets nothing when a
+// slot opens.
+func TestQueuedNickLeaves(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{Profile: IrofferLike, Slots: 1, RequireChannel: true,
+		Faults: []Fault{{Kind: FaultStallAt, Offset: 1000}}})
+	a := dialClient(t, srv, "a")
+	b := dialClient(t, srv, "b")
+	for _, c := range []*client{a, b} {
+		c.send("JOIN #chan")
+		c.expect(" 366 ")
+	}
+	a.send("PRIVMSG Bot :XDCC SEND #1")
+	a.expect("DCC SEND")
+	b.send("PRIVMSG Bot :XDCC SEND #1")
+	b.expect("main queue")
+	b.send("PART #chan")
+	b.expect("PART")
+	a.send("PRIVMSG Bot :XDCC CANCEL")
+	b.quiet("DCC SEND", 500*time.Millisecond)
 }

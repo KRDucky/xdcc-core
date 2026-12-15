@@ -315,6 +315,10 @@ func (s *Server) join(u *user, ch string) {
 	if s.channels[key] == nil {
 		s.channels[key] = map[string]bool{}
 	}
+	if s.channels[key][fold(u.nick)] {
+		s.mu.Unlock()
+		return // already a member: a real server ignores the JOIN
+	}
 	s.channels[key][fold(u.nick)] = true
 	var names []string
 	for n := range s.channels[key] {
