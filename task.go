@@ -56,6 +56,8 @@ func (t *Transfer) run() {
 		if end.handedOff || end.final {
 			return
 		}
+		// Between attempts nothing is expected: offers go to other routes.
+		t.c.sessionSend(t.ctx, sessionReq{kind: reqExpect, t: t, expect: expectNothing})
 		// The machine failed the attempt and nothing was committed: retry
 		// if the policy and the gate allow it, else commit the failure.
 		o := end.outcome
@@ -75,9 +77,31 @@ func (t *Transfer) run() {
 		case <-timer.C:
 		case <-t.ctx.Done():
 			timer.Stop()
+			t.discardBetweenAttempts()
 			t.commit(machine.Outcome{Kind: machine.TerminalCancelled})
 			return
 		}
+	}
+}
+
+// discardBetweenAttempts answers CancelAndDiscard during the retry wait. No
+// worker holds the partial's lock then, and files are deleted only by a
+// worker holding it, so an existing partial is reported as DiscardPending
+// for the host to decide, as discardIfAsked does without a worker.
+func (t *Transfer) discardBetweenAttempts() {
+	if t.sh.Gate.Load() != machine.GateClosedDiscard {
+		return
+	}
+	t.mu.Lock()
+	name := t.name
+	t.mu.Unlock()
+	if name.IsZero() {
+		return
+	}
+	if _, exists := t.c.store.Inspect(name); exists {
+		t.mu.Lock()
+		t.discarded = PartialDiscardPending
+		t.mu.Unlock()
 	}
 }
 
@@ -180,6 +204,7 @@ func (a *attempt) run() attemptEnd {
 		case ex := <-exited:
 			// The worker stopped by itself: it panicked or crashed.
 			a.worker = nil
+			a.c.workerGone()
 			a.workerExited(ex)
 		case m := <-a.t.mailbox:
 			a.mail(m)
@@ -511,10 +536,17 @@ func (a *attempt) releaseWorker() {
 	select {
 	case ex := <-a.worker.Exited():
 		a.t.workerBusy.Store(false)
+		a.c.workerGone()
 		if ex.Panicked || ex.Crashed {
 			a.workerExited(ex)
 		}
 	case <-a.c.hard:
+		// Stop waiting, but count the worker until it ends: it may still
+		// hand off a record, which the late drain must close.
+		go func(w *store.Worker) {
+			<-w.Exited()
+			a.c.workerGone()
+		}(a.worker)
 	}
 	a.worker = nil
 }
@@ -650,8 +682,13 @@ func (a *attempt) checkOffer() {
 	a.approved = approved
 	req := store.Request{Name: a.name, Network: a.c.cfg.Network, Bot: string(a.t.req.bot.Bytes()),
 		Pack: a.t.req.pack.Value, WireName: o.WireName.Bytes(), Size: o.Size, Overlap: a.params.Overlap}
+	if !a.c.reserveWorker() {
+		refuse(machine.KindStorage) // the client has shut down
+		return
+	}
 	w, acct, err := a.c.store.Begin(req, &a.t.sh)
 	if err != nil {
+		a.c.workerGone()
 		k := machine.KindStorage
 		if store.KindOf(err) == store.KindHeld {
 			k = machine.KindHeld
@@ -682,6 +719,8 @@ func (a *attempt) sendRequest() {
 		return
 	}
 	a.publishStatus() // the wait for the link can be long
+	// Before the line, so the session knows of the request before any reply.
+	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqExpect, t: a.t, expect: expectOffer})
 	switch err := a.c.sendLine(a.t.ctx, line, link.ClassRequest, true); {
 	case err == nil:
 		a.step(machine.Input{Kind: machine.InRequestSent})
@@ -719,7 +758,7 @@ func (a *attempt) sendResume(pos uint64) {
 		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
 		return
 	}
-	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqTail, t: a.t, tail: proto.ReplyTailActive})
+	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqExpect, t: a.t, expect: expectAccept, tail: msg.Resume.Tail})
 	// Failures are classified as in sendRequest.
 	switch err := a.c.sendLine(a.t.ctx, line, link.ClassReply, false); {
 	case err == nil:

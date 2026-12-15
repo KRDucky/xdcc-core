@@ -102,6 +102,12 @@ type statusCell struct {
 
 func (c *statusCell) set(s Status) {
 	c.mu.Lock()
+	c.store(s)
+	c.mu.Unlock()
+}
+
+// store writes s and wakes every watcher. c.mu is held; the sends never wait.
+func (c *statusCell) store(s Status) {
 	c.v = s
 	for w := range c.watchers {
 		select {
@@ -109,15 +115,20 @@ func (c *statusCell) set(s Status) {
 		default: // a wake-up is already pending
 		}
 	}
-	c.mu.Unlock()
 }
 
+// update applies f under the lock, so concurrent updaters (the task, and
+// whichever goroutine commits the outcome) never lose each other's changes.
+// A terminal state is final: a late progress update keeps it.
 func (c *statusCell) update(f func(*Status)) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	s := c.v
-	c.mu.Unlock()
 	f(&s)
-	c.set(s)
+	if c.v.State.Terminal() {
+		s.State = c.v.State
+	}
+	c.store(s)
 }
 
 func (c *statusCell) get() Status {

@@ -271,6 +271,7 @@ DCC is plaintext unless using SDCC, which itself does not verify certificates [S
 | Reconciliation attempts | 8 per record, then only on host request. Records keep their transfer slot, so concurrent transfers bounds them. |
 | Recovery jobs | None automatic. At most one queued per partial, only on host request. |
 | IRC link channels | 256 inbound, 64 outbound |
+| Session queues | 1,024 outbound lines, 1,024 requests held for `LinkReady` |
 | Finished outcomes retained | 1,024 |
 | Filename input | 512 bytes |
 | Bot notice retained | 512 bytes |

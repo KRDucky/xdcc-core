@@ -37,6 +37,12 @@ type Client struct {
 	doneFIFO []TransferID
 	bots     map[string]*botGate
 	recovery RecoveryReport
+
+	// Storage workers begun and not yet exited, so that a record handed
+	// off after the reconciler stopped is still closed (§6, "Shutdown").
+	workers    int
+	workerIdle chan struct{} // closed when workers reaches 0, during the late drain
+	drainEnded bool          // no worker may begin any more
 }
 
 // NewClient opens the download directory, runs finalisation recovery
@@ -333,6 +339,7 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 	}
 	c.recon.shutdown(deadline)
 	close(c.hard) // §6 step 5: stop waiting on storage
+	c.lateDrain()
 	close(c.sess.stop)
 	<-c.sess.exited
 
@@ -373,6 +380,78 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 		}
 	}
 	return rep, nil
+}
+
+// reserveWorker counts a storage worker about to begin. It refuses once the
+// late drain has ended, since nothing would then close a record the worker
+// hands off.
+func (c *Client) reserveWorker() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.drainEnded {
+		return false
+	}
+	c.workers++
+	return true
+}
+
+// workerGone uncounts a worker that exited or never began.
+func (c *Client) workerGone() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.workers--; c.workers == 0 && c.workerIdle != nil {
+		close(c.workerIdle)
+		c.workerIdle = nil
+	}
+}
+
+// lateDrain closes records handed off after the reconciler's last drain.
+// A worker still running at the deadline can hand off later, and without a
+// receiver its record would keep its lock until the process exits. A worker
+// hands off before it exits, so once none is left the channel holds every
+// such record. The drain runs in its own goroutine while workers remain.
+func (c *Client) lateDrain() {
+	drain := func() {
+		for {
+			select {
+			case rec := <-c.handoff:
+				c.recon.add(rec, true) // stopping: closed at once, owner NextStartup
+			default:
+				return
+			}
+		}
+	}
+	c.mu.Lock()
+	if c.workers == 0 {
+		c.drainEnded = true
+		c.mu.Unlock()
+		drain()
+		return
+	}
+	idle := make(chan struct{})
+	c.workerIdle = idle
+	c.mu.Unlock()
+	go func() {
+		for {
+			select {
+			case rec := <-c.handoff:
+				c.recon.add(rec, true)
+				continue
+			case <-idle:
+			}
+			c.mu.Lock()
+			if c.workers > 0 { // a worker began meanwhile
+				idle = make(chan struct{})
+				c.workerIdle = idle
+				c.mu.Unlock()
+				continue
+			}
+			c.drainEnded = true
+			c.mu.Unlock()
+			drain()
+			return
+		}
+	}()
 }
 
 func (c *Client) byShared(sh *store.Shared) *Transfer {

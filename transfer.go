@@ -176,12 +176,19 @@ func (t *Transfer) commit(o machine.Outcome) bool {
 
 func (t *Transfer) emit(ev Event) { t.hub.publish(ev) }
 
+// setUnresolved records who owns an unknown publication. NextStartup is
+// final: once shutdown has closed the record, a late write from the task or
+// the reconciler, which race with it, cannot hand the transfer back.
 func (t *Transfer) setUnresolved(owner ResolutionOwner, cause UnresolvedCause) {
 	t.mu.Lock()
+	if cur := t.unresolved.Load(); cur != nil && cur.Owner == OwnerNextStartup && owner != OwnerNextStartup {
+		t.mu.Unlock()
+		return
+	}
 	u := UnresolvedTransfer{ID: t.id, Stage: t.sh.Ledger.Load(), FinalName: string(t.name.Bytes()),
 		Owner: owner, Cause: cause, Attempts: t.attempts}
-	t.mu.Unlock()
 	t.unresolved.Store(&u)
+	t.mu.Unlock()
 	t.status.update(func(s *Status) { s.State = StatePublicationUnknown })
 	t.emit(Event{Kind: EventPublicationUnresolved, Unresolved: u})
 	if owner == OwnerNextStartup {

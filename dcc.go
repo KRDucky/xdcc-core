@@ -15,7 +15,8 @@ const readBuffer = 64 << 10
 
 // readLoop reads the DCC connection and hands each read to the transfer
 // task. It waits for the task to take each read, so a slow disk throttles
-// TCP (§6, "Back-pressure"). It ends at EOF, on error, or when end closes.
+// TCP (§6, "Back-pressure"). It ends at EOF, on error, or when end closes;
+// a pending Read returns because closeSocket closes conn together with end.
 func readLoop(conn net.Conn, out chan<- readResult, end <-chan struct{}) {
 	defer func() { recover() }()
 	for {
