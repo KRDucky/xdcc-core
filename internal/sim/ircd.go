@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 
 	"net"
 	"strings"
@@ -27,6 +29,7 @@ type Server struct {
 	mu       sync.Mutex
 	users    map[string]*user  // by folded nick
 	conns    map[net.Conn]bool // every accepted connection, registered or not
+	bots     map[*Bot]bool     // every attached bot, including one that quit
 	channels map[string]map[string]bool
 	closed   bool
 	wg       sync.WaitGroup
@@ -85,7 +88,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{ln: ln, name: "irc.sim", lineLimit: cfg.LineLimit,
-		users: map[string]*user{}, channels: map[string]map[string]bool{}, conns: map[net.Conn]bool{}}
+		users: map[string]*user{}, channels: map[string]map[string]bool{}, conns: map[net.Conn]bool{}, bots: map[*Bot]bool{}}
 	s.wg.Add(1)
 	go s.accept()
 	return s, nil
@@ -108,10 +111,8 @@ func (s *Server) Close() error {
 	for c := range s.conns {
 		conns = append(conns, c)
 	}
-	for _, u := range s.users {
-		if u.bot != nil {
-			bots = append(bots, u.bot)
-		}
+	for b := range s.bots {
+		bots = append(bots, b)
 	}
 	s.mu.Unlock()
 	err := s.ln.Close()
@@ -250,7 +251,7 @@ func (s *Server) handle(u *user, m message) {
 }
 
 func (s *Server) nick(u *user, nick string) {
-	if nick == "" || strings.ContainsAny(nick, " ,*?!@") {
+	if nick == "" || len(nick) > nickLen || strings.ContainsAny(nick, " ,*?!@") {
 		s.numeric(u, "432", nick+" :Erroneous nickname")
 		return
 	}
@@ -300,7 +301,7 @@ func (s *Server) maybeWelcome(u *user) {
 	s.numeric(u, "002", ":Your host is "+s.name)
 	s.numeric(u, "003", ":This server was created for tests")
 	s.numeric(u, "004", s.name+" sim-1 io ntk")
-	s.numeric(u, "005", "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=30 :are supported by this server")
+	s.numeric(u, "005", "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN="+strconv.Itoa(nickLen)+" :are supported by this server")
 	s.numeric(u, "422", ":MOTD File is missing")
 }
 
@@ -341,6 +342,9 @@ func (s *Server) part(u *user, ch, verb string) {
 	delete(s.channels[key], fold(u.nick))
 	s.mu.Unlock()
 }
+
+// nickLen is the longest nick accepted, advertised as NICKLEN.
+const nickLen = 30
 
 // minLineLimit leaves room for a prefix, a command and CRLF.
 const minLineLimit = 64
@@ -453,6 +457,7 @@ func (s *Server) attach(b *Bot) error {
 		return fmt.Errorf("sim: nick %q in use", u.nick)
 	}
 	s.users[fold(u.nick)] = u
+	s.bots[b] = true
 	s.mu.Unlock()
 	for _, ch := range b.cfg.Channels {
 		s.join(u, ch)
@@ -531,18 +536,8 @@ func (s *Server) InChannel(channel, nick string) bool {
 	return s.channels[fold(channel)][fold(nick)]
 }
 
-func sortStrings(a []string) {
-	for i := 1; i < len(a); i++ {
-		for j := i; j > 0 && a[j] < a[j-1]; j-- {
-			a[j], a[j-1] = a[j-1], a[j]
-		}
-	}
-}
+func sortStrings(a []string) { slices.Sort(a) }
 
 func sortUsers(a []*user) {
-	for i := 1; i < len(a); i++ {
-		for j := i; j > 0 && fold(a[j].nick) < fold(a[j-1].nick); j-- {
-			a[j], a[j-1] = a[j-1], a[j]
-		}
-	}
+	slices.SortFunc(a, func(x, y *user) int { return strings.Compare(fold(x.nick), fold(y.nick)) })
 }

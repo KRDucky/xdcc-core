@@ -177,7 +177,7 @@ func (t *transfer) connect() (net.Conn, string) {
 	}
 	select {
 	case ap := <-t.peer:
-		ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, stop := context.WithTimeout(context.Background(), cfg.ConnectWait)
 		defer stop()
 		go func() {
 			select {

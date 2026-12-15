@@ -86,8 +86,9 @@ func (s *seeded) SHA256() [32]byte {
 	return s.sum
 }
 
-// Bytes is content held in memory.
-func Bytes(b []byte) Content { return bytesContent(b) }
+// Bytes is content held in memory. It copies b, so later changes to b do
+// not change the content or its digest.
+func Bytes(b []byte) Content { return bytesContent(append([]byte(nil), b...)) }
 
 type bytesContent []byte
 

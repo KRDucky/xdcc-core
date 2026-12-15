@@ -148,7 +148,19 @@ func TestCloseWithSilentClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	time.Sleep(50 * time.Millisecond) // let the server accept it
+	// Wait until the server has accepted it, so Close has an unregistered
+	// connection to deal with.
+	for deadline := time.Now().Add(wait); ; time.Sleep(time.Millisecond) {
+		srv.mu.Lock()
+		n := len(srv.conns)
+		srv.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never accepted")
+		}
+	}
 	done := make(chan struct{})
 	go func() { srv.Close(); close(done) }()
 	select {
@@ -211,4 +223,39 @@ func TestGraphifySecondRound(t *testing.T) {
 	a.expect(" 366 ")
 	srv.Kick("#a", "alice", "bye")
 	a.expect(":irc.sim KICK #a alice :bye")
+}
+
+// Graphify's third review of PR #8.
+func TestGraphifyThirdRound(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{})
+	c := dialClient(t, srv, "me")
+	c.send("NICK " + strings.Repeat("n", nickLen+1))
+	c.expect(" 432 ")
+
+	b := &Bot{transfers: []*transfer{
+		{nick: "u", port: 5001, name: "pack-1.zip", token: "1"},
+		{nick: "u", port: 5002, name: "song.mp3", token: "2"},
+	}}
+	if got := b.findResume("u", "pack", "5002", ""); got.port != 5002 {
+		t.Fatalf("a name substring beat an exact port: %d", got.port)
+	}
+	if got := b.findResume("u", "pack", "0", "2"); got.token != "2" {
+		t.Fatal("a name substring beat an exact token")
+	}
+	if got := b.findResume("u", "song", "0", ""); got.port != 5002 {
+		t.Fatal("name match")
+	}
+	if b.findResume("other", "x", "0", "") != nil {
+		t.Fatal("another nick's transfer")
+	}
+
+	buf := []byte("abc")
+	content := Bytes(buf)
+	sum := content.SHA256()
+	buf[0] = 'z'
+	got := make([]byte, 3)
+	content.ReadAt(got, 0)
+	if string(got) != "abc" || content.SHA256() != sum {
+		t.Fatal("Bytes kept the caller's slice")
+	}
 }

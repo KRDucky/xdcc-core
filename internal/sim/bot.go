@@ -327,7 +327,7 @@ func (b *Bot) requestPack(nick, arg string) {
 		if len(b.transfers) >= b.cfg.Slots {
 			b.queue = append(b.queue, &request{nick, pack})
 			b.notice(nick, fmt.Sprintf("Added you to the main queue for pack %d (%q) in position %d. To Remove yourself at a later time type \"/MSG %s XDCC REMOVE %d\".",
-				pack.Number, pack.Name, len(b.queue), b.cfg.Nick, len(b.queue)))
+				pack.Number, pack.Name, len(b.queue), b.cfg.Nick, pack.Number))
 			return
 		}
 	}
@@ -558,26 +558,35 @@ func (b *Bot) hasPassiveToken(nick, token string) bool {
 // findResume is t_find_resume: by nick, then a case-insensitive substring of
 // the filename, or the port or token, then the nick's first transfer [I1 §9].
 func (b *Bot) findResume(nick, name, port, token string) *transfer {
-	var first *transfer
+	// Exact identifiers first, in every transfer, before the loose name
+	// match: a token, then a port, then a name containing the given one.
+	var mine []*transfer
 	for _, t := range b.transfers {
-		if fold(t.nick) != fold(nick) {
-			continue
+		if fold(t.nick) == fold(nick) {
+			mine = append(mine, t)
 		}
-		if first == nil {
-			first = t
-		}
+	}
+	for _, t := range mine {
 		if token != "" && token == t.token {
 			return t
 		}
+	}
+	for _, t := range mine {
 		if port != "0" && port == strconv.Itoa(t.port) {
 			return t
 		}
-		n := strings.ToLower(strings.Trim(name, `"`))
-		if n != "" && strings.Contains(strings.ToLower(t.name), n) {
-			return t
+	}
+	if n := strings.ToLower(strings.Trim(name, `"`)); n != "" {
+		for _, t := range mine {
+			if strings.Contains(strings.ToLower(t.name), n) {
+				return t
+			}
 		}
 	}
-	return first
+	if len(mine) > 0 {
+		return mine[0]
+	}
+	return nil
 }
 
 // handlePassiveReply takes the receiver's DCC SEND <name> <ip> <port> <size>
@@ -642,7 +651,10 @@ func (b *Bot) handleTransfer(ev transferEvent) {
 				break
 			}
 		}
-		if len(b.queue) > 0 && len(b.transfers) < b.cfg.Slots {
+		// Fill free slots from the queue. A start that fails (no listener)
+		// adds no transfer, so the loop goes on to the next request rather
+		// than stranding the queue.
+		for len(b.queue) > 0 && len(b.transfers) < b.cfg.Slots {
 			q := b.queue[0]
 			b.queue = b.queue[1:]
 			b.start(q.nick, q.pack, true)
