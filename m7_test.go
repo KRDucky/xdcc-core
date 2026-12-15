@@ -194,6 +194,7 @@ func TestPartialSizes(t *testing.T) {
 		if len(p) != 1 || p[0].Length != content.Size() {
 			t.Fatalf("%+v", p)
 		}
+		r.botEnded(1)
 		r.mustComplete(r.request(1), content)
 	})
 	t.Run("longer than the offered size", func(t *testing.T) {
@@ -413,6 +414,7 @@ func TestAccountingEdgeTable(t *testing.T) {
 		if p, _ := r.c.Partials(context.Background()); len(p) != 1 || p[0].Length != z || p[0].DurableOffset != z {
 			t.Fatalf("setup: %+v", p)
 		}
+		r.botEnded(1)
 		return r
 	}
 	rows := []struct {

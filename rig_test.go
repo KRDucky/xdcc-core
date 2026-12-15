@@ -304,6 +304,30 @@ func (r *rig) mustComplete(tr *Transfer, content sim.Content) TerminalState {
 	return o
 }
 
+// botEnded waits until the bot has ended n transfers. A transfer the client
+// cancelled can stay open on the bot for a moment, and iroffer answers a
+// new request for the same pack meanwhile with "You already requested that
+// pack" (AlreadyRequested), as the simulator does.
+func (r *rig) botEnded(n int) {
+	r.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		ended := 0
+		for _, e := range r.bot.Trace() {
+			if e.Kind == "end" {
+				ended++
+			}
+		}
+		if ended >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatalf("the bot ended %d transfers, want %d", ended, n)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func (r *rig) listing() []string {
 	ents, _ := os.ReadDir(r.dir)
 	var out []string

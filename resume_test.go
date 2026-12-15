@@ -50,6 +50,7 @@ func resumeRigWith(t *testing.T, content sim.Content, stall uint64, later []sim.
 	if err != nil || len(p) != 1 || p[0].Length == 0 {
 		t.Fatalf("no partial: %+v %v", p, err)
 	}
+	r.botEnded(1)
 	return r, content
 }
 
