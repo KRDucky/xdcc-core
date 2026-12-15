@@ -186,12 +186,19 @@ func loopbackPolicy(t *testing.T) *policy.NetPolicy {
 	return np
 }
 
+// testDir is a download directory inside a parent of its own, so a test
+// that lists the parent (TestContainment) sees only what this test made,
+// not other tests or processes sharing TMPDIR.
 func testDir(t *testing.T) string {
-	dir, err := os.MkdirTemp(os.Getenv("TMPDIR"), "xdcc-engine-")
+	parent, err := os.MkdirTemp(os.Getenv("TMPDIR"), "xdcc-engine-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() { os.RemoveAll(parent) })
+	dir := filepath.Join(parent, "dl")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 

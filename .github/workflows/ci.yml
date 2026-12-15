@@ -8,9 +8,13 @@ on:
 permissions:
   contents: read
 
+# A newer push or pull request update cancels the superseded run of its
+# branch. Runs on main, which include the acceptance job (up to 180 min),
+# are never cancelled: a later push queues behind them. A manual run has a
+# group of its own, so nothing cancels it and it cancels nothing.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 env:
   CGO_ENABLED: "0"
