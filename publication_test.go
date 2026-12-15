@@ -69,8 +69,16 @@ func TestPublicationUnknownThenCompleted(t *testing.T) {
 	if _, ok := tr.Outcome(); ok {
 		t.Fatal("an outcome was committed while publication was unknown")
 	}
-	if u, ok := tr.Unresolved(); !ok || u.Owner != OwnerReconciler {
-		t.Fatalf("%+v %v", u, ok)
+	// The state can show before the unresolved record does, and the worker
+	// owns the publication briefly before handing it to the reconciler.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		u, ok := tr.Unresolved()
+		if ok && u.Owner == OwnerReconciler {
+			break
+		}
+		if _, done := tr.Outcome(); done || time.Now().After(deadline) {
+			t.Fatalf("never owned by the reconciler: %+v %v, outcome %v", u, ok, done)
+		}
 	}
 	if tr.CancelAndDiscard() != CancelTooLate {
 		t.Fatal("cancel while unknown must be TooLate")
