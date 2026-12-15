@@ -13,6 +13,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -202,6 +203,11 @@ func receive(conn net.Conn, start uint64) received {
 func (c *client) download(o offer, start uint64) received {
 	c.t.Helper()
 	conn, err := net.Dial("tcp", o.addr())
+	if errors.Is(err, syscall.ECONNRESET) {
+		// The sender accepted, sent and reset before this goroutine read
+		// the result of connect: a reset fault on a loaded machine.
+		return received{err: err}
+	}
 	if err != nil {
 		c.t.Fatalf("connect %s: %v", o.addr(), err)
 	}
