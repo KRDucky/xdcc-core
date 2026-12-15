@@ -65,12 +65,14 @@ func TestRecoveryLockOpenFails(t *testing.T) {
 func TestRecoveryFIFOAtFinal(t *testing.T) {
 	e := newEnv(t)
 	finalizing(t, e, content(41, 500))
+	before := statName(t, e, "c.bin.xdccpart")
 	if err := os.Remove(filepath.Join(e.dir, "c.bin.xdccpart")); err != nil {
 		t.Fatal(err)
 	}
 	if err := unix.Mkfifo(filepath.Join(e.dir, "c.bin"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	skipIfIndistinguishable(t, before, statName(t, e, "c.bin"))
 	en := e.s.Recover().Entries[0]
 	if en.Row != RowConflict || en.Held != HeldFinalConflict {
 		t.Fatalf("%+v", en)

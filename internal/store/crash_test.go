@@ -238,8 +238,10 @@ func TestRecoveryRows(t *testing.T) {
 	t.Run("6 replaced partial", func(t *testing.T) {
 		e := newEnv(t)
 		finalizing(t, e, data)
+		before := statName(t, e, "c.bin.xdccpart")
 		os.Remove(dir(e, "c.bin.xdccpart"))
 		e.write("c.bin.xdccpart", data)
+		skipIfIndistinguishable(t, before, statName(t, e, "c.bin.xdccpart"))
 		if en := one(t, e); en.Row != RowUnknown || e.exists("c.bin") {
 			t.Fatalf("%+v", en)
 		}
