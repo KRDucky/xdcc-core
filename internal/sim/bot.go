@@ -263,9 +263,19 @@ func (b *Bot) handleCommand(nick, text string) {
 			}
 		}
 	case "REMOVE":
+		// XDCC REMOVE [n]: with a pack number, only that pack leaves the
+		// queue; without one, all of the nick's requests do.
+		only := -1
+		if len(f) >= 3 {
+			n, err := strconv.Atoi(strings.TrimPrefix(f[2], "#"))
+			if err != nil {
+				return
+			}
+			only = n
+		}
 		kept := b.queue[:0]
 		for _, q := range b.queue {
-			if fold(q.nick) != fold(nick) {
+			if fold(q.nick) != fold(nick) || (only >= 0 && q.pack.Number != only) {
 				kept = append(kept, q)
 			}
 		}

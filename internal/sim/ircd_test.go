@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"fmt"
 	"math"
 	"net"
 	"strings"
@@ -330,4 +331,43 @@ func TestQueuedNickLeaves(t *testing.T) {
 	b.expect("PART")
 	a.send("PRIVMSG Bot :XDCC CANCEL")
 	b.quiet("DCC SEND", 500*time.Millisecond)
+}
+
+// Graphify's fifth review of PR #8.
+func TestGraphifyFifthRound(t *testing.T) {
+	// XDCC REMOVE n leaves the nick's other queued packs in place.
+	srv, bot := newWorld(t, BotConfig{Profile: IrofferLike, Slots: 1,
+		Packs: []Pack{{Number: 1, Name: "a", Content: Seeded(1, 10)}, {Number: 2, Name: "b", Content: Seeded(2, 10)},
+			{Number: 3, Name: "c", Content: Seeded(3, 10)}},
+		Faults: []Fault{{Kind: FaultStallAt, Offset: 5}}})
+	other := dialClient(t, srv, "other")
+	other.send("PRIVMSG Bot :XDCC SEND #1")
+	other.expect("DCC SEND")
+	me := dialClient(t, srv, "me")
+	me.send("PRIVMSG Bot :XDCC SEND #2")
+	me.expect("main queue")
+	me.send("PRIVMSG Bot :XDCC SEND #3")
+	me.expect("main queue")
+	me.send("PRIVMSG Bot :XDCC REMOVE 2")
+	me.send("PRIVMSG Bot :XDCC CANCEL") // a no-op for me: a barrier on the bot's actor
+	other.send("PRIVMSG Bot :XDCC CANCEL")
+	off := me.expectOffer()
+	if off.name != "c" {
+		t.Fatalf("offered %q, want pack 3", off.name)
+	}
+	_ = bot
+
+	// NICK changes while the channel fans out: run under -race.
+	a := dialClient(t, srv, "a")
+	b := dialClient(t, srv, "b")
+	for _, c := range []*client{a, b} {
+		c.send("JOIN #chan")
+		c.expect(" 366 ")
+	}
+	for i := range 50 {
+		a.send(fmt.Sprintf("NICK a%d", i))
+		b.send("PRIVMSG #chan :hello")
+	}
+	b.send("PING :x")
+	b.expect("PONG")
 }

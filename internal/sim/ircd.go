@@ -12,6 +12,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Server is FakeIrcd (§3.3): enough IRC for registration, CAP, JOIN, PART,
@@ -131,7 +132,13 @@ func (s *Server) accept() {
 	for {
 		c, err := s.ln.Accept()
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// A transient error, such as running out of descriptors:
+			// wait and accept again, as net/http does.
+			time.Sleep(5 * time.Millisecond)
+			continue
 		}
 		s.mu.Lock()
 		if s.closed {
@@ -386,8 +393,8 @@ func (s *Server) toChannel(key, line string, except *user) {
 			dst = append(dst, m)
 		}
 	}
+	sortUsers(dst) // reads nicks, which NICK changes under s.mu
 	s.mu.Unlock()
-	sortUsers(dst)
 	for _, m := range dst {
 		s.sendRaw(m, line)
 	}
@@ -407,12 +414,12 @@ func (s *Server) toPeers(u *user, line string, self bool) {
 			}
 		}
 	}
-	s.mu.Unlock()
 	dst := make([]*user, 0, len(seen))
 	for m := range seen {
 		dst = append(dst, m)
 	}
-	sortUsers(dst)
+	sortUsers(dst) // reads nicks, which NICK changes under s.mu
+	s.mu.Unlock()
 	for _, m := range dst {
 		s.sendRaw(m, line)
 	}
