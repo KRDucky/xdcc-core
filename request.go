@@ -17,6 +17,8 @@ type PackRequest struct {
 	hasSize     bool
 	acceptNicks []proto.BotNick
 	conflict    ConflictPolicy
+	resume      ResumePolicy
+	hasResume   bool
 }
 
 // NewPackRequest creates a request for pack from bot.
@@ -64,4 +66,11 @@ func (r PackRequest) Bot() proto.BotNick { return r.bot }
 func (r PackRequest) Pack() proto.PackRef { return r.pack }
 
 // IsZero reports whether r is the invalid zero value.
+// WithResumePolicy sets this request's resume policy, overriding
+// Config.Resume.
+func (r PackRequest) WithResumePolicy(p ResumePolicy) PackRequest {
+	r.resume, r.hasResume = p, true
+	return r
+}
+
 func (r PackRequest) IsZero() bool { return r.bot.IsZero() }

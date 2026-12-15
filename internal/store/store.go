@@ -490,3 +490,72 @@ func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPre
 	w.start()
 	return w, acc, nil
 }
+
+// Restart deletes the partial and sidecar under name so a transfer can start
+// from zero (the host's DecideRestartFromZero, ARCHITECTURE.md §8.5). It
+// refuses, changing nothing, while publication is unknown, for a sidecar of
+// an unknown version, for a busy partial, and for anything that is not a
+// regular file we own with one link. It deletes the partial only if the name
+// still holds the file it locked.
+func (s *Store) Restart(name policy.SafeName) error {
+	if name.IsZero() {
+		return &Error{Kind: KindInvalid, Op: "restart", Err: errors.New("zero name")}
+	}
+	base := string(name.Bytes())
+	sc, scPresent, scErr := s.fs.readSidecar(base + suffixSidecar)
+	switch {
+	case scErr == nil && scPresent && sc.Phase == PhaseFinalizing:
+		return held("restart", HeldPublicationUnknown)
+	case errors.Is(scErr, errSidecarVersion):
+		return held("restart", HeldUnknownVersion)
+	}
+	removeSidecar := func() error {
+		// The sidecar, and a temporary one a crash left between CP3 and CP5.
+		for _, n := range []string{base + suffixSidecar, base + suffixTemp} {
+			if err := s.fs.unlink(stepCount, n); err != nil && !isNotExist(err) {
+				return ioError("restart", err)
+			}
+		}
+		if _, err := s.fs.syncDir(stepCount); err != nil {
+			return ioError("restart", err)
+		}
+		return nil
+	}
+	part, err := s.fs.open(StepOpen, base+suffixPartial, os.O_RDWR, 0)
+	switch {
+	case err == nil:
+	case isNotExist(err):
+		return removeSidecar() // a sidecar alone: nothing to keep
+	case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EISDIR):
+		return held("restart", HeldNotRegular)
+	default:
+		return ioError("restart", err)
+	}
+	defer part.Close()
+	info, err := fstat(part)
+	if err != nil {
+		return ioError("restart", err)
+	}
+	switch {
+	case !info.regular():
+		return held("restart", HeldNotRegular)
+	case info.uid != s.uid:
+		return held("restart", HeldForeignOwner)
+	}
+	if err := s.fs.lock(part); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return held("restart", HeldBusy)
+		}
+		return ioError("restart", err)
+	}
+	if info.nlink != 1 {
+		return held("restart", HeldUnexpectedLinks)
+	}
+	if l := s.fs.stat(stepCount, base+suffixPartial); !l.present || !s.idOf(info).is(l.info) {
+		return held("restart", HeldBusy) // the name changed under us
+	}
+	if err := s.fs.unlink(stepCount, base+suffixPartial); err != nil && !isNotExist(err) {
+		return ioError("restart", err)
+	}
+	return removeSidecar()
+}

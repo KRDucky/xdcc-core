@@ -341,3 +341,32 @@ func TestLineSendCancelled(t *testing.T) {
 	}
 	t.Logf("%d of %d sent", len(ok), n)
 }
+
+// Shutdown waits, up to its deadline, for a cancelled transfer whose last
+// checkpoint is still running, and lists it in StorageBusy if it is.
+func TestShutdownReportsStorageBusy(t *testing.T) {
+	release, entered := make(chan struct{}), make(chan struct{})
+	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Faults: []sim.Fault{{Kind: sim.FaultStallAt, Offset: 100_000}}},
+		withFailpoints(store.Failpoint{Step: store.StepCP2, Mode: store.FailBlock, Release: release, Entered: entered}),
+		func(c *Config) { c.Timeouts.Stall = time.Minute })
+	tr := r.request(1)
+	waitState(t, tr, StateReceiving)
+	tr.Cancel()
+	<-entered
+	if o := wait(t, tr, 5*time.Second); o.Kind != TerminalCancelled {
+		t.Fatal(o.Kind)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	rep, err := r.c.Shutdown(ctx, ShutdownGraceful)
+	if err != nil || len(rep.StorageBusy) != 1 || rep.StorageBusy[0] != tr.ID() || time.Since(start) > 2*time.Second {
+		t.Fatalf("%+v %v after %v", rep, err, time.Since(start))
+	}
+	close(release)
+	select {
+	case <-tr.taskDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("task did not end after release")
+	}
+}

@@ -90,6 +90,14 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	return c, nil
 }
 
+// paramsFor is the machine's parameters for one request: its resume policy
+// sets the overlap.
+func (c *Client) paramsFor(req PackRequest) machine.Params {
+	p := c.params
+	p.Overlap = req.resume.overlapOr(machine.DefaultParams().Overlap)
+	return p
+}
+
 // Request starts a download. It returns at once; the transfer waits for a
 // slot, the bot's gate and the link. ctx bounds only this call: the transfer
 // is not tied to it, and is stopped with Cancel or Shutdown (§6,
@@ -112,8 +120,12 @@ func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error
 		return nil, ErrClientClosed
 	}
 	c.nextID++
+	if !req.hasResume {
+		req.resume = c.cfg.Resume
+	}
 	t := &Transfer{c: c, id: c.nextID, req: req, mailbox: make(chan mail, mailboxCapacity),
-		nudge: make(chan struct{}, 1), hub: newHub(), done: make(chan struct{}), taskDone: make(chan struct{})}
+		nudge: make(chan struct{}, 1), hub: newHub(), done: make(chan struct{}), taskDone: make(chan struct{}),
+		decide: make(chan struct{}, 1)}
 	t.ctx, t.stop = context.WithCancel(context.Background())
 	t.sh.Handoff = c.handoff
 	t.sh.Committed = t.onCommit
@@ -317,7 +329,18 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 	for _, t := range c.active {
 		live = append(live, t)
 	}
+	// Finished transfers whose task still runs a storage job (the last
+	// checkpoint after a cancel) hold their partial's lock until it ends.
+	var draining []*Transfer
+	for _, t := range c.done {
+		select {
+		case <-t.taskDone:
+		default:
+			draining = append(draining, t)
+		}
+	}
 	c.mu.Unlock()
+	sort.Slice(draining, func(i, j int) bool { return draining[i].id < draining[j].id })
 	sort.Slice(live, func(i, j int) bool { return live[i].id < live[j].id })
 
 	deadline := time.Now().Add(c.cfg.ShutdownDeadline)
@@ -331,7 +354,7 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 	// timer's value would be taken by the first transfer still running.
 	dctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	for _, t := range live {
+	for _, t := range append(live, draining...) {
 		select {
 		case <-t.taskDone:
 		case <-dctx.Done():
@@ -344,6 +367,11 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 	<-c.sess.exited
 
 	var rep ShutdownReport
+	for _, t := range draining {
+		if t.workerBusy.Load() { // the task stopped waiting; the job runs on
+			rep.StorageBusy = append(rep.StorageBusy, t.id)
+		}
+	}
 	for _, t := range live {
 		if _, ok := t.Outcome(); ok {
 			rep.Finished++

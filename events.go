@@ -16,23 +16,25 @@ import (
 type EventKind uint8
 
 const (
-	EventRequested             EventKind = iota // Attempt
-	EventQueued                                 // QueuePosition, Notice
-	EventOfferAccepted                          // Name, Size
-	EventOfferRejected                          // Cause
-	EventResumeRequested                        // Position
-	EventResumeAccepted                         // Position
-	EventConnected                              // Peer
-	EventBotNotice                              // Notice
-	EventRetrying                               // Attempt, After, Cause
-	EventPublicationUnresolved                  // Unresolved
-	EventFinished                               // Outcome: always last, from the outcome cell
+	EventRequested              EventKind = iota // Attempt
+	EventQueued                                  // QueuePosition, Notice
+	EventOfferAccepted                           // Name, Size
+	EventOfferRejected                           // Cause
+	EventResumeRequested                         // Position
+	EventResumeAccepted                          // Position
+	EventConnected                               // Peer
+	EventBotNotice                               // Notice
+	EventRetrying                                // Attempt, After, Cause
+	EventPublicationUnresolved                   // Unresolved
+	EventResumeDecisionRequired                  // Partial
+	EventFinished                                // Outcome: always last, from the outcome cell
 	eventKindCount
 )
 
 var eventKindNames = [...]string{
 	"requested", "queued", "offer accepted", "offer rejected", "resume requested",
-	"resume accepted", "connected", "bot notice", "retrying", "publication unresolved", "finished",
+	"resume accepted", "connected", "bot notice", "retrying", "publication unresolved",
+	"resume decision required", "finished",
 }
 
 func (k EventKind) String() string {
@@ -70,6 +72,7 @@ type Event struct {
 	After            time.Duration
 	Cause            ErrorKind
 	Unresolved       UnresolvedTransfer
+	Partial          PartialInfo // ResumeDecisionRequired
 	Outcome          TerminalState
 }
 

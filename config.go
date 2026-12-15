@@ -25,6 +25,7 @@ type Timeouts struct {
 	Stall      time.Duration // no data while receiving, default 120 s
 	DrainGrace time.Duration // after the last byte, waiting for EOF, default 10 s
 	Checkpoint time.Duration // periodic checkpoint, default 30 s
+	Decision   time.Duration // a pending resume decision (ResumeAsk), default 300 s
 }
 
 // RetryPolicy is the §7.8 retry engine's configuration.
@@ -67,10 +68,10 @@ type Config struct {
 	// NoRetry disables retries: every failure is terminal.
 	NoRetry bool
 
-	// Overlap is O, the bytes re-read and compared on resume (§7.6),
-	// default 64 KiB. Set NoOverlap to disable it.
-	Overlap   uint32
-	NoOverlap bool
+	// Resume is what a transfer does with a partial that existed before
+	// it, default ResumeAuto(64 << 10). PackRequest.WithResumePolicy
+	// overrides it for one request.
+	Resume ResumePolicy
 
 	// XdccStyle is how XDCC requests are written, default "XDCC SEND #n".
 	XdccStyle proto.XdccStyle
@@ -111,12 +112,7 @@ func (c *Config) params() machine.Params {
 	set(&p.StallWait, t.Stall)
 	set(&p.DrainGrace, t.DrainGrace)
 	set(&p.CheckpointGap, t.Checkpoint)
-	switch {
-	case c.NoOverlap:
-		p.Overlap = 0
-	case c.Overlap > 0:
-		p.Overlap = uint64(c.Overlap)
-	}
+	p.Overlap = c.Resume.overlapOr(p.Overlap)
 	return p
 }
 
@@ -139,6 +135,9 @@ func (c *Config) withDefaults() (Config, error) {
 	}
 	if out.LineSendTimeout <= 0 {
 		out.LineSendTimeout = 30 * time.Second
+	}
+	if out.Timeouts.Decision <= 0 {
+		out.Timeouts.Decision = DefaultDecisionTimeout
 	}
 	if out.ShutdownDeadline <= 0 {
 		out.ShutdownDeadline = 30 * time.Second

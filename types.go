@@ -105,6 +105,24 @@ type PartialID string
 // HeldReason is why a partial is held for a host decision (§7.9).
 type HeldReason = store.HeldReason
 
+// The reasons a partial is held (§7.9).
+const (
+	HeldNone                  = store.HeldNone
+	HeldOrphan                = store.HeldOrphan                // no sidecar
+	HeldCorruptSidecar        = store.HeldCorruptSidecar        // empty, or a bad crc32
+	HeldUnknownVersion        = store.HeldUnknownVersion        // a sidecar of a newer version
+	HeldShorterThanCheckpoint = store.HeldShorterThanCheckpoint // synced data has gone missing
+	HeldLongerThanSize        = store.HeldLongerThanSize
+	HeldIdentityMismatch      = store.HeldIdentityMismatch // bot, pack, name or size differs
+	HeldBusy                  = store.HeldBusy             // locked, for example by a running transfer
+	HeldUnexpectedLinks       = store.HeldUnexpectedLinks
+	HeldPublicationUnknown    = store.HeldPublicationUnknown // only recovery may settle it
+	HeldFinalConflict         = store.HeldFinalConflict
+	HeldPartialMissing        = store.HeldPartialMissing // a sidecar alone
+	HeldNotRegular            = store.HeldNotRegular     // the partial name is not a regular file
+	HeldForeignOwner          = store.HeldForeignOwner   // another user's file (SECURITY.md §6)
+)
+
 // PartialInfo describes a partial file.
 type PartialInfo struct {
 	ID            PartialID
