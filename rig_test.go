@@ -335,6 +335,25 @@ func (r *rig) botEnded(n int) {
 	}
 }
 
+// drained waits until the session has handled every line the server sent
+// before now: the pump answers a PING only after delivering what came
+// before it, and the session takes the next request only after the line it
+// is handling. Lines injected earlier can then no longer reach a transfer
+// requested later.
+func (r *rig) drained(token string) {
+	r.t.Helper()
+	if !r.srv.InjectRaw("me", []byte("PING :"+token+"\r\n")) {
+		r.t.Fatal("no client to ping")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !r.srv.Ponged(token) || len(r.c.sess.l.Events()) > 0 {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("lines before %q were never handled", token)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func (r *rig) listing() []string {
 	ents, _ := os.ReadDir(r.dir)
 	var out []string

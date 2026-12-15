@@ -559,7 +559,10 @@ func TestHostileServer(t *testing.T) {
 	default:
 		t.Fatal(o.Kind)
 	}
-	// Still usable afterwards.
+	// Still usable afterwards, once the injected offers, some of which may
+	// still be in flight on a slow machine, can no longer reach the new
+	// transfer.
+	r.drained("hostile-done")
 	r.mustComplete(r.request(2), sim.Seeded(94, 1000))
 }
 
