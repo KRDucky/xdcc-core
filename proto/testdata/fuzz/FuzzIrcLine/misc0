@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("@a=1;b=2;+c :s!u@h NOTICE me :hi\r\n")

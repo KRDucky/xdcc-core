@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte(":s 005 me CASEMAPPING=rfc1459 :x\r\n")

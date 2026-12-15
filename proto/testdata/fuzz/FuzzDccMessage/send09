@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\x10file.bin 199 0 1024 77")

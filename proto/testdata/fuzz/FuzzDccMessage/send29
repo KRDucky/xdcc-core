@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\x10report 2024 3232235777 5000")

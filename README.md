@@ -32,4 +32,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete check list.
 Implementation authorization currently covers M0 to M2. Later milestones and
 publication require separate authorization.
 
-Licensed under [GPL-3.0-only](LICENSE). Security reporting: [SECURITY.md](SECURITY.md).
+Licensed under the GNU General Public License, version 3 or (at your option) any later version ([GPL-3.0-or-later](LICENSE)). Security reporting: [SECURITY.md](SECURITY.md).

@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package proto
+
+import (
+	"math"
+	"strconv"
+)
+
+// Validated outbound lines, with an explicit length budget.
+
+const (
+	privmsgHead      = "PRIVMSG "
+	privmsgSeparator = " :"
+)
+
+// LineBudgetDefaultReserved is reserved when the relayed source is unknown.
+//
+// This allows ':' plus a 30-byte nick, '!', a 12-byte user, '@', a 63-byte
+// host, and a space. These are common limits, not guarantees.
+const LineBudgetDefaultReserved = 109
+
+// LineBudget says how many bytes of an outbound line a client may use.
+//
+// A server relays a line with ":nick!user@host " in front, and the 512-byte
+// limit applies to the relayed form. So the sender's own budget is smaller than
+// 510, by an amount it may not know exactly.
+//
+// The zero value is the default budget, reserving LineBudgetDefaultReserved
+// bytes. Budgets compare with ==.
+type LineBudget struct {
+	// delta is the reservation minus LineBudgetDefaultReserved, so that the
+	// zero value is the default.
+	delta int
+}
+
+// LineBudgetReserving reserves a fixed number of bytes. A negative number
+// counts as 0.
+func LineBudgetReserving(reserved int) LineBudget {
+	return LineBudget{delta: max(reserved, 0) - LineBudgetDefaultReserved}
+}
+
+// LineBudgetForSource reserves exactly what a known source needs, such as
+// "nick!user@host".
+func LineBudgetForSource(source []byte) LineBudget {
+	n := len(source)
+	if n > math.MaxInt-2 {
+		return LineBudgetReserving(math.MaxInt)
+	}
+	return LineBudgetReserving(n + 2)
+}
+
+// DefaultLineBudget returns the default budget, which is the zero value.
+func DefaultLineBudget() LineBudget { return LineBudget{} }
+
+// Reserved returns the number of bytes reserved.
+func (b LineBudget) Reserved() int { return b.delta + LineBudgetDefaultReserved }
+
+// Limit returns the longest line, without CRLF, that fits this budget.
+func (b LineBudget) Limit() int { return max(MaxMessageLen-b.Reserved(), 0) }
+
+// OutboundErrorKind says why an outbound value was refused.
+type OutboundErrorKind uint8
+
+const (
+	// OutboundEmpty: the line or nick is empty.
+	OutboundEmpty OutboundErrorKind = iota
+	// OutboundForbiddenByte: a value contains a byte it must not carry, such
+	// as CR, LF, or NUL.
+	OutboundForbiddenByte
+	// OutboundTagged: a line starts with '@'. This package sends no tags.
+	OutboundTagged
+	// OutboundBadNick: the nick is not usable as a single target.
+	OutboundBadNick
+	// OutboundTooLong: the line is longer than the budget allows. Len and
+	// Limit are set.
+	OutboundTooLong
+)
+
+// String returns the kind's name, as in the Rust implementation.
+func (k OutboundErrorKind) String() string {
+	switch k {
+	case OutboundEmpty:
+		return "Empty"
+	case OutboundForbiddenByte:
+		return "ForbiddenByte"
+	case OutboundTagged:
+		return "Tagged"
+	case OutboundBadNick:
+		return "BadNick"
+	case OutboundTooLong:
+		return "TooLong"
+	default:
+		return "Invalid"
+	}
+}
+
+// OutboundError reports why an outbound value was refused. Nothing is ever
+// truncated to fit. Use errors.As with a *OutboundError target. Errors of
+// kinds other than OutboundTooLong are shared values and must not be modified.
+type OutboundError struct {
+	Kind OutboundErrorKind
+	// Len is the line's length, for OutboundTooLong.
+	Len int
+	// Limit is the budget's limit, for OutboundTooLong.
+	Limit int
+}
+
+// Error returns the message text, identical to the Rust Display text.
+func (e *OutboundError) Error() string {
+	switch e.Kind {
+	case OutboundEmpty:
+		return "empty outbound value"
+	case OutboundForbiddenByte:
+		return "outbound value contains a forbidden byte"
+	case OutboundTagged:
+		return "outbound tags are not supported"
+	case OutboundBadNick:
+		return "invalid nick"
+	case OutboundTooLong:
+		return "outbound line of " + strconv.Itoa(e.Len) + " bytes exceeds the limit of " + strconv.Itoa(e.Limit)
+	default:
+		return "invalid outbound value"
+	}
+}
+
+var outboundErrors = [...]OutboundError{{Kind: OutboundEmpty}, {Kind: OutboundForbiddenByte},
+	{Kind: OutboundTagged}, {Kind: OutboundBadNick}}
+
+func outboundError(k OutboundErrorKind) error { return &outboundErrors[k] }
+
+// tooLong is the only refusal that allocates: its error value.
+func tooLong(n, limit int) error {
+	return &OutboundError{Kind: OutboundTooLong, Len: n, Limit: limit}
+}
+
+// OutboundLine is a line safe to send, without its terminator.
+//
+// Only NewOutboundLine and the builders make a valid line. The zero value is
+// invalid and IsZero reports it.
+type OutboundLine struct {
+	line []byte
+}
+
+// NewOutboundLine validates a line, refusing CR, LF, NUL, tags, and anything
+// over budget. It copies line. Errors are *OutboundError.
+func NewOutboundLine(line []byte, budget LineBudget) (OutboundLine, error) {
+	if err := checkLine(line, budget); err != nil {
+		return OutboundLine{}, err
+	}
+	return OutboundLine{line: append([]byte(nil), line...)}, nil
+}
+
+// IsZero reports whether l is the invalid zero value.
+func (l OutboundLine) IsZero() bool { return len(l.line) == 0 }
+
+// Bytes returns the line without its terminator. The caller must not modify it.
+func (l OutboundLine) Bytes() []byte { return l.line }
+
+// ToWire returns the bytes to write, in a new slice. Lines are always sent
+// with CRLF.
+func (l OutboundLine) ToWire() []byte {
+	wire := make([]byte, 0, len(l.line)+2)
+	wire = append(wire, l.line...)
+	return append(wire, '\r', '\n')
+}
+
+// Equal reports whether two lines have identical bytes.
+func (l OutboundLine) Equal(o OutboundLine) bool { return string(l.line) == string(o.line) }
+
+// String renders the line with non-printable bytes escaped, for logs.
+func (l OutboundLine) String() string { return "OutboundLine(" + escapeASCII(l.line) + ")" }
+
+func hasLineBreakOrNul(b []byte) bool {
+	for _, c := range b {
+		if c == '\r' || c == '\n' || c == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func checkLine(line []byte, budget LineBudget) error {
+	if len(line) == 0 {
+		return outboundError(OutboundEmpty)
+	}
+	if hasLineBreakOrNul(line) {
+		return outboundError(OutboundForbiddenByte)
+	}
+	if line[0] == '@' {
+		return outboundError(OutboundTagged)
+	}
+	if len(line) > budget.Limit() {
+		return tooLong(len(line), budget.Limit())
+	}
+	return nil
+}
+
+// BotNickMaxLen is the longest nick ParseBotNick accepts.
+const BotNickMaxLen = 64
+
+// BotNick is a nick that is safe to use as a message target.
+//
+// Only ParseBotNick makes a valid BotNick. The zero value is invalid: IsZero
+// reports it, and the builders refuse it as OutboundEmpty.
+type BotNick struct {
+	nick []byte
+}
+
+// ParseBotNick accepts one nick. It copies nick.
+//
+// It refuses spaces, ASCII control bytes including DEL, and whatever would
+// address something else: a list, a mask, a channel, or a leading ':'. Bytes
+// above 0x7F are allowed, since a nick need not be ASCII or UTF-8. Errors are
+// *OutboundError.
+func ParseBotNick(nick []byte) (BotNick, error) {
+	if len(nick) == 0 {
+		return BotNick{}, outboundError(OutboundEmpty)
+	}
+	if len(nick) > BotNickMaxLen {
+		return BotNick{}, outboundError(OutboundBadNick)
+	}
+	for _, b := range nick {
+		if b < 0x20 || b == 0x7F {
+			return BotNick{}, outboundError(OutboundForbiddenByte)
+		}
+	}
+	for _, b := range nick {
+		switch b {
+		case ' ', ',', '!', '@', '*', '?':
+			return BotNick{}, outboundError(OutboundBadNick)
+		}
+	}
+	switch nick[0] {
+	case ':', '#', '&', '+', '$':
+		return BotNick{}, outboundError(OutboundBadNick)
+	}
+	return BotNick{nick: append([]byte(nil), nick...)}, nil
+}
+
+// IsZero reports whether n is the invalid zero value.
+func (n BotNick) IsZero() bool { return len(n.nick) == 0 }
+
+// Bytes returns the nick's bytes. The caller must not modify them.
+func (n BotNick) Bytes() []byte { return n.nick }
+
+// Equal reports whether two nicks have identical bytes.
+func (n BotNick) Equal(o BotNick) bool { return string(n.nick) == string(o.nick) }
+
+// String renders the nick with non-printable bytes escaped, for logs.
+func (n BotNick) String() string { return "BotNick(" + escapeASCII(n.nick) + ")" }
+
+// lineLen is the length of "PRIVMSG <bot> :<body>", or false if it overflows.
+func lineLen(bot, body int) (int, bool) {
+	n := len(privmsgHead)
+	for _, part := range [...]int{bot, len(privmsgSeparator), body} {
+		if part < 0 || n > math.MaxInt-part {
+			return 0, false
+		}
+		n += part
+	}
+	return n, true
+}
+
+// messageLine builds the line only after it is known to fit, so a refused
+// body costs nothing beyond a TooLong error value.
+func messageLine(bot BotNick, body []byte, budget LineBudget) (OutboundLine, error) {
+	if bot.IsZero() {
+		return OutboundLine{}, outboundError(OutboundEmpty)
+	}
+	if hasLineBreakOrNul(body) {
+		return OutboundLine{}, outboundError(OutboundForbiddenByte)
+	}
+	limit := budget.Limit()
+	n, ok := lineLen(len(bot.nick), len(body))
+	if !ok {
+		n = math.MaxInt
+	}
+	if n > limit {
+		return OutboundLine{}, tooLong(n, limit)
+	}
+	line := make([]byte, 0, n)
+	line = append(line, privmsgHead...)
+	line = append(line, bot.nick...)
+	line = append(line, privmsgSeparator...)
+	line = append(line, body...)
+	return OutboundLine{line: line}, nil
+}
+
+// Privmsg builds a PRIVMSG of plain text. A 0x01 in text is refused. Errors
+// are *OutboundError.
+func Privmsg(bot BotNick, text []byte, budget LineBudget) (OutboundLine, error) {
+	if indexByte(text, ctcpDelimiter) >= 0 {
+		return OutboundLine{}, outboundError(OutboundForbiddenByte)
+	}
+	return messageLine(bot, text, budget)
+}
+
+// CtcpPrivmsg builds a PRIVMSG from a CTCP body made by EncodeCtcp or
+// DccMessage.Encode. It is the Rust ctcp_privmsg.
+//
+// The body must be one complete delimited CTCP message. Errors are
+// *OutboundError.
+func CtcpPrivmsg(bot BotNick, body []byte, budget LineBudget) (OutboundLine, error) {
+	delimiters := 0
+	for _, b := range body {
+		if b == ctcpDelimiter {
+			delimiters++
+		}
+	}
+	if delimiters != 2 || body[0] != ctcpDelimiter || body[len(body)-1] != ctcpDelimiter {
+		return OutboundLine{}, outboundError(OutboundForbiddenByte)
+	}
+	return messageLine(bot, body, budget)
+}

@@ -80,7 +80,7 @@ Current project state for contributors and agents. Keep this short and update it
 ## Proposed decisions, pending approval
 
 M0 authorization adopts D1 (retain the existing GPL v3 licence, recorded as
-`GPL-3.0-only`), D2 (ADR 0001), D3 (one library and unpublished harness), and D11
+`GPL-3.0-only`; changed by the owner to `GPL-3.0-or-later` on 2026-12-15), D2 (ADR 0001), D3 (one library and unpublished harness), and D11
 (`xdcc-core` locally). D8 is resolved: the owner supplied `sec.krd.hub@proton.me`.
 The registry returned HTTP 404 for
 `xdcc-core` on 2026-10-31; this is a point-in-time observation, not a reservation.
@@ -117,6 +117,7 @@ See `M2_REPORT.md` and `DEVELOPMENT_PLAN.md` §2.
 
 | Date | Change |
 |---|---|
+| 2026-12-15 | Owner accepted GD-1 (Unicode 17 vs 18, 34 combining marks; `GO_PORT.md` §4). Owner changed the licence from GPL-3.0-only to GPL-3.0-or-later, decided to port the library from Rust to Go for use in Curator (now GPL-3.0), and authorised M3. Plan in `GO_PORT.md`. |
 | 2026-11-03 | Owner narrowed the platform target to Linux only. Windows and macOS CI jobs and `tests/windows_device_names.rs` removed. Active plans, architecture, and security docs now target Linux. Historical reports and filename rules unchanged. |
 | 2026-11-03 | M2 merged through PR #3 at `f73fe1a`. Main CI run 41590039217 passed all seven jobs. See `M2_REPORT.md`. |
 | 2026-11-02 | M2 implemented and committed for PR review: `src/policy/`, tests, three fuzz targets, first production dependency (`unicode-normalization`). `SECURITY.md` §4, §5, §10 corrected to match. Status of M1 corrected. See `M2_REPORT.md`. |

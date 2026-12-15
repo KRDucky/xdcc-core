@@ -76,7 +76,7 @@ The simulator is a separate unpublished crate.
 
 ## Review and licensing
 
-Changes are reviewed before merging. This repository uses GPL-3.0-only; see
+Changes are reviewed before merging. This repository uses GPL-3.0-or-later; see
 [LICENSE](LICENSE). No crate is publishable yet. Publishing requires a separate
 release decision and a fresh registry-name check.
 

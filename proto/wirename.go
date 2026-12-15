@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package proto
+
+// NameErrorKind says why a filename field was refused.
+type NameErrorKind uint8
+
+const (
+	// NameEmpty: the name, or the quoted name, is empty.
+	NameEmpty NameErrorKind = iota
+	// NameTooLong: the name exceeds MaxMessageLen.
+	NameTooLong
+	// NameForbiddenByte: the name contains CR, LF, NUL, or 0x01.
+	NameForbiddenByte
+	// NameUnterminatedQuote: a quoted name lacks its closing quote.
+	NameUnterminatedQuote
+	// NameOuterSpace: an unquoted name has a leading or trailing space.
+	NameOuterSpace
+)
+
+// String returns the kind's name, as in the Rust implementation.
+func (k NameErrorKind) String() string {
+	switch k {
+	case NameEmpty:
+		return "Empty"
+	case NameTooLong:
+		return "TooLong"
+	case NameForbiddenByte:
+		return "ForbiddenByte"
+	case NameUnterminatedQuote:
+		return "UnterminatedQuote"
+	case NameOuterSpace:
+		return "OuterSpace"
+	default:
+		return "Invalid"
+	}
+}
+
+// NameError reports a filename field that is not valid in its wire form.
+// Returned errors are shared values and must not be modified.
+type NameError struct {
+	Kind NameErrorKind
+}
+
+// Error returns the message text, identical to the Rust Display text.
+func (e *NameError) Error() string {
+	switch e.Kind {
+	case NameEmpty:
+		return "empty name"
+	case NameTooLong:
+		return "name is too long"
+	case NameForbiddenByte:
+		return "name contains a forbidden byte"
+	case NameUnterminatedQuote:
+		return "unterminated quoted name"
+	case NameOuterSpace:
+		return "unquoted name has an outer space"
+	default:
+		return "invalid name"
+	}
+}
+
+// Static values, so a refused name allocates nothing.
+var nameErrors = [...]NameError{{NameEmpty}, {NameTooLong}, {NameForbiddenByte},
+	{NameUnterminatedQuote}, {NameOuterSpace}}
+
+func nameError(k NameErrorKind) error { return &nameErrors[k] }
+
+// WireName is the exact filename field a sender used, quotes included.
+//
+// It is untrusted, may not be UTF-8, and is not a path. Echo it in RESUME.
+// Filesystem use needs policy.SafeName.
+//
+// Only NewWireName makes a valid WireName. The zero value is invalid: IsZero
+// reports it, and APIs that accept a WireName refuse it.
+type WireName struct {
+	wire []byte
+}
+
+// NewWireName validates a filename field in its wire form. It copies wire.
+func NewWireName(wire []byte) (WireName, error) {
+	if len(wire) == 0 {
+		return WireName{}, nameError(NameEmpty)
+	}
+	if len(wire) > MaxMessageLen {
+		return WireName{}, nameError(NameTooLong)
+	}
+	for _, b := range wire {
+		if b == '\r' || b == '\n' || b == 0 || b == 0x01 {
+			return WireName{}, nameError(NameForbiddenByte)
+		}
+	}
+	if wire[0] == '"' {
+		if len(wire) < 2 || wire[len(wire)-1] != '"' {
+			return WireName{}, nameError(NameUnterminatedQuote)
+		}
+		if len(wire) == 2 {
+			return WireName{}, nameError(NameEmpty)
+		}
+	} else if wire[0] == ' ' || wire[len(wire)-1] == ' ' {
+		return WireName{}, nameError(NameOuterSpace)
+	}
+	return WireName{wire: append([]byte(nil), wire...)}, nil
+}
+
+// IsZero reports whether w is the invalid zero value.
+func (w WireName) IsZero() bool { return len(w.wire) == 0 }
+
+// Bytes returns the exact field bytes, for echoing. The caller must not modify
+// them.
+func (w WireName) Bytes() []byte { return w.wire }
+
+// IsQuoted reports whether the sender quoted the name.
+func (w WireName) IsQuoted() bool { return len(w.wire) > 0 && w.wire[0] == '"' }
+
+// Name returns the name without its quotes. The caller must not modify it.
+func (w WireName) Name() []byte {
+	if w.IsQuoted() {
+		return w.wire[1 : len(w.wire)-1]
+	}
+	return w.wire
+}
+
+// Equal reports whether two names have identical wire bytes.
+func (w WireName) Equal(o WireName) bool { return string(w.wire) == string(o.wire) }
+
+// String renders the name with non-printable bytes escaped, for logs.
+func (w WireName) String() string { return "WireName(" + escapeASCII(w.wire) + ")" }
+
+func escapeASCII(b []byte) string {
+	const hex = "0123456789abcdef"
+	out := make([]byte, 0, len(b))
+	for _, c := range b {
+		switch {
+		case c == '\t':
+			out = append(out, '\\', 't')
+		case c == '\r':
+			out = append(out, '\\', 'r')
+		case c == '\n':
+			out = append(out, '\\', 'n')
+		case c == '\\' || c == '\'' || c == '"':
+			out = append(out, '\\', c)
+		case c >= 0x20 && c < 0x7f:
+			out = append(out, c)
+		default:
+			out = append(out, '\\', 'x', hex[c>>4], hex[c&0xf])
+		}
+	}
+	return string(out)
+}
