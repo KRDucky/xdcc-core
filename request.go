@@ -65,7 +65,6 @@ func (r PackRequest) Bot() proto.BotNick { return r.bot }
 // Pack returns the pack.
 func (r PackRequest) Pack() proto.PackRef { return r.pack }
 
-// IsZero reports whether r is the invalid zero value.
 // WithResumePolicy sets this request's resume policy, overriding
 // Config.Resume.
 func (r PackRequest) WithResumePolicy(p ResumePolicy) PackRequest {
@@ -73,4 +72,5 @@ func (r PackRequest) WithResumePolicy(p ResumePolicy) PackRequest {
 	return r
 }
 
+// IsZero reports whether r is the invalid zero value.
 func (r PackRequest) IsZero() bool { return r.bot.IsZero() }
