@@ -62,9 +62,11 @@ class Irc:
         if not data:
             raise ConnectionError("IRC connection closed")
         self.buf += data
-        while b"\r\n" in self.buf or b"\n" in self.buf:
-            sep = b"\r\n" if b"\r\n" in self.buf else b"\n"
-            raw, self.buf = self.buf.split(sep, 1)
+        while b"\n" in self.buf:
+            # Split at the earliest line end; a bare \n ends a line too.
+            raw, self.buf = self.buf.split(b"\n", 1)
+            if raw.endswith(b"\r"):
+                raw = raw[:-1]
             line = raw.decode("utf-8", "replace")
             if line.startswith("PING"):
                 self.send("PONG" + line[4:])
@@ -295,7 +297,9 @@ def main():
             end_kind = "STALL"
             break
         wl = [data] if acker.pending() and write_failed is None else []
-        r, w, _ = select.select([data, irc.sock], wl, [], 1.0)
+        # A closed IRC socket stays readable: stop watching it once lost.
+        rl = [data] if rec.get("irc_lost") else [data, irc.sock]
+        r, w, _ = select.select(rl, wl, [], 1.0)
         if irc.sock in r:
             try:
                 for line in irc.poll():
@@ -350,11 +354,12 @@ def main():
     else:
         final_ack_before_end = False
     # Keep the IRC session briefly to catch the bot's closing notices.
-    irc.wait_for(lambda l: False, 3, sink)
-    try:
-        irc.send("QUIT :done")
-    except OSError:
-        pass
+    if not rec.get("irc_lost"):
+        try:
+            irc.wait_for(lambda l: False, 3, sink)
+            irc.send("QUIT :done")
+        except (ConnectionError, OSError):
+            rec["irc_lost"] = True
     data.close()
 
     rec.update(

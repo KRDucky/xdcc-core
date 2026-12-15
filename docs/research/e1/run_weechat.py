@@ -66,7 +66,7 @@ def run_one(cell, run_no, nick, hashes, evid_runs):
     if rm.exists("container", rm.PROBE):
         rm.docker("rm", "-f", rm.PROBE)
     out = rm.docker("run", "--rm", "--name", rm.PROBE, "--network", rm.NET, "-v", f"{raw}:/out",
-                    "xdcc-e1-probe", *probe_args, check=False)
+                    "xdcc-e1-probe", *probe_args, check=False, stderr=True)
     with open(os.path.join(evid_runs, f"{nick}.probe.log"), "w") as f:
         f.write(out + "\n")
     time.sleep(5)
@@ -75,9 +75,7 @@ def run_one(cell, run_no, nick, hashes, evid_runs):
         f.write(slog + "\n")
     rm.docker("stop", "-t", "10", SENDER, check=False)
     rm.docker("rm", "-f", SENDER, check=False)
-    rec_path = os.path.join(raw, f"{nick}.json")
-    with open(rec_path) as f:
-        rec = json.load(f)
+    rec = rm.load_record(os.path.join(raw, f"{nick}.json"), nick, start)
     pcap = os.path.join(raw, f"{nick}.pcap")
     summary = {}
     if "offer" in rec and os.path.exists(pcap):
@@ -88,7 +86,6 @@ def run_one(cell, run_no, nick, hashes, evid_runs):
     rec.update(pcap_summary=summary, sender_log_lines=xfer, cell=label, run=run_no, sender="weechat")
     with open(os.path.join(evid_runs, f"{nick}.json"), "w") as f:
         json.dump(rec, f, indent=1)
-    os.remove(rec_path)
     ok = bool(rec.get("sha256_ok"))
     if "error" in rec:
         result = "ERROR: " + rec["error"]
@@ -98,7 +95,7 @@ def run_one(cell, run_no, nick, hashes, evid_runs):
         result = f"tail lost ({rec['tail_missing']} bytes)"
     else:
         result = "corrupt"
-    msgs = [re.sub(r"^.*?(xfer|DCC)", r"\1", l).strip() for l in xfer
+    msgs = [re.sub(r"^.*?(xfer|dcc|DCC)", r"\1", l).strip() for l in xfer
             if re.search(r"(sent|failed|completed|aborted|resum|accept)", l, re.I)]
     return dict(
         date_utc=datetime.datetime.fromtimestamp(rec.get("started", 0), datetime.timezone.utc)

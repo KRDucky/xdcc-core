@@ -50,12 +50,25 @@ FIELDS = [
 ]
 
 
-def docker(*args, check=True, capture=True):
+def docker(*args, check=True, capture=True, stderr=False):
+    """Runs docker; returns stdout, followed by stderr if stderr is set."""
     cmd = ["docker", "--context", "default", *args]
     p = subprocess.run(cmd, capture_output=capture, text=True)
     if check and p.returncode != 0:
         raise SystemExit(f"failed: {' '.join(cmd)}\n{p.stderr}")
-    return p.stdout.strip() if capture else ""
+    if not capture:
+        return ""
+    return (p.stdout + p.stderr).strip() if stderr else p.stdout.strip()
+
+
+def load_record(rec_path, nick, start):
+    """Reads the probe's record, or makes an error record if it wrote none."""
+    if not os.path.exists(rec_path):
+        return dict(nick=nick, resume=start, error="probe wrote no result record")
+    with open(rec_path) as f:
+        rec = json.load(f)
+    os.remove(rec_path)
+    return rec
 
 
 def exists(kind, name):
@@ -67,6 +80,13 @@ def ensure_data(data):
     path = os.path.join(data, "files", FILE_NAME)
     hashes = os.path.join(data, "hashes.json")
     os.makedirs(os.path.join(data, "files"), exist_ok=True)
+    if os.path.exists(hashes):
+        # The hashes are only valid for the file they were computed from.
+        with open(hashes) as f:
+            old = json.load(f)
+        st = os.stat(path) if os.path.exists(path) else None
+        if st is None or old.get("mtime_ns") != st.st_mtime_ns or old.get("size") != st.st_size:
+            os.remove(hashes)
     if not os.path.exists(path) or os.path.getsize(path) != SIZE:
         print("generating 6 GiB of random data", flush=True)
         with open("/dev/urandom", "rb") as src, open(path, "wb") as dst:
@@ -90,7 +110,7 @@ def ensure_data(data):
                         h.update(b)
                 pos += len(b)
         with open(hashes, "w") as f:
-            json.dump({"file": FILE_NAME, "size": pos,
+            json.dump({"file": FILE_NAME, "size": pos, "mtime_ns": os.stat(path).st_mtime_ns,
                        "sha256_from": {str(o): h.hexdigest() for o, h in hs.items()}}, f, indent=1)
     with open(hashes) as f:
         return json.load(f)
@@ -199,13 +219,11 @@ def run_one(args, hashes, logdir, mirc, cell, run_no, nick, evid_runs):
         docker("rm", "-f", PROBE)
     t0 = time.time()
     out = docker("run", "--rm", "--name", PROBE, "--network", NET, "-v", f"{raw}:/out",
-                 "xdcc-e1-probe", *probe_args, check=False)
+                 "xdcc-e1-probe", *probe_args, check=False, stderr=True)
     with open(os.path.join(evid_runs, f"{nick}.probe.log"), "w") as f:
         f.write(out + "\n")
     time.sleep(3)  # let the bot log its close and drop the transfer
-    rec_path = os.path.join(raw, f"{nick}.json")
-    with open(rec_path) as f:
-        rec = json.load(f)
+    rec = load_record(os.path.join(raw, f"{nick}.json"), nick, start)
     summary = {}
     pcap = os.path.join(raw, f"{nick}.pcap")
     if "offer" in rec and os.path.exists(pcap):
@@ -222,7 +240,6 @@ def run_one(args, hashes, logdir, mirc, cell, run_no, nick, evid_runs):
                cell_start=start)
     with open(os.path.join(evid_runs, f"{nick}.json"), "w") as f:
         json.dump(rec, f, indent=1)
-    os.remove(rec_path)
     return make_row(rec)
 
 

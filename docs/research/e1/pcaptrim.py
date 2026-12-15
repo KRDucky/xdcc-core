@@ -99,9 +99,17 @@ def summarise(pcap_path, rec, out_pcap):
     first_t = None
     kept = []  # (index, rh, data)
     idx = -1
+    conn = None  # (probe addr, probe port, bot addr, bot port) from the probe's SYN
     for hdr, rh, data, t, orig in packets(pcap_path):
         p = parse_tcp(data)
         if not p or port not in (p["sport"], p["dport"]):
+            continue
+        # The DCC connection is the first one the probe opens to the offer
+        # port; packets of any other connection on that port are not counted.
+        tup = (p["src"], p["sport"], p["dst"], p["dport"])
+        if conn is None and p["dport"] == port and p["flags"] & (SYN | 0x10) == SYN:
+            conn = tup
+        if tup != conn and tup[2:] + tup[:2] != conn:
             continue
         idx += 1
         s["packets"] += 1

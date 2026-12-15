@@ -258,6 +258,7 @@ For Q1's second half, this is one data point: WeeChat 4.6.3 tolerates 8-byte ACK
 - The probe leaves Nagle's algorithm on, so a small ACK can wait for the previous one to be acknowledged. Its final ACK reached the wire up to about 40 ms after the last data byte. That does not change the iroffer results, where the bot closed on the first 4,380 bytes it read, long before the final ACK mattered.
 - HexChat and KVIrc are GUI programs and were not run. irssi was not run: driving it headless as a sender needs a script or plugin, which E1 did not build. So the other-senders matrix has WeeChat only, and Q1's second half stays open for irssi, HexChat and KVIrc.
 - The other-senders matrix asks for 5 GiB files. The WeeChat runs used the same 6 GiB file, which is also above 4 GiB.
+- After the runs, review fixes went into the scripts: the probe splits IRC lines at a bare `\n` and stops polling a closed IRC connection; `pcaptrim.py` counts only the probe's own DCC connection; the runners record a missing probe result as an error row and keep the probe's stderr; `ensure_data` rehashes a changed file; `summarise.py` accepts a run with no bot ACK count. None changes a recorded result: no run lost IRC, every capture held one connection on the offer port and summarises identically, every run wrote a record, and the summaries above are unchanged.
 
 ## Reproduce
 
