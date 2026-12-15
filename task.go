@@ -711,18 +711,29 @@ func (a *attempt) sendResume(pos uint64) {
 		Position: pos,
 	}}
 	body, err := msg.Encode()
+	var line proto.OutboundLine
 	if err == nil {
-		var line proto.OutboundLine
-		if line, err = proto.CtcpPrivmsg(a.t.req.bot, body, proto.DefaultLineBudget()); err == nil {
-			a.c.sessionSend(a.t.ctx, sessionReq{kind: reqTail, t: a.t, tail: proto.ReplyTailActive})
-			err = a.c.sendLine(a.t.ctx, line, link.ClassReply, false)
-		}
+		line, err = proto.CtcpPrivmsg(a.t.req.bot, body, proto.DefaultLineBudget())
 	}
 	if err != nil {
-		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkStalled})
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
 		return
 	}
-	a.t.emit(Event{Kind: EventResumeRequested, Position: pos})
+	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqTail, t: a.t, tail: proto.ReplyTailActive})
+	// Failures are classified as in sendRequest.
+	switch err := a.c.sendLine(a.t.ctx, line, link.ClassReply, false); {
+	case err == nil:
+		a.t.emit(Event{Kind: EventResumeRequested, Position: pos})
+	case errors.Is(err, errLinkClosed):
+		a.linkClosed = true
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkClosed})
+	case errors.Is(err, errLinkDown):
+		a.step(machine.Input{Kind: machine.InLinkDown})
+	case a.t.ctx.Err() != nil:
+		a.cancelled()
+	default:
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkStalled})
+	}
 }
 
 func (a *attempt) setTimer(k machine.TimerKind, at time.Duration, gen uint32) {
@@ -785,6 +796,13 @@ func (a *attempt) connect() {
 
 func (a *attempt) dialed(d dialResult) {
 	if d.err != nil {
+		if a.t.ctx.Err() != nil {
+			// Cancelling the transfer cancels the dial too, and this result
+			// can win the select over cancelCh: it is the cancellation, not
+			// a connect failure.
+			a.cancelled()
+			return
+		}
 		a.step(machine.Input{Kind: machine.InSocketFailed})
 		return
 	}

@@ -148,6 +148,8 @@ func (l InboundLine) Bytes() []byte { return l.line }
 func (l InboundLine) IsZero() bool { return len(l.line) == 0 }
 
 // LinkEvent is one item from the host. Kind says which fields are set.
+// Deliver and TryDeliver copy OwnNick and Nick, so the host may reuse those
+// buffers once the call returns, as with [NewInboundLine].
 type LinkEvent struct {
 	Kind        LinkEventKind
 	Epoch       LinkEpoch
@@ -156,6 +158,17 @@ type LinkEvent struct {
 	Line        InboundLine       // LinkLine
 	Nick        []byte            // LinkNickChanged
 	Reason      LinkDownReason    // LinkDown
+}
+
+// owned returns ev with its nick slices copied. Line is already immutable.
+func (ev LinkEvent) owned() LinkEvent {
+	if ev.OwnNick != nil {
+		ev.OwnNick = append([]byte(nil), ev.OwnNick...)
+	}
+	if ev.Nick != nil {
+		ev.Nick = append([]byte(nil), ev.Nick...)
+	}
+	return ev
 }
 
 // LineClass says how a line may be treated under pressure.
@@ -247,6 +260,7 @@ func (tx *InboundTx) Deliver(ctx context.Context, ev LinkEvent) error {
 	if err := tx.closed(); err != nil {
 		return err
 	}
+	ev = ev.owned()
 	select {
 	case tx.l.in <- ev:
 		return nil
@@ -264,6 +278,7 @@ func (tx *InboundTx) TryDeliver(ev LinkEvent) error {
 	if err := tx.closed(); err != nil {
 		return err
 	}
+	ev = ev.owned()
 	select {
 	case tx.l.in <- ev:
 		return nil

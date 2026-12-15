@@ -365,7 +365,7 @@ func (rx *OutboundRx) Close()
 |---|---|
 | **Concurrency** | The directions are independent. A pending read never delays a write, and a full outbound queue never stops inbound draining. |
 | **Ownership** | `Client` owns `IrcLink`. The host owns `InboundTx` and `OutboundRx`, and can use them from separate goroutines. The built-in client is just another pump over the same pair. |
-| **Line format** | Raw bytes with no CRLF. `InboundLine` refuses more than 8191 + 512 bytes. `proto.OutboundLine` already refuses CR, LF, and NUL. |
+| **Line format** | Raw bytes with no CRLF. `InboundLine` refuses more than 8191 + 512 bytes. `proto.OutboundLine` already refuses CR, LF, and NUL. `NewInboundLine` copies its input, and `Deliver` and `TryDeliver` copy `OwnNick` and `Nick`, so the host may reuse its buffers once the call returns. |
 | **Ordering** | FIFO within each direction. No ordering holds across directions. Lines are not reordered by class. |
 | **Delivery** | At most once. Acceptance by a channel does not mean the server received the line. Lost lines surface as protocol timers, never as false state. |
 | **Inbound back-pressure** | Capacity 256. `Deliver` waits for capacity. The session drains continuously, because it never waits on transfers or outbound capacity. |
@@ -613,7 +613,7 @@ Every `select` in the transfer task can be left by any of its cases, by the rule
 3. Wait for transfers to resolve, until the deadline: the earlier of ctx's deadline and `ShutdownDeadline` (default 30 s). Subscribers are never waited on.
 4. Set the reconciler's stop flag for recovery jobs. Queued ones are dropped, and no new one is accepted. Before the deadline, the reconciler gives every record, dormant ones included, one more attempt, within the time left.
 5. At the deadline, stop waiting for the remaining transfer tasks. They cannot be aborted, but their contexts were cancelled in step 2, and every blocking point in a transfer task watches its context, so they return without waiting on storage. The supervisor commits `Cancelled` for closed gates. A worker still running a job keeps running, and is listed in `StorageBusy`.
-6. Stop the reconciler. Every record still open is closed, which releases its handles, lock, and slot, and its owner becomes `NextStartup`. A probe still running is abandoned, and its result is discarded when it returns. A recovery job still running is listed in `RecoveryBusy`. It keeps its partial's lock until it reaches its next stop check, and takes no further step. Its result is not reported, and the next recovery establishes the state from the disk.
+6. Stop the reconciler. It starts no further job. Every record still open is closed, which releases its handles, lock, and slot, and its owner becomes `NextStartup`. A probe still running is abandoned, but it keeps its own record, so no record is used by two goroutines: when the probe returns, a conclusive result is committed, as a worker's would be after `Shutdown`, and otherwise the record is closed then. A recovery job still running is listed in `RecoveryBusy`. It keeps its partial's lock until it reaches its next stop check, and takes no further step. Its result is not reported, and the next recovery establishes the state from the disk.
 7. For each claimed transfer with no outcome, read the ledger.
 
 | Ledger at deadline | Action | Why |
@@ -1422,7 +1422,7 @@ const (
 func (d CancelDisposition) String() string
 ```
 
-`NewClient` runs finalisation recovery before returning (§7.10). A `Held(PublicationUnknown)` partial does not fail `NewClient`. A `*Transfer` is safe for concurrent use. `Wait` may be called from any number of goroutines, and each gets the same outcome. It returns `ctx.Err()` if ctx ends first, which changes nothing. `TerminalState.Err()` returns nil for `Completed` and an error otherwise, for callers that want one. `Events` may be called any number of times, and each `range` over its result is one subscription, made when the loop starts and ended by `break`, by ctx, or by the stream ending (§6). Paths are Go strings, which hold any bytes, so non-UTF-8 names survive.
+`NewClient` runs finalisation recovery before returning (§7.10). A `Held(PublicationUnknown)` partial does not fail `NewClient`. It claims the link only once nothing else can fail, so after an error the host may retry with the same link. `Request` returns at once: its ctx bounds only that call, and a transfer is stopped with `Cancel` or `Shutdown`, since each transfer's context is a child of the client's (§6, "Cancellation"). A `*Transfer` is safe for concurrent use. `Wait` may be called from any number of goroutines, and each gets the same outcome. It returns `ctx.Err()` if ctx ends first, which changes nothing. `TerminalState.Err()` returns nil for `Completed` and an error otherwise, for callers that want one. `Events` may be called any number of times, and each `range` over its result is one subscription, made when the loop starts and ended by `break`, by ctx, or by the stream ending (§6). Paths are Go strings, which hold any bytes, so non-UTF-8 names survive.
 
 Example:
 

@@ -3,6 +3,7 @@
 package xdcc
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -26,6 +27,7 @@ type record struct {
 	attempts uint32
 	due      time.Time
 	dormant  bool
+	probing  bool // a probe job is running: only the run goroutine touches it
 }
 
 type reconciler struct {
@@ -38,6 +40,9 @@ type reconciler struct {
 	stop  chan struct{}
 	done  chan struct{}
 	busy  string // the recovery job running, if any
+	// stopping is set by shutdown once it takes over the records. A
+	// record still being probed then stays with the run goroutine.
+	stopping bool
 
 	// delays scales the schedule, for tests.
 	first, maxDelay time.Duration
@@ -88,6 +93,11 @@ func (r *reconciler) run() {
 	defer close(r.done)
 	for {
 		select {
+		case <-r.stop:
+			return // no job starts after stop, even when one ran past the deadline
+		default:
+		}
+		select {
 		case rec := <-r.c.handoff:
 			r.add(rec, true)
 			continue
@@ -121,10 +131,27 @@ func (r *reconciler) add(rec *store.Record, now bool) {
 		rc.due = time.Now() // from the worker: probed at once
 	}
 	r.mu.Lock()
+	if r.stopping {
+		// Handed over after shutdown took the records: close it as
+		// shutdown would.
+		r.mu.Unlock()
+		r.closeRecord(rc)
+		return
+	}
 	r.recs = append(r.recs, rc)
 	r.mu.Unlock()
 	if t != nil {
 		t.setUnresolved(OwnerReconciler, CauseLookupFailed)
+	}
+}
+
+// closeRecord releases what an unsettled record holds; the next startup owns
+// the transfer.
+func (r *reconciler) closeRecord(rc *record) {
+	rc.rec.Close()
+	if rc.t != nil {
+		r.c.releaseSlot(rc.t)
+		rc.t.setUnresolved(OwnerNextStartup, CauseLookupFailed)
 	}
 }
 
@@ -136,6 +163,7 @@ func (r *reconciler) nextJob() (func(), bool) {
 	now := time.Now()
 	for _, rc := range r.recs {
 		if !rc.dormant && !rc.due.After(now) {
+			rc.probing = true
 			return func() { r.probe(rc) }, true
 		}
 	}
@@ -168,6 +196,19 @@ func (r *reconciler) probe(rc *record) {
 	_, conclusive := rc.rec.Probe(rc.rec.AfterPanic())
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	rc.probing = false
+	if r.stopping {
+		// Shutdown left this record to us: settle or close it, and stop.
+		r.removeLocked(rc)
+		if conclusive {
+			if rc.t != nil {
+				r.c.releaseSlot(rc.t)
+			}
+			return
+		}
+		r.closeRecord(rc)
+		return
+	}
 	if conclusive {
 		r.removeLocked(rc)
 		if rc.t != nil {
@@ -229,29 +270,42 @@ func (r *reconciler) recover(name string) {
 // shutdown gives every record one more attempt within the time left, then
 // stops the goroutine and closes what is still open: those transfers' owner
 // becomes NextStartup (§6, "Shutdown", steps 4 and 6).
+//
+// The records are taken only after the loop stopped or the deadline passed,
+// so a record the loop accepted meanwhile is not missed. A probe still
+// running past the deadline keeps its record: the run goroutine settles or
+// closes it when the probe returns, so no record is used by two goroutines.
 func (r *reconciler) shutdown(deadline time.Time) {
 	r.mu.Lock()
 	r.queue, r.inQ = nil, map[string]bool{}
-	recs := append([]*record(nil), r.recs...)
 	r.mu.Unlock()
 	close(r.stop)
+	timer := time.NewTimer(time.Until(deadline))
 	select {
 	case <-r.done:
-	case <-time.After(time.Until(deadline)):
+	case <-timer.C:
 	}
-	// Records handed over after the loop stopped.
+	timer.Stop()
+	// Records handed over that the loop did not take.
 	for {
 		select {
 		case rec := <-r.c.handoff:
 			r.add(rec, true)
-			r.mu.Lock()
-			recs = append(recs, r.recs[len(r.recs)-1])
-			r.mu.Unlock()
 			continue
 		default:
 		}
 		break
 	}
+	r.mu.Lock()
+	r.stopping = true
+	var recs []*record
+	for _, rc := range r.recs {
+		if !rc.probing {
+			recs = append(recs, rc)
+		}
+	}
+	r.recs = slices.DeleteFunc(r.recs, func(rc *record) bool { return !rc.probing })
+	r.mu.Unlock()
 	for _, rc := range recs {
 		if time.Now().Before(deadline) {
 			if _, ok := rc.rec.Probe(rc.rec.AfterPanic()); ok {
@@ -261,10 +315,6 @@ func (r *reconciler) shutdown(deadline time.Time) {
 				continue
 			}
 		}
-		rc.rec.Close()
-		if rc.t != nil {
-			r.c.releaseSlot(rc.t)
-			rc.t.setUnresolved(OwnerNextStartup, CauseLookupFailed)
-		}
+		r.closeRecord(rc)
 	}
 }

@@ -264,3 +264,24 @@ func TestNames(t *testing.T) {
 		t.Fatal("names")
 	}
 }
+
+// A host may reuse its buffers once Deliver or TryDeliver returns: the nick
+// slices of a delivered event are the link's own copies.
+func TestDeliveredNicksAreCopied(t *testing.T) {
+	l, host := New(LinkConfig{})
+	own, nick := []byte("me"), []byte("you")
+	if err := host.Inbound.Deliver(context.Background(), LinkEvent{Kind: LinkReady, OwnNick: own}); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Inbound.TryDeliver(LinkEvent{Kind: LinkNickChanged, Nick: nick}); err != nil {
+		t.Fatal(err)
+	}
+	copy(own, "XX")
+	copy(nick, "XXX")
+	if ev := <-l.Events(); string(ev.OwnNick) != "me" {
+		t.Fatalf("OwnNick %q after the host reused its buffer", ev.OwnNick)
+	}
+	if ev := <-l.Events(); string(ev.Nick) != "you" {
+		t.Fatalf("Nick %q after the host reused its buffer", ev.Nick)
+	}
+}

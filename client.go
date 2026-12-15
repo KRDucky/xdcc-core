@@ -35,7 +35,7 @@ type Client struct {
 	active   map[TransferID]*Transfer
 	done     map[TransferID]*Transfer
 	doneFIFO []TransferID
-	bots     map[string]chan struct{} // per-bot gate, capacity 1
+	bots     map[string]*botGate
 	recovery RecoveryReport
 }
 
@@ -46,9 +46,6 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	cfg, err := cfg.withDefaults()
 	if err != nil {
 		return nil, err
-	}
-	if !cfg.Link.Claim() {
-		return nil, errors.New("xdcc: the link already belongs to a client")
 	}
 	st, err := store.Open(cfg.DownloadDir, store.Options{Mode: cfg.FileMode, Failpoints: cfg.failpoints})
 	if err != nil {
@@ -61,6 +58,12 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 			return nil, err
 		}
 	}
+	// Claim last: a claim cannot be undone, so nothing after it may fail,
+	// or the host could not retry with the same link.
+	if !cfg.Link.Claim() {
+		st.Close()
+		return nil, errors.New("xdcc: the link already belongs to a client")
+	}
 	c := &Client{
 		cfg:     cfg,
 		params:  cfg.params(),
@@ -72,7 +75,7 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		handoff: make(chan *store.Record, cfg.MaxConcurrentTransfers),
 		active:  map[TransferID]*Transfer{},
 		done:    map[TransferID]*Transfer{},
-		bots:    map[string]chan struct{}{},
+		bots:    map[string]*botGate{},
 	}
 	c.recovery = st.Recover()
 	c.recon = newReconciler(c)
@@ -82,8 +85,13 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 }
 
 // Request starts a download. It returns at once; the transfer waits for a
-// slot, the bot's gate and the link.
+// slot, the bot's gate and the link. ctx bounds only this call: the transfer
+// is not tied to it, and is stopped with Cancel or Shutdown (§6,
+// "Cancellation").
 func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if req.IsZero() || req.pack.Kind == proto.PackNumber && req.pack.Value == 0 {
 		return nil, &TransferError{Kind: KindPolicyRefused, op: "request"}
 	}
@@ -105,14 +113,16 @@ func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error
 	t.sh.Committed = t.onCommit
 	t.status.set(Status{State: StateWaiting})
 	c.active[t.id] = t
-	gate := c.botGate(req.bot)
+	gate := c.acquireGate(req.bot)
 	c.mu.Unlock()
 	go t.start(gate)
 	return t, nil
 }
 
 // start waits for a slot and the bot's gate, then runs the task.
-func (t *Transfer) start(gate chan struct{}) {
+func (t *Transfer) start(g *botGate) {
+	defer t.c.releaseGate(g)
+	gate := g.ch
 	select {
 	case t.c.slots <- struct{}{}:
 		t.slotHeld.Store(true)
@@ -133,14 +143,34 @@ func (t *Transfer) start(gate chan struct{}) {
 	t.run()
 }
 
-func (c *Client) botGate(bot proto.BotNick) chan struct{} {
+// botGate runs one transfer at a time per bot. It is kept only while a
+// transfer holds or waits for it, so the map does not grow with every bot
+// ever requested.
+type botGate struct {
+	key  string
+	ch   chan struct{} // capacity 1
+	refs int           // transfers holding or waiting, under Client.mu
+}
+
+// acquireGate returns bot's gate, counting the caller. c.mu is held.
+func (c *Client) acquireGate(bot proto.BotNick) *botGate {
 	key := string(foldRFC1459(bot.Bytes()))
 	g := c.bots[key]
 	if g == nil {
-		g = make(chan struct{}, 1)
+		g = &botGate{key: key, ch: make(chan struct{}, 1)}
 		c.bots[key] = g
 	}
+	g.refs++
 	return g
+}
+
+// releaseGate uncounts a transfer that no longer holds or waits for g.
+func (c *Client) releaseGate(g *botGate) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if g.refs--; g.refs == 0 {
+		delete(c.bots, g.key)
+	}
 }
 
 func foldRFC1459(b []byte) []byte {
@@ -291,13 +321,14 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 	for _, t := range live {
 		t.cancel(false)
 	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
+	// One deadline for every wait: a done channel stays closed, where a
+	// timer's value would be taken by the first transfer still running.
+	dctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	for _, t := range live {
 		select {
 		case <-t.taskDone:
-		case <-timer.C:
-		case <-ctx.Done():
+		case <-dctx.Done():
 		}
 	}
 	c.recon.shutdown(deadline)
