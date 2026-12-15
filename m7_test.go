@@ -3,6 +3,7 @@
 package xdcc
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -16,16 +17,24 @@ import (
 
 	"github.com/KRDucky/xdcc-core/internal/sim"
 	"github.com/KRDucky/xdcc-core/internal/store"
+	"github.com/KRDucky/xdcc-core/link"
 )
 
-// M7 acceptance tests (DEVELOPMENT_PLAN.md §4). Counts are the plan's in long
-// mode and smaller with -short.
+// M7 acceptance tests (DEVELOPMENT_PLAN.md §4). The plan's counts run with
+// XDCC_ACCEPTANCE=1 (docs/M7_REPORT.md records such a run); a plain
+// go test runs a tenth of them, and -short fewer still.
 
-func runs(long, short int) int {
-	if testing.Short() {
+// acceptance reports whether the plan's full counts were asked for.
+func acceptance() bool { return os.Getenv("XDCC_ACCEPTANCE") == "1" }
+
+func runs(full, short int) int {
+	switch {
+	case acceptance():
+		return full
+	case testing.Short():
 		return short
 	}
-	return long
+	return max(short, full/10)
 }
 
 var profiles = []sim.Profile{sim.Spec1994, sim.IrofferLike}
@@ -368,6 +377,271 @@ func TestDeterminism(t *testing.T) {
 		o := wait(t, r.request(1), 10*time.Second)
 		if o.Kind != TerminalCompleted || o.Completed.Integrity != IntegritySizeOnly || o.Completed.Attempts != 2 {
 			t.Fatalf("run %d: %v %+v", i, o.Kind, o.Completed)
+		}
+	}
+}
+
+// A16: every row of the ARCHITECTURE.md §7.6 edge-case table, end to end,
+// with Z = 1000 and O = 64 as in research/accounting_check.py.
+func TestAccountingEdgeTable(t *testing.T) {
+	const z = 1000
+	content := sim.Seeded(90, z)
+	buf := make([]byte, z)
+	content.ReadAt(buf, 0)
+	on, off := ResumeAuto(64), ResumeAuto(0)
+
+	// stalled leaves a partial of l bytes, all durable (L = D).
+	stalled := func(t *testing.T, l uint64, opts ...rigOpt) *rig {
+		r, _ := resumeRigWith(t, content, l, nil, opts...)
+		if p, _ := r.c.Partials(context.Background()); len(p) != 1 || p[0].Length != l || p[0].DurableOffset != l {
+			t.Fatalf("setup: %+v", p)
+		}
+		return r
+	}
+	// complete leaves every byte durable and nothing published, by
+	// cancelling during F0 (L = D = Z).
+	complete := func(t *testing.T, opts ...rigOpt) *rig {
+		release, entered := make(chan struct{}), make(chan struct{})
+		opts = append(opts, withFailpoints(store.Failpoint{Step: store.StepF0, Mode: store.FailBlock, Times: 1, Release: release, Entered: entered}))
+		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}}, opts...)
+		first := r.request(1)
+		<-entered
+		first.Cancel()
+		close(release)
+		wait(t, first, 10*time.Second)
+		<-first.taskDone
+		if p, _ := r.c.Partials(context.Background()); len(p) != 1 || p[0].Length != z || p[0].DurableOffset != z {
+			t.Fatalf("setup: %+v", p)
+		}
+		return r
+	}
+	rows := []struct {
+		name         string
+		setup        func(t *testing.T, opts ...rigOpt) *rig
+		policy       ResumePolicy
+		p            uint64 // RESUME position; ^0 for none
+		vt, w        uint64
+		noConnection bool
+	}{
+		{"fresh", func(t *testing.T, o ...rigOpt) *rig {
+			return newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}}, o...)
+		}, on, ^uint64(0), 0, 1000, false},
+		{"normal resume", func(t *testing.T, o ...rigOpt) *rig { return stalled(t, 400, o...) }, on, 336, 64, 600, false},
+		{"untrusted tail", func(t *testing.T, o ...rigOpt) *rig {
+			r := stalled(t, 400, o...)
+			f, err := os.OpenFile(filepath.Join(r.dir, "file.bin.xdccpart"), os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Write(make([]byte, 100)) // 100 bytes past D, never synced as valid
+			f.Close()
+			return r
+		}, on, 336, 64, 600, false},
+		{"smaller than the overlap", func(t *testing.T, o ...rigOpt) *rig { return stalled(t, 40, o...) }, on, ^uint64(0), 40, 960, false},
+		{"equal to the overlap", func(t *testing.T, o ...rigOpt) *rig { return stalled(t, 64, o...) }, on, ^uint64(0), 64, 936, false},
+		{"complete, overlap on", complete, on, 936, 64, 0, false},
+		{"complete, overlap off", complete, off, ^uint64(0), 0, 0, true},
+		{"overlap off", func(t *testing.T, o ...rigOpt) *rig { return stalled(t, 400, o...) }, off, 400, 0, 600, false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var dials atomic.Int32
+			r := row.setup(t, countingDial(&dials))
+			before := dials.Load()
+			tr := r.request(1, func(p PackRequest) PackRequest { return p.WithResumePolicy(row.policy) })
+			items := collect(tr)
+			r.mustComplete(tr, content)
+			var resumeAt []uint64
+			for _, it := range <-items {
+				if it.Event.Kind == EventResumeRequested {
+					resumeAt = append(resumeAt, it.Event.Position)
+				}
+			}
+			switch {
+			case row.p == ^uint64(0) && len(resumeAt) != 0:
+				t.Fatalf("RESUME at %v, want none", resumeAt)
+			case row.p != ^uint64(0) && (len(resumeAt) != 1 || resumeAt[0] != row.p):
+				t.Fatalf("RESUME at %v, want %d", resumeAt, row.p)
+			}
+			if pr := tr.Status().Progress; pr.OverlapVerified != row.vt || pr.NewBytes != row.w {
+				t.Fatalf("V %d W %d, want %d %d", pr.OverlapVerified, pr.NewBytes, row.vt, row.w)
+			}
+			if row.noConnection && dials.Load() != before {
+				t.Fatal("connected with nothing to fetch")
+			}
+		})
+	}
+	t.Run("zero-length file", func(t *testing.T) {
+		t.Parallel()
+		empty := sim.Seeded(91, 0)
+		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: empty}}})
+		tr := r.request(1)
+		r.mustComplete(tr, empty)
+		if pr := tr.Status().Progress; pr.NewBytes != 0 || pr.OverlapVerified != 0 {
+			t.Fatalf("%+v", pr)
+		}
+	})
+}
+
+// M7's named risk, retry loops: a 1994 sender (no RESUME) that resets at
+// the same offset every time must exhaust the retry budget. Each attempt
+// restarts from zero and moves bytes, but reaches no new ground.
+func TestNoRetryLoopWithoutResume(t *testing.T) {
+	content := sim.Seeded(92, 150_000)
+	r := newRig(t, sim.BotConfig{Profile: sim.Spec1994, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
+		Faults: []sim.Fault{{Kind: sim.FaultResetAt, Offset: 100_000}}}, fastTimers) // past the 64 KiB overlap
+	tr := r.request(1)
+	items := collect(tr)
+	o := wait(t, tr, 30*time.Second)
+	if o.Kind != TerminalFailed {
+		t.Fatalf("%v %v", o.Kind, o.Err())
+	}
+	// The first attempt reaches new ground; after it, MaxAttempts failures.
+	if n := tr.Status().Attempt; n > r.cfg.Retry.MaxAttempts+1 {
+		t.Fatalf("%d attempts, budget %d", n, r.cfg.Retry.MaxAttempts)
+	}
+	// One RESUME at most: after the missed ACCEPT, later attempts restart.
+	if n := count(<-items, EventResumeRequested); n > 1 {
+		t.Fatalf("%d RESUMEs", n)
+	}
+}
+
+// A11: the hostile inputs available at M7 cause no panic, and the client
+// keeps working: a 1 MB line, an offer flood from the bot and from others,
+// malformed CTCP and DCC, NULs and binary noise, mid-transfer.
+func TestHostileServer(t *testing.T) {
+	content := sim.Seeded(93, 2<<20)
+	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content},
+		{Number: 2, Name: "second.bin", Content: sim.Seeded(94, 1000)}},
+		Faults: []sim.Fault{{Kind: sim.FaultSlow, N: 64 << 10, Delay: 5 * time.Millisecond, Attempt: 1}}})
+	tr := r.request(1)
+	waitState(t, tr, StateReceiving)
+	var hostile [][]byte
+	// A 1 MB line never reaches the engine: the host's framer must refuse
+	// it, and NewInboundLine does. The longest line it accepts is sent.
+	if _, err := link.NewInboundLine(make([]byte, 1<<20)); err == nil {
+		t.Fatal("a 1 MB inbound line was accepted")
+	}
+	longest := append([]byte(":Bot!x@y PRIVMSG me :"), bytes.Repeat([]byte{'x'}, link.MaxInboundLineLen-21)...)
+	hostile = append(hostile, append(longest, "\r\n"...))
+	for i := range 500 {
+		hostile = append(hostile, fmt.Appendf(nil, ":Bot!x@y PRIVMSG me :\x01DCC SEND file.bin 2130706433 %d 2097152\x01\r\n", 1024+i))
+		hostile = append(hostile, fmt.Appendf(nil, ":Evil%d!x@y PRIVMSG me :\x01DCC SEND file.bin 2130706433 %d 2097152\x01\r\n", i, 2048+i))
+	}
+	for _, s := range []string{
+		":Bot!x@y PRIVMSG me :\x01DCC SEND\x01\r\n",
+		":Bot!x@y PRIVMSG me :\x01DCC ACCEPT file.bin 0 999999999999999999999\x01\r\n",
+		":Bot!x@y PRIVMSG me :\x01DCC RESUME \"a b\" 1 2\x01\r\n",
+		":Bot!x@y PRIVMSG me :\x01\x01\x01\r\n",
+		":Bot!x@y NOTICE me :** Transfer Completed (2097152 bytes)\r\n",
+		":!@ PRIVMSG\r\n", ":\r\n", "\r\n", "PING\r\n", ":Bot PRIVMSG me :\x00\x00\x00\r\n",
+		":Bot!x@y PRIVMSG me :\x01DCC SEND ../../etc/passwd 2130706433 1 1\x01\r\n",
+		string([]byte{0xff, 0xfe, 0x80, 0x0a}),
+	} {
+		hostile = append(hostile, []byte(s))
+	}
+	for _, h := range hostile {
+		r.srv.InjectRaw("me", h)
+	}
+	o := wait(t, tr, 30*time.Second)
+	switch o.Kind {
+	case TerminalCompleted:
+		if got := checkCompleted(t, r.dir, o, content.Size()); sha256.Sum256(got) != digestOf(content) {
+			t.Fatal("content differs")
+		}
+	case TerminalFailed:
+		if o.Failure.Kind == KindInternal {
+			t.Fatalf("unspecific failure: %v", o.Err())
+		}
+	default:
+		t.Fatal(o.Kind)
+	}
+	// Still usable afterwards.
+	r.mustComplete(r.request(2), sim.Seeded(94, 1000))
+}
+
+// A10 for the states M7 adds to OT-9 (TestCancelInEachState): queued,
+// resume requested, overlap verification, awaiting decision and retry
+// wait. Cancel ends Cancelled within 2 s with no event consumer, keeps the
+// partial, and leaves no task behind.
+func TestCancelInResumeStates(t *testing.T) {
+	cases := []struct {
+		name    string
+		rig     func(t *testing.T) (*rig, *Transfer)
+		partial bool
+	}{
+		{"queued", func(t *testing.T) (*rig, *Transfer) {
+			r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Slots: 1,
+				Faults: []sim.Fault{{Kind: sim.FaultStallAt, Offset: 1000}}}, func(c *Config) { c.Timeouts.Stall = time.Minute })
+			other := r.second("other")
+			if _, err := other.Request(context.Background(), botRequest(t, 1)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(200 * time.Millisecond) // the other nick holds the slot
+			tr := r.request(1)
+			waitState(t, tr, StateQueued)
+			return r, tr
+		}, false},
+		{"resume requested", func(t *testing.T) (*rig, *Transfer) {
+			r, _ := resumeRigWith(t, sim.Seeded(95, 400_000), 100_000, []sim.Fault{{Kind: sim.FaultIgnoreResume}},
+				func(c *Config) { c.Timeouts.Accept = time.Minute })
+			tr := r.request(1)
+			waitFor(t, tr, func(s Status) bool { return s.State == StateNegotiating && s.Name != "" })
+			time.Sleep(50 * time.Millisecond) // RESUME sent, no ACCEPT coming
+			return r, tr
+		}, true},
+		{"verifying the overlap", func(t *testing.T) (*rig, *Transfer) {
+			r, _ := resumeRigWith(t, sim.Seeded(96, 400_000), 100_000,
+				[]sim.Fault{{Kind: sim.FaultSlow, N: 1024, Delay: 20 * time.Millisecond, Attempt: 2}})
+			tr := r.request(1)
+			waitFor(t, tr, func(s Status) bool { return s.Progress.OverlapVerified > 0 && s.Progress.NewBytes == 0 })
+			return r, tr
+		}, true},
+		{"awaiting decision", func(t *testing.T) (*rig, *Transfer) {
+			r, _ := resumeRig(t)
+			tr := r.request(1, func(p PackRequest) PackRequest { return p.WithResumePolicy(ResumeAsk()) })
+			waitState(t, tr, StateAwaitingDecision)
+			return r, tr
+		}, true},
+		{"retry wait", func(t *testing.T) (*rig, *Transfer) {
+			r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Faults: []sim.Fault{{Kind: sim.FaultResetAt, Offset: 100_000, Attempt: 1}}},
+				func(c *Config) { c.Retry.Base, c.Retry.Cap = time.Minute, time.Minute })
+			tr := r.request(1)
+			waitState(t, tr, StateRetryWait)
+			return r, tr
+		}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, tr := c.rig(t)
+			start := time.Now()
+			tr.Cancel()
+			o := wait(t, tr, 2*time.Second)
+			if o.Kind != TerminalCancelled || time.Since(start) > 2*time.Second {
+				t.Fatalf("%v after %v", o.Kind, time.Since(start))
+			}
+			select {
+			case <-tr.taskDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("task left running")
+			}
+			if c.partial {
+				if p, _ := r.c.Partials(context.Background()); len(p) != 1 || p[0].Held != HeldNone || p[0].Length == 0 {
+					t.Fatalf("partial: %+v", p)
+				}
+			}
+		})
+	}
+}
+
+// waitFor waits until the transfer's status satisfies ok.
+func waitFor(t *testing.T, tr *Transfer, ok func(Status) bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(tr.Status()); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("status %+v", tr.Status())
 		}
 	}
 }

@@ -46,6 +46,7 @@ func (t *Transfer) run() {
 
 	var retry machine.RetryState
 	restartNext := false // the bot did not answer RESUME: start from zero
+	var furthest uint64  // the furthest position any attempt reached
 	for attempt := uint32(1); ; attempt++ {
 		t.mu.Lock()
 		t.attempts = attempt
@@ -65,8 +66,15 @@ func (t *Transfer) run() {
 		o := end.outcome
 		var delay time.Duration
 		ok := false
+		// Progress for the retry budget is only what no earlier attempt
+		// reached: an attempt that restarts from zero and fails at the
+		// same place again has made none, however many bytes it moved.
+		gain := uint64(0)
+		if pos := t.Status().Progress.Position; pos > furthest {
+			gain, furthest = pos-furthest, pos
+		}
 		if !t.c.cfg.NoRetry && o.Retry != machine.RetryNever && t.sh.Gate.Load() == machine.GateOpen && !end.linkClosed {
-			retry, delay, ok = t.c.cfg.Retry.NextRetry(retry, o.Failure, end.w, rand.Uint32())
+			retry, delay, ok = t.c.cfg.Retry.NextRetry(retry, o.Failure, min(end.w, gain), rand.Uint32())
 		}
 		if !ok {
 			t.commit(o)
@@ -75,7 +83,9 @@ func (t *Transfer) run() {
 		// A sender without RESUME (the 1994 DCC) never answers it, so the
 		// partial can never be resumed from it: the next attempt deletes
 		// it and downloads from the start. Nothing unverified is kept.
-		restartNext = o.Failure == machine.KindAcceptTimeout
+		// Kept for the rest of the transfer, so later attempts do not each
+		// wait for an ACCEPT that will not come.
+		restartNext = restartNext || o.Failure == machine.KindAcceptTimeout
 		t.status.update(func(s *Status) { s.State = StateRetryWait })
 		t.emit(Event{Kind: EventRetrying, Attempt: attempt + 1, After: delay, Cause: o.Failure})
 		timer := time.NewTimer(delay)

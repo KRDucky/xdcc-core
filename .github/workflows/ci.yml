@@ -20,7 +20,7 @@ jobs:
   go:
     name: Go 1.27 / ubuntu-latest
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -40,11 +40,31 @@ jobs:
             echo "unsafe, reflect and cgo are not allowed"; exit 1
           fi
       - name: Test
-        run: go test -count=1 ./...
+        # A tenth of the plan's acceptance counts; the full counts run in
+        # the acceptance job.
+        run: go test -count=1 -timeout 30m ./...
       - name: Test with the race detector
         env:
           CGO_ENABLED: "1"
-        run: go test -count=1 -race -short ./...
+        run: go test -count=1 -race -short -timeout 30m ./...
+
+  acceptance:
+    # DEVELOPMENT_PLAN.md §4 at the plan's counts (10,000 fault runs, 1,000
+    # resumes, 200 process kills, a 1 GiB transfer). Too long for every
+    # pull request: it runs on main and on demand.
+    name: Acceptance (full counts)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+      - name: Acceptance tests
+        env:
+          XDCC_ACCEPTANCE: "1"
+        run: go test -count=1 -timeout 170m .
 
   dependencies:
     name: Dependency policy

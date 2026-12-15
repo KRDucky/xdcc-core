@@ -67,7 +67,7 @@ func (p *pump) connect() {
 func (p *pump) reader(conn net.Conn, epoch link.LinkEpoch) {
 	defer p.wg.Done()
 	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 16<<10), 16<<10)
+	sc.Buffer(make([]byte, 16<<10), link.MaxInboundLineLen+2)
 	ctx := context.Background()
 	for sc.Scan() {
 		raw := sc.Bytes()

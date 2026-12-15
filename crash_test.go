@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ const (
 	envCrashNick  = "XDCC_CRASH_NICK"
 	envCrashStep  = "XDCC_CRASH_STEP" // "" for a random kill
 	envCrashSkip  = "XDCC_CRASH_SKIP"
+	envChildRun   = "XDCC_CHILD_RUN" // "1": download to the end and exit
 )
 
 var crashContent = sim.Seeded(80, 1<<20)
@@ -77,6 +79,14 @@ func TestCrashChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Println("STARTED")
+	if os.Getenv(envChildRun) == "1" {
+		o, err := tr.Wait(context.Background())
+		if err != nil || o.Kind != TerminalCompleted {
+			t.Fatalf("%v %v %v", o.Kind, o.Err(), err)
+		}
+		c.Shutdown(context.Background(), ShutdownGraceful)
+		return
+	}
 	done := make(chan struct{})
 	go func() { tr.Wait(context.Background()); close(done) }()
 	select {
@@ -261,4 +271,42 @@ func botRequest(t *testing.T, n uint32) PackRequest {
 		t.Fatal(err)
 	}
 	return NewPackRequest(bot, proto.PackRef{Kind: proto.PackNumber, Value: n})
+}
+
+// A12: peak memory under 64 MiB for a 1 GiB transfer, measured as the
+// child process's peak resident set (getrusage ru_maxrss), which covers
+// the engine, the store and the Go runtime together.
+func TestMemoryBound(t *testing.T) {
+	if os.Getenv(envCrashChild) == "1" {
+		t.Skip("child")
+	}
+	size := uint64(256 << 20)
+	switch {
+	case acceptance():
+		size = 1 << 30
+	case testing.Short():
+		size = 64 << 20
+	}
+	content := sim.Seeded(81, size)
+	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}})
+	dir := testDir(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashChild$", "-test.count=1")
+	cmd.Env = append(os.Environ(), envCrashChild+"=1", envChildRun+"=1", envCrashAddr+"="+r.srv.Addr(),
+		envCrashDir+"="+dir, envCrashNick+"=mem")
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("child: %v", err)
+	}
+	ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage)
+	if !ok {
+		t.Fatal("no rusage")
+	}
+	peak := ru.Maxrss << 10 // KiB on Linux
+	t.Logf("%d MiB transferred, peak RSS %.1f MiB", size>>20, float64(peak)/(1<<20))
+	if peak >= 64<<20 {
+		t.Fatalf("peak RSS %d bytes, limit 64 MiB", peak)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "file.bin")); err != nil || uint64(fi.Size()) != size {
+		t.Fatalf("not published: %v", err)
+	}
 }
