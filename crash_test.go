@@ -280,6 +280,9 @@ func TestMemoryBound(t *testing.T) {
 	if os.Getenv(envCrashChild) == "1" {
 		t.Skip("child")
 	}
+	if raceEnabled {
+		t.Skip("the race detector's shadow memory multiplies RSS; the bound is checked without -race")
+	}
 	size := uint64(256 << 20)
 	switch {
 	case acceptance():
