@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package sim
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+
+	"net"
+	"strings"
+	"sync"
+)
+
+// Server is FakeIrcd (§3.3): enough IRC for registration, CAP, JOIN, PART,
+// PRIVMSG, NOTICE, PING and QUIT, with a server-side line limit. Real clients
+// connect over TCP; bots are virtual users inside the server.
+type Server struct {
+	ln   net.Listener
+	name string
+
+	// LineLimit is the length, CRLF included, at which relayed lines are cut,
+	// as a server's 512-byte limit cuts them [S1 §2.3]. A cut DCC offer is
+	// the truncation hazard of PROTOCOL_SPEC.md §3.
+	lineLimit int
+
+	mu       sync.Mutex
+	users    map[string]*user // by folded nick
+	channels map[string]map[string]bool
+	closed   bool
+	wg       sync.WaitGroup
+}
+
+type user struct {
+	nick, ident, host string
+	conn              net.Conn
+	out               chan []byte
+	bot               *Bot
+	registered        bool
+	gotUser           bool
+	quitOnce          sync.Once
+
+	qmu    sync.Mutex
+	closed bool // out is closed
+}
+
+// enqueue queues a line for a TCP user. A user whose queue is full is
+// dropped, as a server drops a client that exceeds its send queue.
+func (u *user) enqueue(b []byte) bool {
+	u.qmu.Lock()
+	defer u.qmu.Unlock()
+	if u.closed {
+		return false
+	}
+	select {
+	case u.out <- b:
+		return true
+	default:
+		u.conn.Close() // Max SendQ exceeded
+		return false
+	}
+}
+
+// ServerConfig configures a Server. The zero value listens on 127.0.0.1 with
+// a 512-byte limit.
+type ServerConfig struct {
+	Addr      string // listen address, default "127.0.0.1:0"
+	LineLimit int    // default 512
+}
+
+// NewServer starts a server.
+func NewServer(cfg ServerConfig) (*Server, error) {
+	if cfg.Addr == "" {
+		cfg.Addr = "127.0.0.1:0"
+	}
+	if cfg.LineLimit <= 0 {
+		cfg.LineLimit = 512
+	}
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{ln: ln, name: "irc.sim", lineLimit: cfg.LineLimit,
+		users: map[string]*user{}, channels: map[string]map[string]bool{}}
+	s.wg.Add(1)
+	go s.accept()
+	return s, nil
+}
+
+// Addr is the server's listening address.
+func (s *Server) Addr() string { return s.ln.Addr().String() }
+
+// Close stops the server and closes every connection. Bots attached to it
+// are stopped too.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	var conns []net.Conn
+	var bots []*Bot
+	for _, u := range s.users {
+		if u.conn != nil {
+			conns = append(conns, u.conn)
+		}
+		if u.bot != nil {
+			bots = append(bots, u.bot)
+		}
+	}
+	s.mu.Unlock()
+	err := s.ln.Close()
+	for _, c := range conns {
+		c.Close()
+	}
+	for _, b := range bots {
+		b.Stop()
+	}
+	s.wg.Wait()
+	return err
+}
+
+func (s *Server) accept() {
+	defer s.wg.Done()
+	for {
+		c, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		u := &user{conn: c, out: make(chan []byte, 4096), host: "client.sim", ident: "user"}
+		s.wg.Add(2)
+		go s.writer(u)
+		go s.reader(u)
+	}
+}
+
+func (s *Server) writer(u *user) {
+	defer s.wg.Done()
+	for b := range u.out {
+		if _, err := u.conn.Write(b); err != nil {
+			u.conn.Close()
+			for range u.out { // drain until the reader closes out
+			}
+			return
+		}
+	}
+}
+
+func (s *Server) reader(u *user) {
+	defer s.wg.Done()
+	defer s.quit(u, "Connection closed")
+	r := bufio.NewReaderSize(u.conn, s.lineLimit)
+	for {
+		line, err := readLimited(r)
+		if err != nil {
+			return
+		}
+		s.handle(u, parseLine(line))
+	}
+}
+
+// readLimited reads one line; a line longer than the buffer is cut to the
+// buffer's size and the rest discarded through LF, as servers do.
+func readLimited(r *bufio.Reader) ([]byte, error) {
+	line, err := r.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		cut := append([]byte(nil), line...)
+		for errors.Is(err, bufio.ErrBufferFull) {
+			_, err = r.ReadSlice('\n')
+		}
+		if err != nil {
+			return nil, err
+		}
+		return cut, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), line...), nil
+}
+
+func (s *Server) sendRaw(u *user, line string) {
+	if u.bot != nil {
+		u.bot.ircIn([]byte(line))
+		return
+	}
+	u.enqueue([]byte(line + "\r\n"))
+}
+
+func (s *Server) numeric(u *user, code, text string) {
+	nick := u.nick
+	if nick == "" {
+		nick = "*"
+	}
+	s.sendRaw(u, fmt.Sprintf(":%s %s %s %s", s.name, code, nick, text))
+}
+
+func (s *Server) handle(u *user, m message) {
+	switch m.command {
+	case "CAP":
+		if strings.EqualFold(m.param(0), "LS") {
+			s.sendRaw(u, ":"+s.name+" CAP * LS :")
+		}
+	case "NICK":
+		s.nick(u, m.param(0))
+	case "USER":
+		u.ident, u.gotUser = m.param(0), true
+		s.maybeWelcome(u)
+	case "PING":
+		s.sendRaw(u, ":"+s.name+" PONG "+s.name+" :"+m.param(0))
+	case "PONG":
+	case "JOIN":
+		if u.registered {
+			for _, ch := range strings.Split(m.param(0), ",") {
+				s.join(u, ch)
+			}
+		}
+	case "PART":
+		if u.registered {
+			s.part(u, m.param(0), "PART "+m.param(0))
+		}
+	case "PRIVMSG", "NOTICE":
+		if u.registered {
+			s.relay(u, m.command, m.param(0), m.param(1))
+		}
+	case "QUIT":
+		u.conn.Close()
+	default:
+		if u.registered {
+			s.numeric(u, "421", m.command+" :Unknown command")
+		}
+	}
+}
+
+func (s *Server) nick(u *user, nick string) {
+	if nick == "" || strings.ContainsAny(nick, " ,*?!@") {
+		s.numeric(u, "432", nick+" :Erroneous nickname")
+		return
+	}
+	s.mu.Lock()
+	if other, ok := s.users[fold(nick)]; ok && other != u {
+		s.mu.Unlock()
+		s.numeric(u, "433", nick+" :Nickname is already in use")
+		return
+	}
+	old := u.nick
+	if old != "" && u.registered {
+		delete(s.users, fold(old))
+		for _, members := range s.channels {
+			if members[fold(old)] {
+				delete(members, fold(old))
+				members[fold(nick)] = true
+			}
+		}
+	}
+	u.nick = nick
+	if u.registered {
+		s.users[fold(nick)] = u
+	}
+	s.mu.Unlock()
+	if old != "" && u.registered {
+		s.toPeers(u, ":"+old+"!"+u.ident+"@"+u.host+" NICK :"+nick, true)
+		return
+	}
+	s.maybeWelcome(u)
+}
+
+func (s *Server) maybeWelcome(u *user) {
+	if u.registered || u.nick == "" || !u.gotUser {
+		return
+	}
+	s.mu.Lock()
+	if _, taken := s.users[fold(u.nick)]; taken {
+		s.mu.Unlock()
+		s.numeric(u, "433", u.nick+" :Nickname is already in use")
+		u.nick = ""
+		return
+	}
+	u.registered = true
+	s.users[fold(u.nick)] = u
+	s.mu.Unlock()
+	s.numeric(u, "001", ":Welcome to the simulated network "+u.nick)
+	s.numeric(u, "002", ":Your host is "+s.name)
+	s.numeric(u, "003", ":This server was created for tests")
+	s.numeric(u, "004", s.name+" sim-1 io ntk")
+	s.numeric(u, "005", "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=30 :are supported by this server")
+	s.numeric(u, "422", ":MOTD File is missing")
+}
+
+func (s *Server) join(u *user, ch string) {
+	if !strings.HasPrefix(ch, "#") {
+		s.numeric(u, "403", ch+" :No such channel")
+		return
+	}
+	key := fold(ch)
+	s.mu.Lock()
+	if s.channels[key] == nil {
+		s.channels[key] = map[string]bool{}
+	}
+	s.channels[key][fold(u.nick)] = true
+	var names []string
+	for n := range s.channels[key] {
+		if m := s.users[n]; m != nil {
+			names = append(names, m.nick)
+		}
+	}
+	s.mu.Unlock()
+	s.toChannel(key, ":"+u.nick+"!"+u.ident+"@"+u.host+" JOIN "+ch, nil)
+	sortStrings(names)
+	s.numeric(u, "353", "= "+ch+" :"+strings.Join(names, " "))
+	s.numeric(u, "366", ch+" :End of /NAMES list")
+}
+
+func (s *Server) part(u *user, ch, verb string) {
+	key := fold(ch)
+	s.mu.Lock()
+	in := s.channels[key][fold(u.nick)]
+	s.mu.Unlock()
+	if !in {
+		return
+	}
+	s.toChannel(key, ":"+u.nick+"!"+u.ident+"@"+u.host+" "+verb, nil)
+	s.mu.Lock()
+	delete(s.channels[key], fold(u.nick))
+	s.mu.Unlock()
+}
+
+func (s *Server) relay(u *user, cmd, target, text string) {
+	line := ":" + u.nick + "!" + u.ident + "@" + u.host + " " + cmd + " " + target + " :" + text
+	if len(line) > s.lineLimit-2 {
+		line = line[:s.lineLimit-2]
+	}
+	if strings.HasPrefix(target, "#") {
+		s.toChannel(fold(target), line, u)
+		return
+	}
+	s.mu.Lock()
+	dst := s.users[fold(target)]
+	s.mu.Unlock()
+	if dst == nil {
+		if cmd == "PRIVMSG" {
+			s.numeric(u, "401", target+" :No such nick")
+		}
+		return
+	}
+	s.sendRaw(dst, line)
+}
+
+func (s *Server) toChannel(key, line string, except *user) {
+	s.mu.Lock()
+	var dst []*user
+	for n := range s.channels[key] {
+		if m := s.users[n]; m != nil && m != except {
+			dst = append(dst, m)
+		}
+	}
+	s.mu.Unlock()
+	sortUsers(dst)
+	for _, m := range dst {
+		s.sendRaw(m, line)
+	}
+}
+
+// toPeers sends line to everyone sharing a channel with u, and to u if self.
+func (s *Server) toPeers(u *user, line string, self bool) {
+	s.mu.Lock()
+	seen := map[*user]bool{}
+	for _, members := range s.channels {
+		if !members[fold(u.nick)] {
+			continue
+		}
+		for n := range members {
+			if m := s.users[n]; m != nil && m != u {
+				seen[m] = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	dst := make([]*user, 0, len(seen))
+	for m := range seen {
+		dst = append(dst, m)
+	}
+	sortUsers(dst)
+	for _, m := range dst {
+		s.sendRaw(m, line)
+	}
+	if self {
+		s.sendRaw(u, line)
+	}
+}
+
+func (s *Server) quit(u *user, reason string) {
+	u.quitOnce.Do(func() {
+		s.mu.Lock()
+		registered := u.registered && s.users[fold(u.nick)] == u
+		s.mu.Unlock()
+		if registered {
+			s.toPeers(u, ":"+u.nick+"!"+u.ident+"@"+u.host+" QUIT :"+reason, false)
+			s.mu.Lock()
+			delete(s.users, fold(u.nick))
+			for _, members := range s.channels {
+				delete(members, fold(u.nick))
+			}
+			s.mu.Unlock()
+		}
+		if u.conn != nil {
+			u.conn.Close()
+			u.qmu.Lock()
+			u.closed = true
+			close(u.out)
+			u.qmu.Unlock()
+		}
+	})
+}
+
+// attach registers a bot as a virtual user and joins its channels.
+func (s *Server) attach(b *Bot) error {
+	u := &user{nick: b.cfg.Nick, ident: "iroffer", host: "bot.sim", bot: b, registered: true}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("sim: server closed")
+	}
+	if _, taken := s.users[fold(u.nick)]; taken {
+		s.mu.Unlock()
+		return fmt.Errorf("sim: nick %q in use", u.nick)
+	}
+	s.users[fold(u.nick)] = u
+	s.mu.Unlock()
+	for _, ch := range b.cfg.Channels {
+		s.join(u, ch)
+	}
+	return nil
+}
+
+// fromBot handles a line a bot sends, as if it arrived from its connection.
+func (s *Server) fromBot(b *Bot, line string) {
+	s.mu.Lock()
+	u := s.users[fold(b.cfg.Nick)]
+	s.mu.Unlock()
+	if u == nil || u.bot != b {
+		return
+	}
+	m := parseLine([]byte(line))
+	switch m.command {
+	case "PRIVMSG", "NOTICE":
+		s.relay(u, m.command, m.param(0), m.param(1))
+	case "QUIT":
+		s.quit(u, m.param(0))
+	}
+}
+
+// Disconnect closes a client's connection: an IRC link lost mid-transfer.
+func (s *Server) Disconnect(nick string) bool {
+	s.mu.Lock()
+	u := s.users[fold(nick)]
+	s.mu.Unlock()
+	if u == nil || u.conn == nil {
+		return false
+	}
+	u.conn.Close()
+	return true
+}
+
+// Kick removes nick from a channel, as an operator would.
+func (s *Server) Kick(channel, nick, reason string) {
+	s.mu.Lock()
+	u := s.users[fold(nick)]
+	s.mu.Unlock()
+	if u == nil {
+		return
+	}
+	s.part(u, channel, "KICK "+channel+" "+u.nick+" :"+reason)
+	if u.bot == nil {
+		// part sent the KICK to the remaining members; the kicked user sees it too.
+		s.sendRaw(u, ":"+s.name+" KICK "+channel+" "+u.nick+" :"+reason)
+	}
+}
+
+// InjectRaw writes bytes to a client's connection exactly as given, with no
+// limit or terminator: a hostile or broken server.
+func (s *Server) InjectRaw(nick string, raw []byte) bool {
+	s.mu.Lock()
+	u := s.users[fold(nick)]
+	s.mu.Unlock()
+	if u == nil || u.conn == nil {
+		return false
+	}
+	return u.enqueue(append([]byte(nil), raw...))
+}
+
+// InChannel reports whether nick is in channel.
+func (s *Server) InChannel(channel, nick string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.channels[fold(channel)][fold(nick)]
+}
+
+func sortStrings(a []string) {
+	for i := 1; i < len(a); i++ {
+		for j := i; j > 0 && a[j] < a[j-1]; j-- {
+			a[j], a[j-1] = a[j-1], a[j]
+		}
+	}
+}
+
+func sortUsers(a []*user) {
+	for i := 1; i < len(a); i++ {
+		for j := i; j > 0 && fold(a[j].nick) < fold(a[j-1].nick); j-- {
+			a[j], a[j-1] = a[j-1], a[j]
+		}
+	}
+}

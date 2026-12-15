@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package sim
+
+import (
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRegistration(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{})
+	c := dialClient(t, srv, "me")
+	c.expect(" 005 me CASEMAPPING=rfc1459")
+	c.expect(" 422 ")
+	c.send("PING :abc")
+	c.expect("PONG irc.sim :abc")
+
+	// Nick in use, folded per rfc1459: "BOT" and "Bot" are one nick.
+	d := dialUnregistered(t, srv)
+	d.send("NICK BOT")
+	d.send("USER u 0 * :x")
+	d.expect(" 433 * BOT :Nickname is already in use")
+	d.send("NICK bad,nick")
+	d.expect(" 432 ")
+	d.send("NICK other")
+	d.expect(" 001 other ")
+	d.send("FOO")
+	d.expect(" 421 other FOO ")
+	d.send("PRIVMSG nobody :hi")
+	d.expect(" 401 other nobody ")
+	d.send("JOIN nochan")
+	d.expect(" 403 ")
+}
+
+func dialUnregistered(t *testing.T, srv *Server) *client {
+	t.Helper()
+	c := &client{t: t, nick: "?", lines: make(chan string, 1024)}
+	conn, err := net.Dial("tcp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.conn = conn
+	go c.readLines()
+	t.Cleanup(func() { conn.Close() })
+	return c
+}
+
+func TestChannelsAndRelay(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{})
+	a := dialClient(t, srv, "alice")
+	b := dialClient(t, srv, "bob")
+	a.send("JOIN #chan")
+	a.expect(" 353 alice = #chan :Bot alice")
+	b.send("JOIN #CHAN")
+	a.expect(":bob!u@client.sim JOIN #CHAN")
+	b.privmsg("#chan", "hello")
+	a.expect(":bob!u@client.sim PRIVMSG #chan :hello")
+	b.send("NICK robert")
+	a.expect(":bob!u@client.sim NICK :robert")
+	b.expect("NICK :robert")
+	srv.Kick("#chan", "robert", "bye")
+	a.expect("KICK #chan robert :bye")
+	if srv.InChannel("#chan", "robert") || !srv.InChannel("#chan", "alice") {
+		t.Fatal("membership")
+	}
+	a.send("PART #chan")
+	a.expect("PART #chan")
+	b.send("JOIN #chan")
+	a.quiet("JOIN", 100*time.Millisecond)
+	b.send("QUIT :done")
+	if !srv.Disconnect("alice") || srv.Disconnect("nobody") {
+		t.Fatal("disconnect")
+	}
+}
+
+// TestLineLimit: a relayed line is cut at the server limit, CRLF included
+// [S1 §2.3]; a cut offer is the truncation hazard of PROTOCOL_SPEC §3.
+func TestLineLimit(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{})
+	a := dialClient(t, srv, "alice")
+	b := dialClient(t, srv, "bob")
+	long := strings.Repeat("x", 600)
+	b.privmsg("alice", long)
+	l := a.expect("PRIVMSG alice")
+	if len(l) != 510 {
+		t.Fatalf("relayed line is %d bytes, want 510", len(l))
+	}
+	// An inbound line over the limit is cut, and the rest discarded.
+	b.send("PRIVMSG alice :" + strings.Repeat("y", 1000))
+	b.privmsg("alice", "after")
+	if l := a.expect("PRIVMSG alice"); len(l) > 510 {
+		t.Fatalf("cut line %d", len(l))
+	}
+	a.expect(":after")
+}
+
+func TestInjectRaw(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{})
+	a := dialClient(t, srv, "alice")
+	if !srv.InjectRaw("alice", []byte(":evil PRIVMSG alice :\x01DCC SEND x 1 2 3\x01\r\n")) || srv.InjectRaw("Bot", nil) {
+		t.Fatal("inject")
+	}
+	a.expect(":evil PRIVMSG alice")
+}
+
+func TestServerClose(t *testing.T) {
+	srv, err := NewServer(ServerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewBot(srv, BotConfig{Nick: "Bot", Packs: []Pack{{Number: 1, Name: "a", Content: Bytes([]byte("a"))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewBot(srv, BotConfig{Nick: "bot"}); err == nil {
+		t.Fatal("duplicate bot nick accepted")
+	}
+	c := dialClient(t, srv, "me")
+	c.privmsg("Bot", "XDCC SEND 1")
+	c.expectOffer()
+	done := make(chan struct{})
+	go func() { srv.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(wait):
+		t.Fatal("Close hangs")
+	}
+	if srv.Close() != nil {
+		t.Fatal("second Close")
+	}
+	if _, err := NewBot(srv, BotConfig{Nick: "late"}); err == nil {
+		t.Fatal("bot attached to a closed server")
+	}
+	b.Stop()
+}

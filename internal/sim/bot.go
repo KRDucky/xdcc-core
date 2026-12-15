@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package sim
+
+import (
+	"crypto/md5"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Pack is one file a bot serves.
+type Pack struct {
+	Number  int
+	Name    string
+	Content Content
+}
+
+// BotConfig configures a bot. Zero values take the iroffer defaults of
+// PROTOCOL_SPEC.md §12 where one exists.
+type BotConfig struct {
+	Nick     string
+	Profile  Profile
+	Packs    []Pack
+	Channels []string
+	Seed     uint64
+
+	// Slots is the number of simultaneous transfers; more requests queue
+	// [I1, §6 "Queued"]. 0 means 1. Spec1994 ignores it: no queue.
+	Slots int
+	// Passive makes every offer passive, as iroffer's passive_dcc [I1, §8].
+	Passive bool
+	// SpacesInFilenames sends spaces, quoted, instead of '_' [I1 §7.3].
+	SpacesInFilenames bool
+	// Mirc64 forces 8-byte ACK frames for files over 32 bits, as
+	// iroffer's mirc_dcc64 [I1 §11.3].
+	Mirc64 bool
+	// RequireChannel refuses requests from nicks not in a bot channel, and
+	// closes a transfer when its nick leaves, as iroffer's restrictsend
+	// [I1 §6 "Denied", §12].
+	RequireChannel bool
+	// Host is the address the bot listens on and advertises, default
+	// 127.0.0.1.
+	Host string
+
+	ConnectWait time.Duration // waiting for the receiver, default 180 s [I1 §12]
+	IdleTimeout time.Duration // no contact during a transfer, default 180 s [I1 §12]
+	// Reminders are the times, while waiting for a connection, at which the
+	// "DCC pending" notice repeats, default 30, 90, 150 s [I1 §12].
+	Reminders []time.Duration
+
+	Faults []Fault
+	// TraceAcks records every ACK value the bot decodes.
+	TraceAcks bool
+}
+
+// Event is one entry in a bot's trace.
+type Event struct {
+	Kind string // "recv", "send", "listen", "connect", "resume", "data", "ack", "end"
+	Text string
+}
+
+func (e Event) String() string { return e.Kind + " " + e.Text }
+
+// Bot is a scriptable XDCC bot attached to a Server.
+type Bot struct {
+	cfg    BotConfig
+	srv    *Server
+	rng    *rand.Rand
+	inbox  chan any
+	done   chan struct{}
+	exited chan struct{}
+	stop   sync.Once
+
+	mu    sync.Mutex
+	trace []Event
+
+	// actor state
+	nextID    int
+	transfers []*transfer
+	queue     []*request
+	attempts  map[string]int // folded nick + pack -> transfers started
+}
+
+type request struct {
+	nick string
+	pack *Pack
+}
+
+// NewBot creates a bot and attaches it to srv.
+func NewBot(srv *Server, cfg BotConfig) (*Bot, error) {
+	if cfg.Slots <= 0 {
+		cfg.Slots = 1
+	}
+	if cfg.Host == "" {
+		cfg.Host = "127.0.0.1"
+	}
+	if cfg.ConnectWait <= 0 {
+		cfg.ConnectWait = 180 * time.Second
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 180 * time.Second
+	}
+	if cfg.Reminders == nil {
+		cfg.Reminders = []time.Duration{30 * time.Second, 90 * time.Second, 150 * time.Second}
+	}
+	b := &Bot{
+		cfg: cfg, srv: srv,
+		rng:      rand.New(rand.NewPCG(cfg.Seed, 0x5eed)),
+		inbox:    make(chan any, 1024),
+		done:     make(chan struct{}),
+		exited:   make(chan struct{}),
+		attempts: map[string]int{},
+		nextID:   1,
+	}
+	if err := srv.attach(b); err != nil {
+		return nil, err
+	}
+	go b.run()
+	return b, nil
+}
+
+// Stop ends the bot and its transfers and waits for the actor to exit.
+func (b *Bot) Stop() {
+	b.stop.Do(func() { close(b.done) })
+	<-b.exited
+}
+
+// Trace returns a copy of the bot's trace.
+func (b *Bot) Trace() []Event {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]Event(nil), b.trace...)
+}
+
+func (b *Bot) record(kind, text string) {
+	b.mu.Lock()
+	b.trace = append(b.trace, Event{kind, text})
+	b.mu.Unlock()
+}
+
+// ircIn is called by the server with a line addressed to the bot.
+func (b *Bot) ircIn(line []byte) {
+	select {
+	case b.inbox <- line:
+	case <-b.done:
+	}
+}
+
+func (b *Bot) post(ev any) {
+	select {
+	case b.inbox <- ev:
+	case <-b.done:
+	}
+}
+
+func (b *Bot) send(line string) {
+	b.record("send", line)
+	b.srv.fromBot(b, line)
+}
+
+func (b *Bot) notice(nick, text string) {
+	if b.cfg.Profile == Spec1994 {
+		return // the 1994 protocol has no bot notices
+	}
+	b.send("NOTICE " + nick + " :" + text)
+}
+
+func (b *Bot) run() {
+	defer close(b.exited)
+	for {
+		select {
+		case <-b.done:
+			for _, t := range b.transfers {
+				t.abort()
+			}
+			for _, t := range b.transfers {
+				<-t.finished
+			}
+			return
+		case ev := <-b.inbox:
+			switch ev := ev.(type) {
+			case []byte:
+				b.handleLine(ev)
+			case transferEvent:
+				b.handleTransfer(ev)
+			}
+		}
+	}
+}
+
+func (b *Bot) handleLine(line []byte) {
+	m := parseLine(line)
+	b.record("recv", string(line))
+	nick := nickOf(m.prefix)
+	switch m.command {
+	case "PRIVMSG":
+		if fold(m.param(0)) != fold(b.cfg.Nick) {
+			return
+		}
+		text := m.param(1)
+		if body, ok := ctcp(text); ok {
+			b.handleCTCP(nick, body)
+			return
+		}
+		b.handleCommand(nick, text)
+	case "PART", "QUIT", "KICK":
+		gone := nick
+		if m.command == "KICK" {
+			gone = m.param(1)
+		}
+		if b.cfg.RequireChannel && b.cfg.Profile == IrofferLike {
+			for _, t := range b.transfers {
+				if fold(t.nick) == fold(gone) && !b.inBotChannel(gone) {
+					b.notice(t.nick, "** Closing Connection: You are no longer on a known channel")
+					t.abort()
+				}
+			}
+		}
+	}
+}
+
+func (b *Bot) inBotChannel(nick string) bool {
+	for _, ch := range b.cfg.Channels {
+		if b.srv.InChannel(ch, nick) {
+			return true
+		}
+	}
+	return false
+}
+
+// handleCommand handles a plain-text XDCC command. iroffer accepts XDCC and
+// its alias CDCC as plain text or as a CTCP tag, and upper-cases the command
+// [I1, §4, §5].
+func (b *Bot) handleCommand(nick, text string) {
+	f := strings.Fields(text)
+	if len(f) < 2 {
+		return
+	}
+	tag := strings.ToUpper(f[0])
+	if tag != "XDCC" && !(tag == "CDCC" && b.cfg.Profile == IrofferLike) {
+		return
+	}
+	switch strings.ToUpper(f[1]) {
+	case "SEND", "GET":
+		if len(f) < 3 {
+			b.notice(nick, "** Invalid Pack Number, Try Again")
+			return
+		}
+		b.requestPack(nick, f[2])
+	case "CANCEL":
+		for _, t := range b.transfers {
+			if fold(t.nick) == fold(nick) {
+				t.abort()
+			}
+		}
+	case "REMOVE":
+		kept := b.queue[:0]
+		for _, q := range b.queue {
+			if fold(q.nick) != fold(nick) {
+				kept = append(kept, q)
+			}
+		}
+		b.queue = kept
+	case "OPTION":
+		// Accepted and ignored: per-nick options are not modelled beyond
+		// the bot-wide Passive setting.
+	}
+}
+
+func (b *Bot) handleCTCP(nick, body string) {
+	f := strings.Fields(body)
+	if len(f) == 0 {
+		return
+	}
+	switch strings.ToUpper(f[0]) {
+	case "XDCC", "CDCC":
+		b.handleCommand(nick, body)
+	case "DCC":
+		if len(f) < 2 {
+			return
+		}
+		switch strings.ToUpper(f[1]) {
+		case "RESUME":
+			b.handleResume(nick, body)
+		case "SEND":
+			b.handlePassiveReply(nick, body)
+		}
+	}
+}
+
+// requestPack handles XDCC SEND. Pack syntax is #5 or 5 [I1 packnumtonum, §5].
+func (b *Bot) requestPack(nick, arg string) {
+	n, err := strconv.Atoi(strings.TrimPrefix(arg, "#"))
+	var pack *Pack
+	for i := range b.cfg.Packs {
+		if err == nil && b.cfg.Packs[i].Number == n {
+			pack = &b.cfg.Packs[i]
+		}
+	}
+	if pack == nil {
+		b.notice(nick, "** Invalid Pack Number, Try Again")
+		return
+	}
+	if b.cfg.Profile == IrofferLike {
+		if b.cfg.RequireChannel && !b.inBotChannel(nick) {
+			b.notice(nick, "** XDCC SEND denied, you must be on a known channel to request a pack")
+			return
+		}
+		for _, t := range b.transfers {
+			if fold(t.nick) == fold(nick) && t.pack == pack {
+				b.notice(nick, "** You already requested that pack")
+				return
+			}
+		}
+		for _, q := range b.queue {
+			if fold(q.nick) == fold(nick) && q.pack == pack {
+				b.notice(nick, "** You already requested that pack")
+				return
+			}
+		}
+		if len(b.transfers) >= b.cfg.Slots {
+			b.queue = append(b.queue, &request{nick, pack})
+			b.notice(nick, fmt.Sprintf("Added you to the main queue for pack %d (%q) in position %d. To Remove yourself at a later time type \"/MSG %s XDCC REMOVE %d\".",
+				pack.Number, pack.Name, len(b.queue), b.cfg.Nick, len(b.queue)))
+			return
+		}
+	}
+	b.start(nick, pack, false)
+}
+
+// sendName is the name a bot puts in an offer. iroffer substitutes '_' for
+// | : ? * < > / \ " ' ` and DEL, and for spaces unless spaces_in_filenames is
+// set, then quotes a name with spaces [I1 getsendname, §7.3].
+func (b *Bot) sendName(name string) string {
+	if b.cfg.Profile == Spec1994 {
+		return strings.ReplaceAll(name, " ", "_")
+	}
+	r := []byte(name)
+	for i, c := range r {
+		if strings.IndexByte("|:?*<>/\\\"'`\x7f", c) >= 0 || (c == ' ' && !b.cfg.SpacesInFilenames) {
+			r[i] = '_'
+		}
+	}
+	s := string(r)
+	if strings.Contains(s, " ") {
+		return `"` + s + `"`
+	}
+	return s
+}
+
+// encodeAddr writes an IPv4 address as a decimal integer and IPv6 as text
+// [S3, S7, §7.2].
+func encodeAddr(a netip.Addr) string {
+	if a.Is4() {
+		v := a.As4()
+		return strconv.FormatUint(uint64(be32(v[:])), 10)
+	}
+	return a.String()
+}
+
+func (b *Bot) faultsFor(nick string, pack *Pack, attempt int) []Fault {
+	var out []Fault
+	for _, f := range b.cfg.Faults {
+		if f.Attempt == 0 || f.Attempt == attempt {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (b *Bot) start(nick string, pack *Pack, queued bool) {
+	key := fold(nick) + "\x00" + strconv.Itoa(pack.Number)
+	b.attempts[key]++
+	t := &transfer{
+		bot: b, id: b.nextID, nick: nick, pack: pack, attempt: b.attempts[key],
+		passive:  b.cfg.Passive && b.cfg.Profile == IrofferLike,
+		content:  pack.Content,
+		cancel:   make(chan struct{}),
+		peer:     make(chan netip.AddrPort, 1),
+		finished: make(chan struct{}),
+		seed:     b.rng.Uint64(),
+	}
+	b.nextID++
+	t.faults = b.faultsFor(nick, pack, t.attempt)
+	for _, f := range t.faults {
+		if f.Kind == FaultContentChanged && f.Content != nil {
+			t.content = f.Content
+		}
+	}
+	t.size = t.content.Size()
+	t.name = b.sendName(pack.Name)
+	t.token = strconv.Itoa(t.id) // iroffer's token is its transfer id [I1 §8]
+
+	host, err := netip.ParseAddr(b.cfg.Host)
+	if err != nil {
+		b.record("end", fmt.Sprintf("#%d bad host %q", t.id, b.cfg.Host))
+		return
+	}
+	if !t.passive {
+		ln, err := net.Listen("tcp", net.JoinHostPort(b.cfg.Host, "0"))
+		if err != nil {
+			b.record("end", fmt.Sprintf("#%d listen failed", t.id))
+			return
+		}
+		t.ln = ln
+		t.port = ln.Addr().(*net.TCPAddr).Port
+		b.record("listen", fmt.Sprintf("#%d", t.id))
+	}
+	b.transfers = append(b.transfers, t)
+
+	starting := fmt.Sprintf("** Sending you pack #%d (%q)", pack.Number, pack.Name)
+	if queued {
+		starting = fmt.Sprintf("** Sending you queued pack #%d (%q)", pack.Number, pack.Name)
+	}
+	if t.has(FaultUnsolicitedAccept) {
+		b.ctcp(nick, fmt.Sprintf("DCC ACCEPT %s %d %d", t.name, 4000+t.id, 1024))
+	}
+	if !t.has(FaultNoNotice) && !t.has(FaultNoticeAfterOffer) {
+		b.notice(nick, starting)
+	}
+	b.offer(t, host, t.size)
+	if t.has(FaultDuplicateOffer) {
+		b.offer(t, host, t.size)
+	}
+	if t.has(FaultChangedReOffer) {
+		b.offer(t, host, t.size+1)
+	}
+	if f, ok := t.fault(FaultThirdPartyOffer); ok {
+		b.thirdParty(f.Text, nick, t, host)
+	}
+	if t.has(FaultNoticeAfterOffer) {
+		b.notice(nick, starting)
+	}
+	if t.has(FaultRefuse) && t.ln != nil {
+		t.ln.Close()
+	}
+	go t.run()
+	if t.has(FaultQuit) {
+		b.send("QUIT :Bot shutting down")
+	}
+}
+
+func (b *Bot) offerBody(t *transfer, host netip.Addr, size uint64) string {
+	if f, ok := t.fault(FaultOfferText); ok {
+		return f.Text
+	}
+	tag := "DCC SEND"
+	if t.has(FaultLowercaseTag) {
+		tag = "dcc send"
+	}
+	if t.passive {
+		return fmt.Sprintf("%s %s %s 0 %d %s", tag, t.name, encodeAddr(host), size, t.token)
+	}
+	return fmt.Sprintf("%s %s %s %d %d", tag, t.name, encodeAddr(host), t.port, size)
+}
+
+func (b *Bot) offer(t *transfer, host netip.Addr, size uint64) {
+	body := b.offerBody(t, host, size)
+	if t.has(FaultNoFinalCTCP) {
+		b.send("PRIVMSG " + t.nick + " :\x01" + body)
+		return
+	}
+	b.ctcp(t.nick, body)
+}
+
+func (b *Bot) ctcp(nick, body string) { b.send("PRIVMSG " + nick + " :\x01" + body + "\x01") }
+
+// thirdParty makes another nick send the same offer: an offer the receiver
+// never asked that nick for.
+func (b *Bot) thirdParty(nick, target string, t *transfer, host netip.Addr) {
+	if nick == "" {
+		nick = "Intruder"
+	}
+	u := &user{nick: nick, ident: "x", host: "elsewhere.sim", registered: true}
+	b.srv.relay(u, "PRIVMSG", target, "\x01"+b.offerBody(t, host, t.size)+"\x01")
+	b.record("send", "third party "+nick)
+}
+
+// handleResume answers DCC RESUME <name> <port> <position>, or the passive
+// form <name> 0 <position> <token> [V1, §8, §9].
+func (b *Bot) handleResume(nick, body string) {
+	if b.cfg.Profile == Spec1994 {
+		return // RESUME is a later mIRC extension [V1]
+	}
+	f := strings.Fields(body)
+	if len(f) < 5 {
+		return
+	}
+	// The tail is the last two fields, or three for a passive request.
+	var portStr, posStr, token string
+	passive := len(f) >= 6 && f[len(f)-3] == "0"
+	if passive {
+		portStr, posStr, token = f[len(f)-3], f[len(f)-2], f[len(f)-1]
+	} else {
+		portStr, posStr = f[len(f)-2], f[len(f)-1]
+	}
+	name := strings.Join(f[2:len(f)-2-b2i(passive)], " ")
+	pos, err := strconv.ParseUint(posStr, 10, 64)
+	if err != nil {
+		return
+	}
+	t := b.findResume(nick, name, portStr, token)
+	if t == nil {
+		return
+	}
+	b.record("resume", fmt.Sprintf("#%d at %d", t.id, pos))
+	if t.has(FaultIgnoreResume) {
+		return
+	}
+	if pos >= t.size {
+		// iroffer refuses position >= size with a notice and no ACCEPT [I1 §9].
+		b.notice(nick, "** Resume position is past the end of the file, transfer not resumed")
+		return
+	}
+	if !t.setResume(pos) {
+		return // already connected: iroffer resumes only before the data starts
+	}
+	acceptName := t.name
+	if f, ok := t.fault(FaultAcceptName); ok {
+		acceptName = f.Text
+	}
+	if t.has(FaultAcceptWrongPosition) {
+		posStr = strconv.FormatUint(pos+1, 10)
+	}
+	if passive {
+		if t.has(FaultAcceptWrongToken) {
+			token += "9"
+		}
+		b.ctcp(nick, fmt.Sprintf("DCC ACCEPT %s 0 %s %s", acceptName, posStr, token))
+		return
+	}
+	if t.has(FaultAcceptWrongPort) {
+		portStr = strconv.Itoa(t.port + 1)
+	}
+	// The bot echoes the receiver's position string verbatim [I1 §9].
+	b.ctcp(nick, fmt.Sprintf("DCC ACCEPT %s %s %s", acceptName, portStr, posStr))
+}
+
+// findResume is t_find_resume: by nick, then a case-insensitive substring of
+// the filename, or the port or token, then the nick's first transfer [I1 §9].
+func (b *Bot) findResume(nick, name, port, token string) *transfer {
+	var first *transfer
+	for _, t := range b.transfers {
+		if fold(t.nick) != fold(nick) {
+			continue
+		}
+		if first == nil {
+			first = t
+		}
+		if token != "" && token == t.token {
+			return t
+		}
+		if port != "0" && port == strconv.Itoa(t.port) {
+			return t
+		}
+		n := strings.ToLower(strings.Trim(name, `"`))
+		if n != "" && strings.Contains(strings.ToLower(t.name), n) {
+			return t
+		}
+	}
+	return first
+}
+
+// handlePassiveReply takes the receiver's DCC SEND <name> <ip> <port> <size>
+// <token> answer to a passive offer [V2 v5.4, §8].
+func (b *Bot) handlePassiveReply(nick, body string) {
+	f := strings.Fields(body)
+	if len(f) < 6 {
+		return
+	}
+	token, portStr, ipStr := f[len(f)-1], f[len(f)-3], f[len(f)-4]
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || port == 0 {
+		return
+	}
+	var addr netip.Addr
+	if v, err := strconv.ParseUint(ipStr, 10, 32); err == nil {
+		var a [4]byte
+		putBE32(a[:], uint32(v))
+		addr = netip.AddrFrom4(a)
+	} else if addr, err = netip.ParseAddr(ipStr); err != nil {
+		return
+	}
+	for _, t := range b.transfers {
+		if t.passive && fold(t.nick) == fold(nick) && t.token == token {
+			b.record("connect", fmt.Sprintf("#%d passive reply", t.id))
+			select {
+			case t.peer <- netip.AddrPortFrom(addr, uint16(port)):
+			default:
+			}
+			return
+		}
+	}
+}
+
+func (b *Bot) handleTransfer(ev transferEvent) {
+	t := ev.t
+	switch ev.kind {
+	case evReminder:
+		b.notice(t.nick, fmt.Sprintf("** You have a DCC pending, Set your client to receive the transfer. Type \"/MSG %s XDCC CANCEL\" to abort the transfer. (%d seconds remaining until timeout)",
+			b.cfg.Nick, int(ev.left/time.Second)))
+	case evConnected:
+		b.record("connect", fmt.Sprintf("#%d from %d", t.id, ev.n))
+	case evMisleading:
+		b.notice(t.nick, "** Transfer Completed (misleading, mid-transfer)")
+	case evAck:
+		b.record("ack", fmt.Sprintf("#%d %d", t.id, ev.n))
+	case evEnded:
+		b.record("data", fmt.Sprintf("#%d sent %d acked %d wide-guess %v", t.id, ev.sent, ev.n, ev.guessed))
+		b.record("end", fmt.Sprintf("#%d %s", t.id, ev.reason))
+		if ev.reason == "completed" {
+			sum := ev.md5
+			if t.has(FaultWrongMD5) {
+				sum[0] ^= 0xff
+			}
+			b.notice(t.nick, fmt.Sprintf("** Transfer Completed (%d kB, md5sum: %x)", t.size/1024, sum))
+		} else if ev.reason == "timeout waiting for connection" {
+			b.notice(t.nick, "** Closing Connection: DCC Timeout (180 Sec Timeout)")
+		}
+		for i, x := range b.transfers {
+			if x == t {
+				b.transfers = append(b.transfers[:i], b.transfers[i+1:]...)
+				break
+			}
+		}
+		if len(b.queue) > 0 && len(b.transfers) < b.cfg.Slots {
+			q := b.queue[0]
+			b.queue = b.queue[1:]
+			b.start(q.nick, q.pack, true)
+		}
+	}
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// digestMD5 is the MD5 iroffer reports in its completion notice [I1 §6].
+func digestMD5(c Content) [16]byte {
+	h := md5.New()
+	buf := make([]byte, seededBlock)
+	for off := uint64(0); off < c.Size(); {
+		n := c.ReadAt(buf, off)
+		if n == 0 {
+			break
+		}
+		h.Write(buf[:n])
+		off += uint64(n)
+	}
+	var out [16]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
