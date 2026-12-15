@@ -98,11 +98,19 @@ func (e *Error) Unwrap() error { return e.Err }
 
 func held(op string, r HeldReason) *Error { return &Error{Kind: KindHeld, Held: r, Op: op} }
 
-// ioError classifies a filesystem error.
+// ioError classifies a filesystem error. An error that is already a storage
+// error keeps its kind and held reason, and op is prefixed to its own, so the
+// message names both the caller's operation and the step that failed.
 func ioError(op string, err error) *Error {
+	if e, ok := err.(*Error); ok {
+		if e.Op == op {
+			return e
+		}
+		return &Error{Kind: e.Kind, Held: e.Held, Op: op + ": " + e.Op, Err: e.Err}
+	}
 	var e *Error
 	if errors.As(err, &e) {
-		return e
+		return &Error{Kind: e.Kind, Held: e.Held, Op: op, Err: err}
 	}
 	kind := KindIO
 	if errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) {

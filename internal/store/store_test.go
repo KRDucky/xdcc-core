@@ -106,10 +106,16 @@ func TestTailCutAtFirstWrite(t *testing.T) {
 	data := content(4, 10_000)
 	r := e.req("t.bin", uint64(len(data)))
 	w, _, _ := e.begin(r)
-	feed(w, data[:5000], 0, 1000)
-	w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer})
+	if err := feed(w, data[:5000], 0, 1000); err != nil {
+		t.Fatalf("feed: %v", err)
+	}
+	if res := w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer}); res.Err != nil || res.Durable != 5000 {
+		t.Fatalf("checkpoint: %+v", res)
+	}
 	// Garbage after D, as after a crash between checkpoints.
-	w.Do(Job{Kind: JobChunk, Data: make([]byte, 3000)})
+	if res := w.Do(Job{Kind: JobChunk, Data: make([]byte, 3000)}); res.Err != nil {
+		t.Fatalf("garbage chunk: %v", res.Err)
+	}
 	w.poisoned = true // keep the failure checkpoint from recording it
 	close(w.Jobs())
 	<-w.Exited()
@@ -120,8 +126,12 @@ func TestTailCutAtFirstWrite(t *testing.T) {
 	if acc.E != 5000 || acc.L != 8000 {
 		t.Fatalf("%+v", acc)
 	}
-	feed(w, data, acc.P, 1000)
-	w.Do(Job{Kind: JobFinalize})
+	if err := feed(w, data, acc.P, 1000); err != nil {
+		t.Fatalf("feed after resume: %v", err)
+	}
+	if res := w.Do(Job{Kind: JobFinalize}); res.Err != nil || res.Path != "t.bin" {
+		t.Fatalf("finalize: %+v", res)
+	}
 	close(w.Jobs())
 	<-w.Exited()
 	mustEqual(t, e.read("t.bin"), data)
@@ -452,11 +462,11 @@ func TestNoPublicationPath(t *testing.T) {
 	e.arm(Failpoint{Step: StepF2Rename, Mode: FailBefore, Err: unix.EINVAL})
 	e.arm(Failpoint{Step: StepF2Link, Mode: FailBefore, Err: unix.EPERM})
 	res, sh := e.download("np.bin", content(14, 10), Job{})
-	if KindOf(res.Err) != KindIO && KindOf(res.Err) != KindUnsupported {
-		t.Fatalf("got %v", res.Err)
-	}
-	if !errors.Is(res.Err, unix.EPERM) && KindOf(res.Err) != KindUnsupported {
-		t.Fatalf("got %v", res.Err)
+	// Both failures are injected before any syscall, so the path is the same
+	// on every platform: rename EINVAL, link EPERM, probe Absent, Unsupported
+	// carrying the link's EPERM.
+	if KindOf(res.Err) != KindUnsupported || !errors.Is(res.Err, unix.EPERM) {
+		t.Fatalf("got %v, want %v wrapping EPERM", res.Err, KindUnsupported)
 	}
 	if out, _ := sh.Outcome.Load(); out.Kind != machine.TerminalFailed || !out.IntentPersisted {
 		t.Fatalf("%+v", out)

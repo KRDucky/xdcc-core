@@ -115,7 +115,7 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry) {
 		return e
 	case !present || sc.Phase != PhaseFinalizing:
 		return e
-	case sc.FinalName == nil || !validFinalName(*sc.FinalName):
+	case sc.FinalName == nil || !validFinalName(base, *sc.FinalName):
 		e.Held = HeldCorruptSidecar
 		return e
 	}
@@ -124,16 +124,21 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry) {
 	id, haveID := s.sidecarIdentity(sc)
 
 	// Lock the file before acting, so two passes cannot overlap. The lock is
-	// on the inode, whichever name holds it.
+	// on the inode, whichever name holds it. If the file cannot be opened to
+	// lock it, the rows that change names are refused (lockErr); the rows
+	// that only report are still classified.
 	lockName := partial
 	p := s.fs.stat(StepLookupPartial, partial)
 	if p.absent {
 		lockName = final
 	}
-	var lockFile *os.File
+	var lockErr error
 	if !p.failed() {
-		f, err := s.fs.open(stepCount, lockName, os.O_RDONLY, 0)
-		if err == nil {
+		// O_NONBLOCK: a FIFO planted at the name must not block the open.
+		f, err := s.fs.open(stepCount, lockName, os.O_RDONLY|unix.O_NONBLOCK, 0)
+		if err != nil {
+			lockErr = err
+		} else {
 			if err := s.fs.lock(f); err != nil {
 				f.Close()
 				if errors.Is(err, unix.EWOULDBLOCK) {
@@ -144,12 +149,20 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry) {
 				e.Row, e.Held = RowUnknown, HeldPublicationUnknown
 				return e
 			}
-			lockFile = f
-			defer lockFile.Close()
+			defer f.Close()
 		}
 		p = s.fs.stat(StepLookupPartial, partial) // lookups made after taking the lock
 	}
 	n := s.fs.stat(StepLookupFinal, final)
+	// locked reports whether this pass holds the lock, so it may act. Without
+	// it the entry is row 6 with the open error, and nothing is changed.
+	locked := func() bool {
+		if lockErr == nil {
+			return true
+		}
+		e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, lockErr
+		return false
+	}
 
 	pMatches := p.present && (!haveID || id.is(p.info))
 	nSameAsP := p.present && n.present && p.info.sameFile(n.info)
@@ -163,17 +176,23 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry) {
 	case p.present && !pMatches:
 		e.Row, e.Held = RowUnknown, HeldPublicationUnknown // P was replaced
 	case p.present && n.absent:
-		e.Row = RowRepublish
-		s.republish(&e, sc, id, haveID, p.info)
+		if locked() {
+			e.Row = RowRepublish
+			s.republish(&e, sc, id, haveID, p.info)
+		}
 	case p.absent && n.present && !haveID:
 		e.Row, e.Held = RowUnknown, HeldPublicationUnknown // a null file_id is a failed lookup
 	case p.absent && nSameAsID:
-		e.Row = RowPublished
-		s.finishPublished(&e, n.info, sc)
+		if locked() {
+			e.Row = RowPublished
+			s.finishPublished(&e, n.info, sc)
+		}
 	case p.present && nSameAsP:
-		e.Row = RowTwoNames
-		e.Published = true
-		s.removePartialName(&e, partial)
+		if locked() {
+			e.Row = RowTwoNames
+			e.Published = true
+			s.removePartialName(&e, partial)
+		}
 	case n.present:
 		e.Row, e.Held = RowConflict, HeldFinalConflict
 	default:
@@ -335,8 +354,13 @@ func (s *Store) describe(base string) Partial {
 	case errors.Is(err, errSidecarVersion):
 		p.Held = HeldUnknownVersion
 		return p
-	case err != nil:
+	case errors.Is(err, errSidecarCorrupt):
 		p.Held = HeldCorruptSidecar
+		return p
+	case err != nil:
+		// A failed read proves nothing about the sidecar: as in recoverOne
+		// (row 6) and a failed lookup of the partial below.
+		p.Held = HeldPublicationUnknown
 		return p
 	case !present:
 		p.Held = HeldOrphan

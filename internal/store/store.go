@@ -169,12 +169,38 @@ func (s *Store) probe(final, partial string, id identity) ProbeResult {
 	return ProbeDifferent
 }
 
-// validFinalName accepts a final name from a sidecar only if the name policy
-// would have produced it: the sidecar is untrusted input after a restart.
-func validFinalName(n string) bool {
+// isSafeName reports whether the name policy maps n to itself: n is then one
+// path component, with no separator, NUL, "." or "..", and no reserved suffix.
+func isSafeName(n string) bool {
+	if n == "" {
+		return false
+	}
 	sn, err := policy.SafeNameFromBytes([]byte(n))
 	return err == nil && string(sn.Bytes()) == n
 }
+
+// validFinalName accepts a final name from the sidecar of partial base only
+// if finalisation could have chosen it: a safe name, or a conflict candidate
+// "base (k).ext" with k in 1..maxRename. The sidecar is untrusted input after
+// a restart. A conflict candidate of a long base can exceed
+// policy.MaxOutput, so it is checked by rebuilding it, not by the name policy.
+func validFinalName(base, n string) bool {
+	if isSafeName(n) {
+		return true
+	}
+	if !isSafeName(base) {
+		return false
+	}
+	for k := 1; k <= maxRename; k++ {
+		if conflictName(base, k) == n {
+			return true
+		}
+	}
+	return false
+}
+
+// errFinalName refuses a JobFinalize final name that is not a safe name.
+var errFinalName = errors.New("final name is not a single safe file name")
 
 // conflictName is the n-th rename candidate: "name (n).ext" (SECURITY.md §6).
 func conflictName(base string, n int) string {
@@ -273,11 +299,31 @@ func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, er
 		Size: req.Size, Created: now, Updated: now,
 	}, acc)
 	if err := w.writeSidecar(w.sc); err != nil {
+		if !errors.Is(err, errCrash) { // a killed process cleans nothing up
+			s.abandonCreate(base, info)
+		}
 		w.release()
-		return nil, machine.Accounting{}, err
+		return nil, machine.Accounting{}, ioError("create", err)
 	}
 	w.start()
 	return w, acc, nil
+}
+
+// abandonCreate removes what a create left when its first sidecar failed:
+// without it the partial would be an orphan held forever (§7.9 "Creation").
+// It runs while the new partial's lock is held, so no other request has
+// adopted the names; the partial is removed only if it is still this file.
+// It is best effort: a failure leaves at worst the orphan it tries to avoid.
+func (s *Store) abandonCreate(base string, info fileInfo) {
+	for _, n := range []string{base + suffixTemp, base + suffixSidecar} {
+		if err := s.fs.unlink(stepCount, n); err != nil && !isNotExist(err) {
+			return // keep the partial: a sidecar without it would be held as missing
+		}
+	}
+	if l := s.fs.stat(stepCount, base+suffixPartial); l.present && l.info.sameFile(info) {
+		s.fs.unlink(stepCount, base+suffixPartial)
+	}
+	s.fs.syncDir(stepCount)
 }
 
 func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPresent bool, scErr error) (*Worker, machine.Accounting, error) {

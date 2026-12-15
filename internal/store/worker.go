@@ -356,6 +356,13 @@ func (w *Worker) finalize(j Job) Result {
 	if final == "" {
 		final = base
 	}
+	// The final name is used as a path relative to the directory: refuse
+	// anything but one safe component ("../x", "a/b", "..", NUL), before any
+	// step runs or the gate is claimed.
+	if !isSafeName(final) {
+		r.Err = &Error{Kind: KindInvalid, Op: "finalize", Err: errFinalName}
+		return r
+	}
 	// F0: final permissions, then fsync. Still cancellable.
 	err := w.s.fs.fp.do(StepF0, func() error {
 		if err := w.part.Chmod(w.s.mode); err != nil {
@@ -401,7 +408,11 @@ func (w *Worker) finalize(j Job) Result {
 			r.Path = final
 			return w.cleanup(r, j, final, linked) // F3 to F6
 		case ProbeAbsent:
-			return fail(machine.KindStorage, true, &Error{Kind: KindIO, Op: "F2", Err: err})
+			var se *Error
+			if !errors.As(err, &se) { // publish's own errors already carry their kind
+				err = &Error{Kind: KindIO, Op: "F2", Err: err}
+			}
+			return fail(machine.KindStorage, true, err)
 		case ProbeDifferent:
 			if j.Conflict != ConflictRename || attempt >= maxRename {
 				return fail(machine.KindFinalExists, true, &Error{Kind: KindFinalExists, Op: "F2", Err: err})
@@ -420,12 +431,23 @@ func (w *Worker) finalize(j Job) Result {
 	}
 }
 
+// Reasons the F1 checkpoint plan declines to advance without an error.
+var (
+	errPoisoned          = errors.New("an earlier sync failed: data after the durable offset is not trusted")
+	errOverlapUnverified = errors.New("the resume overlap is not yet verified")
+)
+
 // recordIntent is F1: phase finalizing, final name, file id, D = Z, through
 // rule CE with trigger Finalize, then CP2 to CP7.
 func (w *Worker) recordIntent(j Job, final string) error {
 	target, ok, err := machine.PlanCheckpoint(w.acc, w.acc.D, w.poisoned, machine.TriggerFinalize)
-	if err != nil || !ok {
+	switch {
+	case err != nil:
 		return &Error{Kind: KindInternal, Op: "F1", Err: err}
+	case !ok && w.poisoned:
+		return &Error{Kind: KindDurability, Op: "F1", Err: errPoisoned}
+	case !ok:
+		return &Error{Kind: KindInternal, Op: "F1", Err: errOverlapUnverified}
 	}
 	if err := w.s.fs.fdatasync(StepCP2, w.part); err != nil {
 		return w.syncFailed("F1", err)

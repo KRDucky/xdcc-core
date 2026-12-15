@@ -200,7 +200,7 @@ Rejecting is preferred to guessing. Hosts can supply `name_override`.
 
 **Durability limits.** Durability means "subject to the platform honouring its sync calls". `ARCHITECTURE.md` §7.10 lists what is claimed per Linux filesystem. Network and FUSE filesystems carry no power-loss claim, and a device that ignores flushes cannot be detected. A sync failure ends the attempt and is never retried on the same data.
 
-**Conflict policy.** An existing final name produces `FinalExists`. `Rename` picks `name (1).ext` through the same no-replace path. `Overwrite` does not exist.
+**Conflict policy.** An existing final name produces `FinalExists`. `Rename` picks `name (1).ext` through the same no-replace path. `Overwrite` does not exist. A host-supplied final name must be one safe name, one that the name policy maps to itself. Anything else, such as `../x` or `a/b`, is refused as `Invalid` before finalisation starts. Recovery accepts a recorded final name only if it is such a name or a conflict candidate `name (k).ext` of the partial's own name, which may be longer than the name policy's 200-byte limit.
 
 **Permissions.** Files finish as `0640` on Unix, or the host's configured mode. Execute bits are never set.
 
