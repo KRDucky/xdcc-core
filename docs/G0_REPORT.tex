@@ -27,8 +27,8 @@
 
 \textbf{Date:} 2026-12-15. \textbf{Authorization:} the owner decided on 2026-12-15 to move
 the library to Go if it works under Go, relicensed it GPL-3.0-or-later, and
-authorised commits to branch \texttt{go-port}. Push, pull request and merge await the
-owner. M4 and later milestones, E1 and publication remain unauthorized.
+authorised commits to branch \texttt{go-port}. The owner merged it as PR \#6
+(\texttt{63d7b01}) on 2026-12-15. M4 and later milestones, E1 and publication remain unauthorized.
 
 \section{Outcome}\label{outcome}
 
@@ -175,7 +175,8 @@ Fuzz, 60 s per target, \texttt{-parallel=1} & all six pass, no new crash inputs 
 \end{longtable}
 }
 
-Hosted CI has not run the Go workflow yet: the branch is not pushed.
+Hosted CI on PR \#6 passed all four jobs (Go build and tests, dependency policy,
+fuzz smoke, research checks), on both the push and the pull-request run.
 
 \section{Known differences}\label{known-differences}
 
@@ -233,7 +234,7 @@ See \texttt{GO\_PORT.md} §4 for the full table. In short:
 \item
   Review GD-3 to GD-10.
 \item
-  Push \texttt{go-port} and open a pull request, so hosted CI runs the Go workflow.
+  Push \texttt{go-port} and open a pull request. Done: PR \#6, merged.
 \item
   Curator's \texttt{docs/DESIGN.md} still names a third-party IRC library for XDCC; it
   should point at this module. That is a change in the Curator repository.
