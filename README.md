@@ -1,21 +1,34 @@
 # XDCC Core
 
-A Rust library for XDCC protocol handling and reliable DCC downloads.
+A Go library for XDCC protocol handling and reliable DCC downloads, written for
+use in the Curator media manager and usable on its own.
 
-**Status:** M1, protocol codecs, and M2, pure safety policies, are merged.
-The library parses and encodes IRC, CTCP, DCC, and XDCC messages as pure byte
-codecs, and decides on destinations, filenames, limits, and offer rates. Nothing
-uses those decisions yet, and downloads are not implemented. Results come from unit,
-property, and fuzz tests, so no real-world compatibility is claimed.
+**Status:** G0 is done on branch `go-port`: the library moved from Rust to Go,
+reproducing M1, protocol codecs, and M2, pure safety policies. Package `proto`
+parses and encodes IRC, CTCP, DCC, and XDCC messages as pure byte codecs.
+Package `policy` decides on destinations, filenames, limits, and offer rates.
+Nothing uses those decisions yet, and downloads are not implemented. Results
+come from unit, property, fuzz, and differential tests against the former Rust
+implementation, so no real-world compatibility is claimed. See
+[the G0 report](docs/G0_REPORT.md).
 
-**Platform support:** Linux only. Windows and macOS are unsupported and are not tested in CI.
+**Platform support:** Linux only. Windows and macOS are unsupported and are not
+tested in CI.
+
+## Use
+
+```sh
+go get github.com/KRDucky/xdcc-core
+```
+
+The API is pre-1.0 and may change between commits. No version is tagged yet.
 
 ## Development
 
-Rust 1.88.0, edition 2024. Install [rustup](https://rustup.rs/), then run:
+Go 1.27 or newer. From the repository root:
 
 ```sh
-cargo test --workspace --locked
+CGO_ENABLED=0 go test ./...
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete check list.
@@ -27,9 +40,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete check list.
 - [Compatibility and open questions](docs/COMPATIBILITY.md)
 - [Security model](docs/SECURITY.md)
 - [Development plan](docs/DEVELOPMENT_PLAN.md)
+- [Go port: plan, conventions, differences](docs/GO_PORT.md)
 - [Project status and decisions](docs/PROJECT_MEMORY.md)
 
-Implementation authorization currently covers M0 to M2. Later milestones and
-publication require separate authorization.
+Implementation authorization currently covers M0 to M3 and G0. Later
+milestones and publication require separate authorization.
 
-Licensed under [GPL-3.0-only](LICENSE). Security reporting: [SECURITY.md](SECURITY.md).
+Licensed under the GNU General Public License, version 3 or (at your option)
+any later version ([GPL-3.0-or-later](LICENSE)). Security reporting:
+[SECURITY.md](SECURITY.md).

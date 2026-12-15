@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte(":bot!u@h PRIVMSG me :\x01DCC SEND f.bin 999.1.1.1 5000 1024\x01\r\n")

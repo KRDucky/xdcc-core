@@ -1,15 +1,17 @@
 # XDCC Core Architecture
 
-**Status:** Phase 0 draft, revised after independent review, 2026-10-31. Design only. All Rust below is illustrative, and none is implemented.
+**Status:** Phase 0 draft, revised after independent review, 2026-10-31, and ported to Go, 2026-12-15. Packages `proto` and `policy` are implemented. Everything else is design only, and the Go below is illustrative unless it names an implemented package.
+
+Ported from the Rust design on 2026-12-15 (docs/GO_PORT.md). The Rust version is in git history before that date.
 
 **Platform scope:** Linux only. Windows and macOS support is out of scope.
 
 ## 1. Purpose and principles
 
-XDCC Core is a reusable Rust library that requests a pack from an XDCC bot, negotiates a DCC transfer, downloads the file safely, and resumes interrupted downloads.
+XDCC Core is a reusable Go library (module `github.com/KRDucky/xdcc-core`, Go 1.27, `CGO_ENABLED=0`, GPL-3.0-or-later) that requests a pack from an XDCC bot, negotiates a DCC transfer, downloads the file safely, and resumes interrupted downloads. Curator imports it as an ordinary Go module.
 
 1. **Never report false success.** Completion is proven locally.
-2. **Untrusted input is parsed once at the edge,** into types that cannot represent invalid values.
+2. **Untrusted input is parsed once at the edge,** into types that cannot represent invalid values. Go gives every type a zero value, so such types also refuse their zero value (GO_PORT.md §3, GD-2).
 3. **Protocol logic is pure.** Parsers and state machines do no I/O, which makes them testable, fuzzable, and deterministic.
 4. **Evidence over folklore.** Compatibility behaviour is data in a profile, each value traceable to `PROTOCOL_SPEC.md`.
 5. **Host-agnostic.** The library works with its own IRC client or inside an application that owns its connection.
@@ -29,7 +31,7 @@ flowchart TB
       Proto[Protocol codecs: pure]
       Policy[Security policy: pure]
       Profile[Bot profiles: data]
-      Task[Transfer tasks]
+      Task[Transfer goroutines]
       Store[Storage]
       Link[IrcLink]
     end
@@ -52,122 +54,149 @@ flowchart TB
     Store --> Disk
 ```
 
-## 3. Crate structure
+## 3. Module and package structure
 
 ### Evaluated options
 
 | Candidate split | Verdict | Reason |
 |---|---|---|
-| Separate protocol parsing crate | No | Same release cadence, no independent users yet. Feature flags give the same dependency isolation. |
-| Separate IRC integration crate | No | `IrcLink` is a small channel pair in the main crate. The built-in client is feature-gated. |
-| Separate DCC transfer crate | No | Tightly coupled to state machines and storage |
-| Separate bot compatibility crate | No | Profiles are small data tables |
-| Separate public API crate | No | A facade over one crate adds nothing |
-| Test harness crate | **Yes** | Different dependencies, unpublished, and it must depend on the library's public API without cycles |
-| Fuzz targets | **Yes**, as `cargo fuzz` convention | Requires nightly. Must stay out of the normal workspace. |
+| Separate module for protocol parsing | No | Same release cadence, no independent users yet. A package already gives the isolation: a host that imports only `proto` links nothing else. |
+| Separate module for IRC integration | No | `IrcLink` is a small channel pair in package `link`. The built-in client is its own package, `link/ircclient`, so a host that owns its connection never imports it. |
+| Separate module for DCC transfer | No | Tightly coupled to state machines and storage |
+| Separate module for bot compatibility | No | Profiles are small data tables |
+| Separate public API module | No | A facade over one module adds nothing |
+| Test harness | **Yes**, as package `internal/sim` in this module | It needs the library's public API only, and `internal/` stops any other module importing it, which is what keeping it unpublished requires. A separate module would add a second `go.mod` to version for no gain. |
+| Fuzz targets | **No separate tree** | Native `FuzzXxx` functions in `_test.go` files, run by `go test -fuzz`, with corpora in each package's `testdata/fuzz/`. They need no other toolchain. |
+
+`internal/sim` was chosen over a top-level `sim/` (the name GO_PORT.md §1 uses): a top-level package would be importable by Curator and so become API under §8.1, which a test harness must not be.
 
 ### Recommended layout
 
-One published crate, one unpublished test crate. Extracting `proto` later is a non-breaking change if a real consumer appears.
+One module. Making `proto` a nested module later keeps its import path, so it is non-breaking if a real consumer appears, though carving out a nested module needs care to avoid ambiguous imports.
 
 ```text
 xdcc-core/
-├── Cargo.toml            workspace root and the xdcc-core package
-├── src/
-│   ├── lib.rs
-│   ├── proto/            IRC lines, CTCP, DCC, XDCC commands, notices
-│   ├── policy/           NetPolicy, filename sanitiser, limits
-│   ├── machine/          Negotiation and transfer state machines
-│   ├── profile/          Compatibility profiles
+├── go.mod                module github.com/KRDucky/xdcc-core, go 1.27
+├── *.go                  package xdcc: Client, Transfer, Event, TransferError, Config
+├── proto/                IRC lines, CTCP, DCC, XDCC commands, notices (implemented)
+├── policy/               NetPolicy, filename sanitiser, limits (implemented)
+├── profile/              Compatibility profiles
+├── link/                 IrcLink channel pair, epochs
+│   └── ircclient/        Built-in IRC client with TLS
+├── internal/
+│   ├── machine/          Negotiation and transfer state machines (M3)
 │   ├── store/            Partial files, sidecars, finalisation
-│   ├── net/              Connect, listen, ACK framing
+│   ├── dccnet/           Connect, listen, ACK framing (the net layer of §4)
 │   ├── engine/           Session actor, transfer tasks, retry
-│   ├── link/             IrcLink channel pair, epochs, built-in client
-│   ├── event.rs
-│   ├── error.rs
-│   └── config.rs
-├── crates/xdcc-sim/      publish = false. Fake IRC server and scriptable bot.
-├── fuzz/                 cargo-fuzz targets, excluded from the workspace
-├── tests/                Integration tests using xdcc-sim
+│   ├── sim/              Fake IRC server and scriptable bot (M4)
+│   └── golden/           Golden-vector replay for tests (exists)
+├── <package>/testdata/   Golden vectors and fuzz corpora, never compiled into a binary
+├── *_test.go             Integration tests in package xdcc_test, using internal/sim
 └── docs/                 Includes docs/research/, reproducible evidence that is never built or shipped
 ```
 
+The net layer is named `dccnet` so it does not shadow the standard library's `net` in files that import both. Go has no visibility level between one package and everyone, so anything outside `internal/` is importable by Curator and becomes API; the packages §8.1 calls internal live under `internal/`, and the toolchain refuses imports of them from other modules.
+
+The CI check that forbids `unsafe`, `reflect` and cgo currently excludes all of `internal/`, for `internal/golden`. It must be narrowed to `internal/golden` before any library code is added under `internal/`.
+
 ### Features
 
-| Feature | Default | Enables |
-|---|---|---|
-| `runtime` | yes | `engine`, `net`, `store`, `link` with Tokio |
-| `irc-client` | yes | Built-in IRC client with TLS |
-| `hash-md5` | no | Optional bot-supplied MD5 check |
+Go has no build features. The split that features gave is enforced by import rules instead.
 
-With `default-features = false`, only `proto`, `policy`, `machine`, and `profile` remain. They have no I/O and no Tokio dependency.
+| Former feature | Go equivalent |
+|---|---|
+| `runtime` | Packages `xdcc` (root), `internal/engine`, `internal/dccnet`, `internal/store`, `link`. A host that imports only pure packages never links them. |
+| `irc-client` | Package `link/ircclient`. It is the only package that imports `crypto/tls`. |
+| `hash-md5` | A configuration option, off by default. `crypto/md5` is in the standard library, so nothing is added to the module. |
+
+**Import rules.** The pure packages are `proto`, `policy`, `profile`, and `internal/machine`. They have no I/O, start no goroutines, and read no clock.
+
+| Pure packages must not | Why |
+|---|---|
+| Import a runtime package: `xdcc`, `link`, `link/ircclient`, `internal/engine`, `internal/dccnet`, `internal/store` | The layering of §4 |
+| Directly import `os`, `io/fs`, `net` (but `net/netip` is allowed), `syscall`, `golang.org/x/sys/...`, `crypto/rand`, `math/rand`, `math/rand/v2`, `log`, `log/slog` | No I/O and no randomness (GO_PORT.md §3, Determinism) |
+| Contain a `go` statement | No goroutines |
+| Call `time.Now`, `time.Since`, `time.Until`, `time.Sleep`, `time.After`, `time.Tick`, `time.NewTimer`, `time.NewTicker`, or `time.AfterFunc` | Time is passed in. `time` itself is allowed, for `time.Duration`. |
+
+**Proposal, to be added with M3:** a test in CI reads each pure package's direct imports with `go list -json`, and its source with `go/parser`, and fails on any row above. Transitive standard-library imports are not checked, since the standard library reaches `os` internally without doing I/O for the caller. Today's direct imports of `proto` and `policy` already satisfy these rules.
 
 ## 4. Module responsibilities
 
-| Module | Owns | Must not |
+| Package | Owns | Must not |
 |---|---|---|
 | `proto` | Bytes to typed messages and back | Do I/O, read clocks, or allocate unboundedly |
 | `policy` | Decisions on addresses, names, limits | Touch sockets or files |
-| `machine` | States, transitions, invariants. Takes events and returns actions. | Do I/O. Time is passed in. |
+| `internal/machine` | States, transitions, invariants. Takes events and returns actions. | Do I/O. Time is passed in. |
 | `profile` | Compatibility values | Contain logic or weaken security |
-| `store` | All filesystem access, via capability `Dir` | Interpret network input as paths |
-| `net` | Sockets, ACK framing, listener lifetime | Decide policy. It receives an approved address type. |
-| `engine` | Tasks, channels, timers, retry | Contain protocol parsing |
+| `internal/store` | All filesystem access, through a directory descriptor and `openat2` lookups beneath it (§5) | Interpret network input as paths |
+| `internal/dccnet` | Sockets, ACK framing, listener lifetime | Decide policy. It receives an approved address type. |
+| `internal/engine` | Goroutines, channels, timers, retry | Contain protocol parsing |
 | `link` | IRC channel pair, epochs, built-in pump | Understand DCC |
 
-`policy::ApprovedAddr` can be constructed only by `NetPolicy::check`, and `net::connect` will take that type. So the compiler can require a decision, though `net` must still check again immediately before connecting (SEC-2). `policy::SafeName` works the same way for SEC-4. It lives in `policy`, not `store`, because sanitising needs no filesystem and later layers share it.
+`policy.ApprovedAddr` has unexported fields, and only `NetPolicy.Check` builds a non-zero one. `dccnet.Connect` will take that type and refuse its zero value. So the type system requires a decision, though more weakly than a compile-time proof, because any package can write the zero value (GO_PORT.md GD-2). `dccnet` must still check again immediately before connecting (SEC-2). `policy.SafeName` works the same way for SEC-4. It lives in `policy`, not `store`, because sanitising needs no filesystem and later layers share it.
 
 ## 5. Dependencies
 
-Versions and data were read from crates.io on 2026-10-31. `ipnet` was removed in M2: `policy::IpPrefix` is smaller and also handles IPv4-mapped rules.
+Versions are those in `go.mod` on 2026-12-15. The standard library comes first: a third-party module is added only when the standard library cannot do the job, and each addition needs review. No third-party IP prefix library is used: `policy.IPPrefix` is small and also handles IPv4-mapped rules (M2).
 
 ### Runtime
 
-| Crate | Version | License | Why |
+| Module or package | Version | Licence | Why |
 |---|---|---|---|
-| `tokio` | 1.54 | MIT | Standard async runtime. Timers, sockets, sync. |
-| `tokio-util` | 0.7 | MIT | `CancellationToken` |
-| `bytes` | 1.12 | MIT | Buffers |
-| `futures-core` | 0.3 | MIT or Apache-2.0 | `Stream` trait in the public API |
-| `thiserror` | 2.0 | MIT or Apache-2.0 | Error types |
-| `tracing` | 0.1 | MIT | Structured diagnostics |
-| `cap-std` | 4.0 | Apache-2.0 with LLVM exception, or Apache-2.0, or MIT | Capability-scoped directory access |
-| `cap-fs-ext` | 4.0 | as above | No-follow and extended open options |
-| `rustix` | 1.1 | as above | `renameat2` with `RENAME_NOREPLACE` |
-| `socket2` | 0.6 | MIT or Apache-2.0 | Port-range binding, socket options |
-| `unicode-normalization` | 0.1.26 | (MIT or Apache-2.0) and Unicode-3.0 | NFC for filenames. Added in M2, with `tinyvec`. Unicode 18.0.0 tables. |
-| `serde`, `serde_json` | 1.0 | MIT or Apache-2.0 | Sidecar format |
-| `crc32fast` | 1.5 | MIT or Apache-2.0 | Filename CRC32 check |
-| `sha2` | 0.11 | MIT or Apache-2.0 | Host-supplied SHA-256 |
-| `md-5` | 0.11 | MIT or Apache-2.0 | Optional bot MD5 |
+| Standard library | Go 1.27 | BSD-3-Clause | Goroutines, channels, `context`, `time`, `net`, `os`, `sync`, `sync/atomic`, `iter`, `errors`, `log/slog` |
+| `encoding/json` | standard library | BSD-3-Clause | Sidecar format |
+| `hash/crc32` | standard library | BSD-3-Clause | Filename CRC32 check, sidecar `crc32` |
+| `crypto/sha256` | standard library | BSD-3-Clause | Host-supplied SHA-256 |
+| `crypto/md5` | standard library | BSD-3-Clause | Optional bot MD5 |
+| `golang.org/x/text` | v0.44.0 | BSD-3-Clause | NFC tables for filenames, used by `policy` since M2. Unicode 17, see GO_PORT.md GD-1. |
+| `golang.org/x/sys/unix` | chosen at M5 | BSD-3-Clause | **Proposal for M5, needs review.** `Openat2` with `RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS` for every lookup beneath the download directory, `Renameat2` with `RENAME_NOREPLACE`, `Linkat`, `Fdatasync`, `Flock`, and `Fstatat` with `AT_SYMLINK_NOFOLLOW`. These replace the capability-directory library of the earlier design. `openat2` needs Linux 5.6 or later; the minimum kernel, and what happens without it, is decided at M5. |
+
+What each earlier runtime dependency became:
+
+| Role | Go |
+|---|---|
+| Task runtime, timers, sockets, sync | Goroutines, channels, `time`, `net`, `sync` |
+| Cancellation tokens | `context.Context` |
+| Byte buffers | `[]byte` |
+| Stream trait in the public API | `iter.Seq` |
+| Error derivation | `errors`, with `XxxError{Kind}` types (GO_PORT.md §3) |
+| Structured diagnostics | `log/slog` |
+| Capability directories, `renameat2` | `golang.org/x/sys/unix`, above |
+| Port-range binding, socket options | `net.ListenConfig` with a `Control` function |
+| NFC for filenames | `golang.org/x/text/unicode/norm` |
+| Sidecar serialisation | `encoding/json` |
+| CRC32, SHA-256, MD5 | `hash/crc32`, `crypto/sha256`, `crypto/md5` |
 
 ### Built-in IRC client
 
-| Crate | Version | License | Why |
+| Package | Version | Licence | Why |
 |---|---|---|---|
-| `tokio-rustls`, `rustls` | 0.26, 0.23 | MIT or Apache-2.0 (and ISC) | Pure-Rust TLS |
-| `rustls-platform-verifier` | 0.7 | MIT or Apache-2.0 | OS trust store |
+| `crypto/tls` | standard library | BSD-3-Clause | TLS to the IRC server (M10). Imported only by `link/ircclient`. |
+| `crypto/x509` | standard library | BSD-3-Clause | OS trust store. On Linux, `x509.SystemCertPool` reads the system certificate files. |
 
 ### Test only
 
-| Crate | Version | Why |
+| Module or package | Version | Why |
 |---|---|---|
-| `proptest` | 1.12 | Property tests |
-| `stats_alloc` | 0.1 | Counts allocations safely, since tests forbid `unsafe`. M1 uses it for the 16 KiB check. |
-| `libfuzzer-sys` | 0.4 | Fuzzing |
-| `tempfile` | 3.27 | Isolated directories |
+| `pgregory.net/rapid` | v1.3.0 (MPL-2.0) | Property tests |
+| `testing.AllocsPerRun`, `runtime.ReadMemStats` | standard library | Allocation bounds, measured without `t.Parallel`. M1 uses them for the 16 KiB check. |
+| `go test -fuzz` | standard library | Fuzzing |
+| `t.TempDir` | standard library | Isolated directories |
+| `testing/synctest` | standard library | **Proposal, needs review.** A fake clock inside a test bubble, for engine timer tests from M4. |
 
-Linux file identity uses device and inode at M5, for the publication probe and recovery rows in §7.10.
+Linux file identity uses device and inode at M5 (`unix.Stat_t` fields `Dev` and `Ino`), for the publication probe and recovery rows in §7.10.
 
 ### Rejected
 
-| Crate | Reason |
+| Candidate | Reason |
 |---|---|
-| `irc`, `irc-proto` 1.1.0 | Well-kept and MPL-2.0, last release 2025-03-24, repository active in 2026. But its line codec produces `String` frames through an encoding, and `Message` has no from-bytes constructor. Filenames must survive byte-exact for RESUME, including non-UTF-8. A byte parser is needed for fuzzing regardless. A host using this crate can still integrate through `IrcLink`, if it can supply raw bytes. |
-| `winnow` | Grammar is small. Plain slice code is easier to audit and bound. |
-| `hickory-resolver` | SEC-3 forbids resolving offer addresses. System resolution is enough for the IRC server. |
-| `loom` | No custom lock-free code |
-| `turmoil` | Reconsider if `xdcc-sim` fault injection proves insufficient |
+| Third-party Go IRC libraries | Not evaluated one by one (unverified). `proto` already parses IRC from bytes, bounded and fuzzed (M1), and a second parser would be a second path to audit. Filenames must survive byte-exact for RESUME, including non-UTF-8. A Go `string` can hold any bytes, so this is no longer a type problem, but each library's line handling would still need auditing. A host using such a library can still integrate through `IrcLink`, if it can supply raw line bytes. |
+| Parser combinator libraries | Grammar is small. Plain slice code is easier to audit and bound. |
+| Third-party DNS resolvers | SEC-3 forbids resolving offer addresses. `net.Resolver` is enough for the IRC server. |
+| `golang.org/x/sync` | A buffered channel is the transfer semaphore, and `sync.WaitGroup` joins goroutines. Reconsider if the same error-group pattern recurs. |
+| Concurrency model checkers | No custom lock-free code beyond single-word atomics with compare-and-swap. CI already runs `go test -race`. |
+| Network fault-injection frameworks | Reconsider if `internal/sim` fault injection proves insufficient |
+| `os.Root` alone | Standard library. It confines names beneath a directory, but it follows symbolic links that stay inside it, which SEC-5 forbids, and it has no no-replace rename for F2. Reconsider if it gains both. |
 
 ## 6. Ownership and concurrency
 
@@ -177,57 +206,60 @@ Linux file identity uses device and inode at M5, for the publication probe and r
 |---|---|---|
 | IRC socket | Host, or the built-in pump | Never shared with the library |
 | Library end of the link | Session actor, exclusively | Not shared |
-| Host end of the link | Host. The two halves can move to different tasks. | Not shared |
+| Host end of the link | Host. The two halves can be used from different goroutines. | Not shared |
 | Pending requests table | Session actor only | Not shared |
-| DCC socket | One transfer task | Never shared |
-| Partial file, sidecar, advisory lock | One storage worker thread | Never shared. Requests arrive as jobs. If publication is left unknown, the reconciliation record takes over the handles and lock. A recovery job holds the lock of a partial that has no transfer, only while it runs. |
-| Publication gate | `TransferShared`, atomic | Changed only by compare-and-swap |
+| DCC socket | One transfer task | Never shared. The ACK writer uses its write half; `net.Conn` allows concurrent `Read` and `Write`. |
+| Partial file, sidecar, advisory lock | One storage worker goroutine | Never shared. Requests arrive as jobs. If publication is left unknown, the reconciliation record takes over the handles and lock. A recovery job holds the lock of a partial that has no transfer, only while it runs. |
+| Publication gate | `TransferShared`, one `atomic.Uint32` | Changed only by compare-and-swap |
 | Publication ledger | Storage worker writes, others read. The reconciler writes it after a handoff. | Atomic stage value |
 | Reconciliation records | One reconciler per `Client` | Handed over by the worker or supervisor, never shared afterwards |
 | Recovery job queue | One reconciler per `Client` | At most one queued job per partial |
 | Transfer state | The transfer's state machine | Published as snapshots |
-| Terminal outcome | `TransferShared`, written once | `Arc`, read by handles and streams |
-| Config | `Arc` | Immutable |
+| Terminal outcome | `TransferShared`, written once | Pointer, read by handles and streams. Immutable after commit. |
+| Config | Pointer | Immutable after `NewClient` copies it |
 
-No lock is held across `.await`. There is no shared mutable protocol state.
+No mutex is held across a channel operation, a system call, or anything else that can wait. There is no shared mutable protocol state.
 
 ### Tasks
+
+A task here is one goroutine with one job.
 
 ```mermaid
 flowchart LR
     Client -- commands --> Session
     Pump[Host or built-in pump] -- LinkEvent --> Session
     Session -- OutboundItem --> Pump
-    Session -- mailbox, try_send --> T1[Transfer task]
+    Session -- mailbox, non-blocking send --> T1[Transfer task]
     T1 -- line requests --> Session
     T1 -- commit once --> Cell[Outcome cell]
-    T1 -- latest status --> Watch[Status watch]
-    T1 -- publish, never waits --> Ring[Event ring]
+    T1 -- latest status --> Watch[Status cell]
+    T1 -- publish, never waits --> Subs[Subscriber channels]
     T1 --> Acker[ACK writer]
     Cell --> Handle[Transfer handle]
     Watch --> Handle
-    Ring --> Subs[Subscribers]
     Cell --> Subs
-    T1 -- jobs, bounded --> Worker[Storage worker thread]
+    T1 -- jobs, bounded --> Worker[Storage worker goroutine]
     Worker -- validated position --> Acker
     Worker -- commit after claim --> Cell
     Super[Supervisor] -. resolves dead task or worker .-> Cell
-    Worker -. publication unknown, hands off .-> Recon[Reconciler thread]
+    Worker -. publication unknown, hands off .-> Recon[Reconciler goroutine]
     Super -. publication unknown, hands off .-> Recon
     Recon -. probe job, commit only on a conclusive probe .-> Cell
     Recon -. recovery job, results only .-> Report[Recovery report]
 ```
 
-- **Session actor:** one per IRC connection. Owns the library end of the link. Routes each line to a transfer, using nick and request state.
-- **Transfer task:** one per transfer. Runs retries. Drives the state machine.
-- **Storage worker:** one dedicated OS thread per transfer. It owns every file operation for that partial, and runs them one at a time. See "Storage worker and publication".
-- **Supervisor:** awaits the transfer task and the storage worker. It commits only what the gate and ledger establish, and it never infers an outcome from an aborted task.
-- **Reconciler:** at most one OS thread per `Client`, alive only while it has work. It runs two job types, one at a time, and the job type sets what is allowed, not the thread. See "Publication probe", "Reconciliation", and "Reconciler jobs".
-- **ACK writer:** owns the socket's write half and reads a `watch` value. It always sends the newest position, and it can never stall the read path. Frame writes complete fully. This implements `PROTOCOL_SPEC.md` §10.
-- **Back-pressure:** socket reads wait for space in the bounded job queue (depth 8), so a slow disk throttles TCP naturally. Observers exert no back-pressure on anything.
-- **Limits:** a `Semaphore` caps concurrent transfers globally. A per-bot gate defaults to one.
+- **Session actor:** one goroutine per IRC connection. Owns the library end of the link. Routes each line to a transfer, using nick and request state.
+- **Transfer task:** one goroutine per transfer. Runs retries. Drives the state machine.
+- **Storage worker:** one dedicated goroutine per transfer. It owns every file operation for that partial, and runs them one at a time. A blocking file system call occupies an OS thread while it lasts, and the runtime starts other threads for other goroutines, so a slow disk stalls only its own transfer. The transfer limit (at most 4,096, `policy.MaxConcurrentTransfers`) also bounds those threads, well below the runtime's initial limit of 10,000. See "Storage worker and publication".
+- **Supervisor:** waits for the exit signals of the transfer task and the storage worker. It commits only what the gate and ledger establish, and it never infers an outcome from a goroutine having ended.
+- **Reconciler:** at most one goroutine per `Client`, alive only while it has work. It runs two job types, one at a time, and the job type sets what is allowed, not the goroutine. See "Publication probe", "Reconciliation", and "Reconciler jobs".
+- **ACK writer:** owns the socket's write half and reads a latest-value cell (below). It always sends the newest position, and it can never stall the read path. Frame writes complete fully. This implements `PROTOCOL_SPEC.md` §10.
+- **Back-pressure:** socket reads wait for space in the bounded job channel (capacity 8), so a slow disk throttles TCP naturally. Observers exert no back-pressure on anything.
+- **Limits:** a buffered channel of capacity `MaxConcurrentTransfers` is the global transfer semaphore. A per-bot gate defaults to one.
 
-**The session actor never awaits a transfer.** It delivers to each transfer's mailbox (depth 64) with `try_send`. On a full mailbox, a notice is dropped and counted. An offer or ACCEPT that cannot be delivered fails that attempt with `MailboxOverflow`, class `Resumable`. Per-nick rate limits run first, so a full mailbox needs a flood or a stuck transfer, and it affects only that transfer.
+**The session actor never waits on a transfer.** It delivers to each transfer's mailbox, a channel of capacity 64, with a non-blocking send: a `select` with the send and a `default` case. On a full mailbox, a notice is dropped and counted. An offer or ACCEPT that cannot be delivered fails that attempt with `MailboxOverflow`, class `Resumable`. Per-nick rate limits run first, so a full mailbox needs a flood or a stuck transfer, and it affects only that transfer.
+
+**Panics.** In Go an unrecovered panic in any goroutine ends the whole process, the host included. So every goroutine the library starts has a top-level deferred function that recovers a panic, reports it as `Failed(Internal)` for its transfer where an outcome is still allowed, and sends that goroutine's exit signal. Deferred calls run while a panic unwinds, so the exit signal fires on panic as well as on return. A fatal runtime error, such as running out of memory, cannot be recovered and is a process crash.
 
 ### Outcome, status, and events
 
@@ -235,124 +267,168 @@ Reporting has three separate surfaces, and **no transfer ever waits on a consume
 
 | Surface | Mechanism | Delivery | Can block the transfer |
 |---|---|---|---|
-| Terminal outcome | Write-once cell in `TransferShared` | Authoritative. Committed exactly once, retained. | Never |
-| Status and progress | `tokio::sync::watch` | Latest value | Never |
-| Observational events | `tokio::sync::broadcast`, 256-entry ring per transfer | Best effort. A slow subscriber lags. | Never |
+| Terminal outcome | Write-once cell in `TransferShared`: a compare-and-swap claims the write, then a `done` channel is closed | Authoritative. Committed exactly once, retained. | Never |
+| Status and progress | Latest-value cell: the value behind a mutex, and one notify channel of capacity 1 per watcher | Latest value | Never |
+| Observational events | One bounded channel per subscriber, capacity 256, with a missed count | Best effort. A slow subscriber misses events and is told so. | Never |
+
+**Latest-value cell.** The writer stores the new value, then makes a non-blocking send of an empty struct on each watcher's notify channel. A full notify channel already holds a pending wake-up, so the send is skipped. Each watcher, after any update, either has a wake-up pending or will next read a value at least that new. Notifications coalesce, and the writer never waits. The ACK writer is the single watcher of its own cell.
+
+**Outcome cell.** The commit claims the cell with `CompareAndSwap`, stores the outcome, and then closes `done`. Only the claimant closes it, so it is closed exactly once. `Wait` selects on `done` and its context.
 
 | Rule | Behaviour |
 |---|---|
-| OE-1 Commit first | The transfer task commits the outcome to the cell before publishing `Finished`. `wait()` reads only the cell. |
-| OE-2 Publishing never waits | `broadcast::Sender::send` is synchronous. Its error for "no receivers" is ignored. |
-| OE-3 Overflow | The ring overwrites the oldest entry. The lagging subscriber's next item is `EventItem::Lagged { missed }`, and it stays subscribed. |
-| OE-4 Terminal delivery | `Finished` is derived from the cell, not read from the ring. Each stream yields it exactly once, then ends, so a lagging subscriber can miss intermediate events but never the outcome. A transfer with no outcome yields no `Finished` (OE-14). |
+| OE-1 Commit first | The transfer task commits the outcome to the cell before publishing `Finished`. `Wait` reads only the cell. |
+| OE-2 Publishing never waits | Each subscriber gets a non-blocking send. A full channel drops that event and adds one to that subscriber's missed count. With no subscribers there is nothing to send. |
+| OE-3 Overflow | A full channel drops the new event, not the oldest. Before the subscriber's next delivered item, or before `Finished`, the stream yields an `ItemLagged` item with `Missed`, and it stays subscribed. Go forces a change here: the earlier design overwrote the oldest entry of a shared ring, and a sender cannot remove the oldest element of a Go channel without racing its receiver. So a lagging subscriber now sees older events and misses newer ones. The current state is always available from `Status`. |
+| OE-4 Terminal delivery | `Finished` is derived from the cell, not read from the channel. Each stream yields it exactly once, then ends, so a lagging subscriber can miss intermediate events but never the outcome. A transfer with no outcome yields no `Finished` (OE-14). |
 | OE-5 No subscribers | Normal. Events are discarded. Progress, completion, cancellation, and cleanup are unaffected. |
-| OE-6 Dropped subscribers | No effect on the transfer or on other subscribers. |
-| OE-7 Multiple subscribers | Each has its own cursor. A slow one lags alone. `events()` can be called any number of times. |
-| OE-8 Late subscribers | The stream begins with `EventItem::Snapshot(Status)`. If already terminal, it yields `Snapshot`, then `Finished`, then ends. Earlier events are not replayed. |
-| OE-9 Cancellation | `cancel()` is synchronous and idempotent. It attempts the gate compare-and-swap, then sets a token, needs no channel capacity, and returns a `CancelDisposition`. |
-| OE-10 Shutdown | `shutdown` waits up to a deadline, never on subscribers, and commits only what the gate and ledger establish. A transfer that cannot be resolved is listed in `ShutdownReport`, with no outcome committed (see "Shutdown"). |
-| OE-11 Dropped handles | A dropped `Transfer` detaches. The transfer continues. |
-| OE-12 Retention | The registry keeps the last 1,024 finished outcomes, then evicts the oldest (SEC-7). A held handle keeps its own `Arc`, so it stays valid. After eviction `client.transfer(id)` returns `None`. |
-| OE-13 Decision points | `ResumePolicy::Ask` must not depend on a subscriber. The pending decision is visible in `Status`, and `decision_timeout` (default 300 s) ends the transfer with `ResumeDecisionTimeout`, partial kept. |
-| OE-14 Unresolved transfers | An unknown publication is not an outcome, so nothing is committed and no `Finished` is produced. It is visible through `unresolved()`, `Status`, and `Event::PublicationUnresolved` (see "Reconciliation"). |
+| OE-6 Dropped subscribers | A subscriber leaves by breaking out of its `range` loop or cancelling the context it passed, and that unregisters it. One that only stops reading keeps its bounded channel, with drops counted, until the transfer's stream ends. Neither affects the transfer or other subscribers. |
+| OE-7 Multiple subscribers | Each has its own channel and missed count. A slow one lags alone. `Events` can be called, and its result ranged over, any number of times. |
+| OE-8 Late subscribers | The stream begins with an `ItemSnapshot` item holding `Status`. If already terminal, it yields `Snapshot`, then `Finished`, then ends. Earlier events are not replayed. |
+| OE-9 Cancellation | `Cancel` is synchronous and idempotent. It attempts the gate compare-and-swap, then calls the transfer's `context.CancelFunc`, which may be called more than once and from several goroutines. It needs no channel capacity, and returns a `CancelDisposition`. |
+| OE-10 Shutdown | `Shutdown` waits up to a deadline, never on subscribers, and commits only what the gate and ledger establish. A transfer that cannot be resolved is listed in `ShutdownReport`, with no outcome committed (see "Shutdown"). |
+| OE-11 Dropped handles | A `*Transfer` the host stops using needs no action, and the transfer continues. Go has no destructor, so there is nothing to detach. |
+| OE-12 Retention | The registry keeps the last 1,024 finished outcomes, then evicts the oldest (SEC-7). A held handle keeps its own pointer to the outcome, so it stays valid. After eviction `client.Transfer(id)` reports false. |
+| OE-13 Decision points | `ResumeAsk` must not depend on a subscriber. The pending decision is visible in `Status`, and `DecisionTimeout` (default 300 s) ends the transfer with `ResumeDecisionTimeout`, partial kept. |
+| OE-14 Unresolved transfers | An unknown publication is not an outcome, so nothing is committed and no `Finished` is produced. It is visible through `Unresolved()`, `Status`, and the `PublicationUnresolved` event (see "Reconciliation"). |
 
 ### IRC link contract
 
-The earlier `IrcLink` trait took `&mut self` for both `send` and `recv`, so a pending `recv` blocked sending, and cancellation safety was undefined. It is replaced by a **pair of independent bounded channels**. Reading and writing cannot block each other by construction, and `Client` needs no generic parameter.
+An earlier design had one link object whose send and receive both needed exclusive access, so a pending receive blocked sending, and what happened to a message when a wait was abandoned was undefined. It is replaced by a **pair of independent bounded channels**. Reading and writing cannot block each other by construction, and `Client` needs no type parameter.
 
-```rust
-pub struct LinkEpoch(pub u64);          // host increments on each IRC connection
+```go
+// Package link.
 
-#[non_exhaustive]
-pub enum LinkEvent {
-    Ready { epoch: LinkEpoch, own_nick: Vec<u8>, casemapping: CaseMapping },
-    Line { epoch: LinkEpoch, line: InboundLine },
-    NickChanged { epoch: LinkEpoch, nick: Vec<u8> },
-    Down { epoch: LinkEpoch, reason: LinkDownReason },
+// LinkEpoch identifies one IRC connection. The host increments it on each connection.
+type LinkEpoch uint64
+
+type LinkEventKind uint8
+
+const (
+	LinkReady LinkEventKind = iota
+	LinkLine
+	LinkNickChanged
+	LinkDown
+)
+
+func (k LinkEventKind) String() string
+
+// LinkEvent is one item from the host. Kind says which fields are set.
+type LinkEvent struct {
+	Kind        LinkEventKind
+	Epoch       LinkEpoch
+	OwnNick     []byte            // LinkReady
+	CaseMapping proto.CaseMapping // LinkReady
+	Line        InboundLine       // LinkLine
+	Nick        []byte            // LinkNickChanged
+	Reason      LinkDownReason    // LinkDown
 }
 
-pub struct OutboundItem { pub epoch: LinkEpoch, pub line: OutboundLine, pub class: LineClass }
+type OutboundItem struct {
+	Epoch LinkEpoch
+	Line  proto.OutboundLine
+	Class LineClass
+}
 
-pub struct IrcLink { /* library end, consumed by the builder */ }
-pub struct HostLink { pub inbound: InboundTx, pub outbound: OutboundRx }
+// IrcLink is the library end. NewClient consumes it.
+type IrcLink struct {
+	// Has unexported fields.
+}
 
-impl IrcLink {
-    pub fn channel(config: LinkConfig) -> (IrcLink, HostLink);
+// HostLink is the host end.
+type HostLink struct {
+	Inbound  *InboundTx
+	Outbound *OutboundRx
 }
-impl InboundTx {                         // Clone
-    pub async fn deliver(&self, event: LinkEvent) -> Result<(), LinkClosed>;
-    pub fn try_deliver(&self, event: LinkEvent) -> Result<(), TryDeliverError>;
-}
-impl OutboundRx {
-    pub async fn recv(&mut self) -> Option<OutboundItem>;   // cancel-safe
-}
+
+func New(config LinkConfig) (*IrcLink, HostLink)
+
+// Deliver waits for capacity, for ctx, or for the link to close.
+// Safe for concurrent use.
+func (tx *InboundTx) Deliver(ctx context.Context, ev LinkEvent) error
+
+// TryDeliver never waits. It returns ErrFull or ErrLinkClosed.
+func (tx *InboundTx) TryDeliver(ev LinkEvent) error
+
+// Close reports that the host will deliver nothing more. Idempotent.
+func (tx *InboundTx) Close()
+
+// C returns the outbound channel. The session closes it after its last item.
+func (rx *OutboundRx) C() <-chan OutboundItem
+
+// Close reports that the host will read nothing more. Idempotent.
+func (rx *OutboundRx) Close()
 ```
 
 | Topic | Contract |
 |---|---|
 | **Concurrency** | The directions are independent. A pending read never delays a write, and a full outbound queue never stops inbound draining. |
-| **Ownership** | `Client` owns `IrcLink`. The host owns `InboundTx` and `OutboundRx`, and can run them in separate tasks. The built-in client is just another pump over the same pair. |
-| **Line format** | Raw bytes with no CRLF. `InboundLine` refuses more than 8191 + 512 bytes. `OutboundLine` already refuses CR, LF, and NUL. |
+| **Ownership** | `Client` owns `IrcLink`. The host owns `InboundTx` and `OutboundRx`, and can use them from separate goroutines. The built-in client is just another pump over the same pair. |
+| **Line format** | Raw bytes with no CRLF. `InboundLine` refuses more than 8191 + 512 bytes. `proto.OutboundLine` already refuses CR, LF, and NUL. |
 | **Ordering** | FIFO within each direction. No ordering holds across directions. Lines are not reordered by class. |
 | **Delivery** | At most once. Acceptance by a channel does not mean the server received the line. Lost lines surface as protocol timers, never as false state. |
-| **Inbound back-pressure** | Depth 256. `deliver().await` waits for capacity. The session drains continuously, because it never awaits transfers or outbound capacity. |
-| **Host that cannot wait** | `try_deliver` returns `Full`, and the line may be dropped. A dropped line is equivalent to a lost IRC message. |
-| **Outbound back-pressure** | Depth 64. The session holds a bounded queue and uses `Sender::reserve` as one `select!` branch, enabled only when a line is waiting. |
-| **Transfer line requests** | A transfer awaits line capacity inside `select!` with its cancel token and `line_send_timeout` (default 30 s). Timeout fails the attempt with `LinkStalled`, class `Resumable`. |
-| **Best-effort lines** | `XDCC CANCEL` and `XDCC REMOVE` use `try_send`, and are dropped and counted if full. Cancellation never waits for the link. |
+| **Inbound back-pressure** | Capacity 256. `Deliver` waits for capacity. The session drains continuously, because it never waits on transfers or outbound capacity. |
+| **Host that cannot wait** | `TryDeliver` returns `ErrFull`, and the line may be dropped. A dropped line is equivalent to a lost IRC message. |
+| **Outbound back-pressure** | Capacity 64. The session holds a bounded queue. Its `select` has a send case on the outbound channel that is enabled only when a line is waiting: otherwise the case uses a nil channel, which never proceeds. |
+| **Transfer line requests** | A transfer sends its line request to the session in a `select` with `ctx.Done()` and a `LineSendTimeout` timer (default 30 s). Timeout fails the attempt with `LinkStalled`, class `Resumable`. |
+| **Best-effort lines** | `XDCC CANCEL` and `XDCC REMOVE` use a non-blocking send, and are dropped and counted if full. Cancellation never waits for the link. |
+| **Closing** | The library never closes the inbound channel, since several host goroutines may send on it and a send on a closed Go channel panics. Closure is a separate `done` channel that `Deliver` also selects on. The outbound channel has one sender, the session, so the session closes it. |
 | **Pacing** | Flood control belongs to the pump. The built-in pump paces lines. An embedding host applies its own. |
 | **Keepalive** | The pump answers PING. It is IRC transport, and the library does not depend on it. |
 
-**Cancellation safety.**
+**Cancellation safety.** In Go, when a `select` chooses one case, the communications of the other cases do not happen (Go specification, "Select statements"). A send or receive that is a `select` case therefore either completes or has no effect. Every row relies on that.
 
 | Operation | Guarantee |
 |---|---|
-| `OutboundRx::recv` | Wraps `mpsc::Receiver::recv`, documented as cancel safe. If another `select!` branch wins, no line was consumed. |
+| Receive from `OutboundRx.C()` | If another case wins, no item was consumed. |
 | Session inbound read | Same guarantee |
-| Session outbound send | `reserve`, then send on the permit. Tokio documents that a cancelled `send` loses the message, and points to `reserve` to avoid that. A cancelled `reserve` loses only its place in the queue. |
-| `deliver` | Not cancel safe for the event. Cancelling may drop that event, which counts as a lost message. |
-| Pump socket write | The host holds the item until the write finishes. A write abandoned midway is a link failure, and it must report `Down`. |
+| Session outbound send | If another case wins, the line was not sent and stays at the head of the session's queue. No line is lost or duplicated, so no separate reserve step is needed. Epoch filtering still applies when it is sent. |
+| `Deliver` | If ctx ends or the link closes first, the event was not delivered, `Deliver` returns an error, and the caller still holds the event. This is stronger than before, where an abandoned delivery could drop the event unseen. Delivering it again is the host's choice, and a repeated line is filtered by epoch like any other. |
+| Pump socket write | The host holds the item until the write finishes. A `Write` that returns an error may have written part of the line. That is a link failure, and the pump must report `LinkDown`. |
 
 **Epochs and disconnection.**
 
 | Event | Behaviour |
 |---|---|
-| `Ready` with a new epoch | The session records nick and casemapping. `Ready` means registered and able to send. Channel membership is the pump's job, so a pump must join required channels first. |
+| `LinkReady` with a new epoch | The session records nick and casemapping. `LinkReady` means registered and able to send. Channel membership is the pump's job, so a pump must join required channels first. |
 | Item from an old epoch | The pump discards any `OutboundItem` whose epoch is not current, so a queued `XDCC SEND` cannot leak onto a later connection and double-request a pack. The session ignores stale inbound events. |
-| `Down` | Attempts in `Negotiation` fail with `LinkLost`, class `Resumable`. Queued outbound lines are dropped. **Transfers in `Data` continue**, since DCC is a separate TCP connection. If a bot then closes the transfer, as iroffer can [I1], that appears as early EOF. |
-| Retry after `Down` | Waits for the next `Ready`, within the retry budget |
-| `InboundTx` all dropped | Treated as a permanent `Down`. New requests fail with `LinkClosed`. Active `Data` transfers finish. |
-| `OutboundRx` dropped | The session treats it as permanent `Down`. |
-| `Client` shut down | `recv` returns `None` after queued items. `deliver` returns `LinkClosed`. |
+| `LinkDown` | Attempts in `Negotiation` fail with `LinkLost`, class `Resumable`. Queued outbound lines are dropped. **Transfers in `Data` continue**, since DCC is a separate TCP connection. If a bot then closes the transfer, as iroffer can [I1], that appears as early EOF. |
+| Retry after `LinkDown` | Waits for the next `LinkReady`, within the retry budget |
+| `InboundTx.Close` | Treated as a permanent `LinkDown`. New requests fail with `LinkClosed`. Active `Data` transfers finish. Go has no destructor, so a host that abandons `InboundTx` without closing it looks like a quiet link. |
+| `OutboundRx.Close` | The session treats it as permanent `LinkDown`. |
+| `Client` shut down | The session closes the outbound channel after its queued items, so a `range` over `C()` ends after them. `Deliver` returns `ErrLinkClosed`. |
 
 ### Storage worker and publication
 
-**Why a dedicated thread.** The earlier design assumed that aborting a task could stop publication, and primary documentation says otherwise.
+**Why a dedicated goroutine.** An earlier design assumed that aborting a task could stop publication, and primary documentation says otherwise. In Go nothing can stop another goroutine at all, so the conclusion is the same.
 
 | Fact | Source |
 |---|---|
-| Cancelling a `tokio::fs` future stops the waiting, and the blocking operation continues on the pool | [tokio::fs](https://docs.rs/tokio/latest/tokio/fs/index.html) |
-| `abort` has no effect on a started `spawn_blocking` task, and it may stop one that has not started | [JoinHandle](https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html) |
-| A queued blocking task may be cancelled at runtime shutdown, without any guarantee either way | [spawn_blocking](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html) |
-| Dropping a runtime waits forever for started blocking work. `shutdown_timeout` stops waiting and leaks it. | [Runtime](https://docs.rs/tokio/latest/tokio/runtime/struct.Runtime.html) |
-| Long-lived blocking work should use a dedicated thread | [spawn_blocking](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html) |
-| A `tokio::fs::File` may not close when dropped if operations are in flight | [tokio::fs::File](https://docs.rs/tokio/latest/tokio/fs/struct.File.html) |
-| When the main thread ends, the program ends, and other threads stop without running destructors | [std::thread](https://doc.rust-lang.org/std/thread/index.html) |
+| No goroutine can be stopped from outside. `runtime.Goexit` ends only the goroutine that calls it, and no other goroutine is affected. | [runtime.Goexit](https://pkg.go.dev/runtime#Goexit) |
+| Cancellation is advisory. A `CancelFunc` "tells an operation to abandon its work" and "does not wait for the work to stop". A goroutine stops only when it observes `ctx.Done()` and returns. | [context.CancelFunc](https://pkg.go.dev/context#CancelFunc) |
+| Threads blocked in system calls do not count against `GOMAXPROCS`, and their number is not limited by it | [runtime](https://pkg.go.dev/runtime) (Environment Variables) |
+| A program that needs more than `SetMaxThreads` threads crashes. The initial limit is 10,000. A new thread is created when a goroutine is ready and every existing thread is blocked. | [runtime/debug.SetMaxThreads](https://pkg.go.dev/runtime/debug#SetMaxThreads) |
+| Deadlines, and `Close` cancelling pending I/O, apply only to files that support deadlines, and ordinary files usually do not | [os.File.SetDeadline](https://pkg.go.dev/os#File.SetDeadline), [os.File.Close](https://pkg.go.dev/os#File.Close) |
+| On Linux a regular file cannot join the poller and stays in blocking mode. Its `Close` returns without waiting, and the descriptor is closed only when calls in flight on it return. | Go 1.27 source, `os/file_unix.go` (`newFile`) and `internal/poll/fd_unix.go` (`FD.Close`). **Read in the source, not a documented guarantee.** |
+| When `main` returns, the program exits without waiting for other goroutines. `os.Exit` runs no deferred calls. | [Go specification, Program execution](https://go.dev/ref/spec#Program_execution), [os.Exit](https://pkg.go.dev/os#Exit) |
+| An unrecovered panic terminates the program | [Go specification, Handling panics](https://go.dev/ref/spec#Handling_panics) |
+| Atomic operations behave as if sequentially consistent, and an observed atomic write synchronises before the read | [sync/atomic](https://pkg.go.dev/sync/atomic) |
 
-So an aborted task tells you nothing about a filesystem operation. Its result can be learned only from whatever owns that operation.
+So a goroutine having ended, or having been cancelled, tells you nothing about a filesystem operation. Its result can be learned only from whatever owns that operation.
 
-**Design.** Each transfer has one storage worker, a `std::thread` created at `Preflight`. The transfer semaphore bounds how many exist. It uses `cap-std` and `std::fs` directly, and `tokio::fs` is not used for partials.
+**Design.** Each transfer has one storage worker, a goroutine started at `Preflight`. The transfer semaphore bounds how many exist. It uses `os` and `golang.org/x/sys/unix` directly, on descriptors it owns.
 
 | Property | Behaviour |
 |---|---|
 | Jobs | `Open`, `Chunk`, `Checkpoint(trigger)`, `Verify`, `Finalize`, `Discard`, `Close`. Run strictly in order. |
 | State owned | File handles, advisory lock, sidecar, `V`, `W`, `D`, poison flag |
-| Task abort | Dropping the job sender cannot interrupt a running job. The worker finishes the queue, runs `Checkpoint(Failure)`, releases the lock, and exits. |
-| Runtime drop | The worker is not a Tokio task, so it cannot hold up runtime shutdown |
-| Process exit | Stops the worker at an arbitrary point. This is a process crash, and §7.9 and §7.10 recovery applies. |
+| Transfer task ends | The transfer task is the only sender on the job channel, and closes it in a deferred call, so it closes on return or panic. Closing cannot interrupt a running job. The worker finishes the queued jobs, since a closed channel still yields its buffered items, then runs `Checkpoint(Failure)`, releases the lock, and exits. |
+| Client shutdown | There is no runtime to drop. `Shutdown` stops waiting at its deadline, and a worker still in a job keeps running while the process lives, listed in `StorageBusy`. |
+| Panic in the worker | Recovered by its top-level deferred function, which sends the exit signal. The supervisor then reads the ledger ("After the worker exits"). |
+| Process exit | `main` returning, `os.Exit`, or a signal stops the worker at an arbitrary point. This is a process crash, and §7.9 and §7.10 recovery applies. |
 | A second transfer on the partial | Refused while the lock is held, as `Held(Busy)` |
 
-**The publication gate** is the single point that decides whether a transfer can still be cancelled.
+**The publication gate** is the single point that decides whether a transfer can still be cancelled. It is one `atomic.Uint32`, and `Closed { discard }` is two of its values.
 
 | Gate value | Meaning |
 |---|---|
@@ -362,10 +438,10 @@ So an aborted task tells you nothing about a filesystem operation. Its result ca
 
 Only two transitions exist, both atomic compare-and-swaps from `Open`.
 
-- `Open → Closed`: by `cancel()`, shutdown, or any path committing a non-publication outcome.
+- `Open → Closed`: by `Cancel`, shutdown, or any path committing a non-publication outcome.
 - `Open → Claimed`: by the worker, as the **first action of the `Finalize` job**.
 
-A queued `Finalize` that loses to `cancel()` does nothing. Claiming inside the job means a gate can never say `Claimed` for work that never started.
+A queued `Finalize` that loses to `Cancel` does nothing. Claiming inside the job means a gate can never say `Claimed` for work that never started.
 
 **The ledger** records how far publication went. The worker writes it, or the reconciler once a record has been handed over, and each stage is stored **before** its operation begins, or after it returns where stated.
 
@@ -392,24 +468,24 @@ A queued `Finalize` that loses to `cancel()` does nothing. Claiming inside the j
 
 **Supervisor algorithm.**
 
-1. Await the transfer task. `Ok`, panic, and cancelled are all possible, and tokio documents that an aborted task may still report completion. The result alone decides nothing.
+1. Wait for the transfer task's exit signal. It returned normally, returned after cancellation, or panicked and recovered. The signal alone decides nothing.
 2. If the outcome is committed, go to step 5.
 3. Attempt `Open → Closed`. If the gate is `Closed`, commit `Failed(Internal)` when the task panicked, otherwise `Cancelled`.
 4. If the gate is `Claimed`, commit nothing, and wait for the worker.
-5. Await the worker's exit signal, sent by a drop guard so it also fires on unwind. If it ended uncommitted, apply "After the worker exits".
+5. Wait for the worker's exit signal, sent by a deferred function so it also fires on panic. If it ended uncommitted, apply "After the worker exits".
 
 **After the worker exits.** The ledger is read first, because it is evidence that does not depend on the filesystem still being readable.
 
 | Ledger | What it proves | Action |
 |---|---|---|
-| `Claimed`, `IntentDurable` | F2 never started | Commit `Failed(Internal)`, with `intent_persisted` for `IntentDurable`. No probe. |
+| `Claimed`, `IntentDurable` | F2 never started | Commit `Failed(Internal)`, with `IntentPersisted` for `IntentDurable`. No probe. |
 | `PublishInFlight` | F2 may have acted. A panic means it is no longer running. | Hand the record to the reconciler for an immediate probe |
 | `PublishUnknown` | The worker already handed the record over | Nothing |
-| `Published`, `Cleaned` | The file reached its final name | Commit `Completed { publication: NameUnconfirmed, cleanup_pending: true }`. No probe. |
+| `Published`, `Cleaned` | The file reached its final name | Commit `Completed` with `Publication = NameUnconfirmed` and `CleanupPending = true`. No probe. |
 
 ### Publication probe
 
-One classification, used by the worker, the reconciler, and startup recovery. It compares names against the file's identity, using no-follow lookups relative to the open directory handle. Identity is the device and inode recorded at open. After a restart it is the sidecar's `file_id`.
+One classification, used by the worker, the reconciler, and startup recovery. It compares names against the file's identity, using no-follow lookups (`fstatat` with `AT_SYMLINK_NOFOLLOW`) relative to the open directory descriptor. Identity is the device and inode recorded at open. After a restart it is the sidecar's `file_id`.
 
 **A failed inspection is never evidence about publication.** `ENOENT` is the only lookup error that means a name is absent. Every other error, such as `EIO`, `ESTALE`, `EACCES`, or a timeout, is a failed lookup. So is a platform that cannot return a stable identity.
 
@@ -439,21 +515,21 @@ An `Indeterminate` result is not retried in place, and it does not end the trans
 
 | Bound | Rule |
 |---|---|
-| Threads | One reconciler per `Client`. It starts with the first job, and exits when no record is armed and no recovery job is queued. A second is never started, even if a job hangs. |
+| Goroutines | One reconciler per `Client`. It starts with the first job, and exits when no record is armed and no recovery job is queued. A second is never started, even if a job hangs. |
 | Concurrency | One job at a time. Armed records go in turn, and before any recovery job, because a transfer is waiting on them. |
 | Schedule | Records from the supervisor are probed at once. Others wait the first delay. Delays start at 5 s and double to a 5 min cap. |
 | Budget | 8 attempts per record, about 10 minutes. The record then goes dormant, and keeps everything it holds. |
-| Re-arming | `Client::reconcile_unresolved()` is synchronous, idempotent, and does not wait for the work. It gives each dormant record one more attempt, and repeated calls before that attempt runs have no further effect. It also queues recovery jobs (see "Reconciler jobs"). |
+| Re-arming | `Client.ReconcileUnresolved()` is synchronous, idempotent, and does not wait for the work. It gives each dormant record one more attempt, and repeated calls before that attempt runs have no further effect. It also queues recovery jobs (see "Reconciler jobs"). |
 | Records | Each keeps its transfer slot, so the transfer limit bounds them. Dormant records reduce capacity until they resolve or the `Client` restarts. |
 
-A job that never returns stalls this thread, and the others wait for it. They stay unresolved, which is true. That is the price of a fixed thread count.
+A job that never returns stalls this goroutine, and the others wait for it. They stay unresolved, which is true. That is the price of a fixed goroutine count.
 
 **A probe job only inspects and commits.** It never runs F2 to F5, never deletes, and never applies a conflict policy.
 
 | Probe result | Commit | Then |
 |---|---|---|
-| `Same` | `Completed { publication: NameUnconfirmed, cleanup_pending: true }` | Lock and slot released. Recovery does the cleanup. |
-| `Absent` | `Failed(Storage)`, or `Failed(Internal)` after a worker panic, with `intent_persisted` | Lock and slot released. Recovery row 1 may publish, under D18. |
+| `Same` | `Completed` with `Publication = NameUnconfirmed` and `CleanupPending = true` | Lock and slot released. Recovery does the cleanup. |
+| `Absent` | `Failed(Storage)`, or `Failed(Internal)` after a worker panic, with `IntentPersisted` | Lock and slot released. Recovery row 1 may publish, under D18. |
 | `Different` | `Failed(FinalExists)` | Lock and slot released. Recovery row 4 holds the partial. |
 | `Indeterminate` | Nothing | Next attempt, or dormant |
 
@@ -461,34 +537,34 @@ A job that never returns stalls this thread, and the others wait for it. They st
 
 | Surface | Behaviour |
 |---|---|
-| `wait()` | Stays pending. It resolves only if a worker or reconciler commits. It is cancel-safe, so a host bounds it with a timeout. |
-| `outcome()` | `None` |
-| `unresolved()` | `Some(UnresolvedTransfer)`, with the owner, cause, and attempts so far |
-| `Status` | `state: PublicState::PublicationUnknown` |
-| Events | `Event::PublicationUnresolved` on entry and whenever the owner changes. No `Finished`. |
+| `Wait(ctx)` | Stays pending. It resolves only if a worker or reconciler commits. Returning early because ctx ended changes nothing, so a host bounds it with a context deadline. |
+| `Outcome()` | Reports false |
+| `Unresolved()` | Returns the `UnresolvedTransfer`, with the owner, cause, and attempts so far |
+| `Status` | `State` is `PublicationUnknown` |
+| Events | `PublicationUnresolved` on entry and whenever the owner changes. No `Finished`. |
 | Stream end | Open while the worker or reconciler owns the transfer. When the owner becomes `NextStartup`, the stream delivers that event and ends, with no `Finished`. |
-| `cancel()`, `cancel_and_discard()` | `TooLate`. Nothing is deleted. |
-| New request, or `resume` for the partial | `Held(Busy)` while the record holds the lock |
-| `ResumeDecision::RestartFromZero` | Refused for the same reason |
+| `Cancel()`, `CancelAndDiscard()` | `TooLate`. Nothing is deleted. |
+| New request, or `Resume` for the partial | `Held(Busy)` while the record holds the lock |
+| `RestartFromZero` resume decision | Refused for the same reason |
 | Retry engine | Does not run, because only a terminal `Failed` can be retried |
 
-A dormant record leaves `wait()` pending with nothing scheduled. So does an owner of `NextStartup`, and in that case nothing in this process can resolve it. Hosts use `unresolved()` or the shutdown report to stop waiting.
+A dormant record leaves `Wait` pending with nothing scheduled. So does an owner of `NextStartup`, and in that case nothing in this process can resolve it. Hosts use `Unresolved()` or the shutdown report to stop waiting.
 
 ### Reconciler jobs
 
-The reconciler thread only executes work. **What a job may do comes from its type, never from the thread it runs on.** There are two types.
+The reconciler goroutine only executes work. **What a job may do comes from its type, never from the goroutine it runs on.** There are two types.
 
 | | Probe job | Recovery job |
 |---|---|---|
 | Subject | A claimed transfer in this process with no outcome | A partial left at §7.10 row 6 or 7 by an earlier recovery, with no transfer in this process |
-| Created by | Handoff, the schedule, or a re-arm | `reconcile_unresolved()`, one per such partial. A partial with a record never gets one. |
-| State owner | The record, `ResolutionOwner::Reconciler` | No `ResolutionOwner`, since no transfer exists. The `finalizing` sidecar on disk is the state, and between jobs nothing is held in memory but the report. |
-| Lock | Already held by the record. Released only by a conclusive commit, or at shutdown. | Taken without blocking when the job starts, and released when it ends. If it is busy, the job changes nothing, records the skip, and the partial stays eligible. |
+| Created by | Handoff, the schedule, or a re-arm | `ReconcileUnresolved()`, one per such partial. A partial with a record never gets one. |
+| State owner | The record, owner `Reconciler` | No `ResolutionOwner`, since no transfer exists. The `finalizing` sidecar on disk is the state, and between jobs nothing is held in memory but the report. |
+| Lock | Already held by the record. Released only by a conclusive commit, or at shutdown. | Taken without blocking (`flock` with `LOCK_NB`) when the job starts, and released when it ends. If it is busy, the job changes nothing, records the skip, and the partial stays eligible. |
 | Transfer slot | Held by the record | None |
 | Evidence | The publication probe | Lookups made in this job, after taking the lock. A result from an earlier job or pass is never reused. |
 | May change | The ledger and the transfer's outcome | Only what §7.10 rows 1 to 3 direct, plus the held status and report |
 | Never | Run F2 to F5, clean up, delete, write the sidecar, apply a conflict policy | Commit an outcome, touch a record, apply a conflict policy, discard a partial |
-| Result visible in | `wait()`, `outcome()`, `unresolved()`, events | `recovery_report()` and `partials()` |
+| Result visible in | `Wait`, `Outcome`, `Unresolved`, events | `RecoveryReport()` and `Partials()` |
 | Retry bound | 8 attempts, then one per re-arm | None automatic: no schedule and no budget. At most one queued job per partial, however often the host calls. |
 | At shutdown | One more attempt, then the record closes | Queued jobs are dropped, and a running job stops at its next stop check |
 
@@ -504,13 +580,13 @@ Every point where a job can stop is a state recovery already handles, so a stopp
 
 **`Indeterminate` authorises nothing, in either job type.** It never changes a file name, the partial, or the sidecar, at any step. In a probe job the record stays open. In a recovery job the partial is row 6. An earlier conclusive observation in the same job does not outlive it: if a repeated F2 ends `Indeterminate`, the job stops before F3, and no cleanup follows.
 
-A long job delays others, without making anything false. A row 1 digest check of a large file holds this thread for its whole length, and queued jobs wait.
+A long job delays others, without making anything false. A row 1 digest check of a large file holds this goroutine for its whole length, and queued jobs wait.
 
 ### Cancellation
 
-A `CancellationToken` tree: client root, then one child per transfer. The gate decides the outcome, and the token only stops work.
+A `context.Context` tree: the client's root context, then one child per transfer from `context.WithCancel`. The gate decides the outcome, and the context only stops work.
 
-| When `cancel()` runs | Gate result | `CancelDisposition` | Outcome |
+| When `Cancel()` runs | Gate result | `CancelDisposition` | Outcome |
 |---|---|---|---|
 | Any time before `Finalize` starts, including during `Verifying` | `Closed` | `Accepted` | `Cancelled`, partial kept. A running storage job finishes first, and cannot be interrupted. |
 | `Finalize` queued, not started | `Closed` | `Accepted` | `Cancelled`. The job sees the closed gate and does nothing. |
@@ -522,100 +598,112 @@ A `CancellationToken` tree: client root, then one child per transfer. The gate d
 
 | Trigger | Behaviour |
 |---|---|
-| `cancel()` accepted | Stop reading. Run `Checkpoint(Cancel)`. Send best-effort `XDCC CANCEL`, or `XDCC REMOVE` when queued. Keep the partial. Commit `Cancelled`. |
-| `cancel_and_discard()` accepted | As above, then a `Discard` job deletes partial and sidecar. It runs only after the gate is `Closed`, so it can never race publication, and it only deletes files this transfer created. It is never applied after `TooLate`. |
-| `shutdown(Graceful)` | See below |
+| `Cancel()` accepted | Stop reading. Run `Checkpoint(Cancel)`. Send best-effort `XDCC CANCEL`, or `XDCC REMOVE` when queued. Keep the partial. Commit `Cancelled`. |
+| `CancelAndDiscard()` accepted | As above, then a `Discard` job deletes partial and sidecar. It runs only after the gate is `Closed`, so it can never race publication, and it only deletes files this transfer created. It is never applied after `TooLate`. |
+| `Shutdown(ctx, ShutdownGraceful)` | See below |
 | Process death | Sidecars and partial files allow a later resume (§7.9, §7.10) |
 
-All `select!` branches in the transfer task are cancel-safe. A chunk handed to the worker is recorded in the §7.6 counters, or fails the transfer.
+Every `select` in the transfer task can be left by any of its cases, by the rule in "IRC link contract", and every blocking point includes `ctx.Done()`. A socket `Read` does not observe a context, so the transfer task registers `context.AfterFunc(ctx, ...)` to set a past read deadline on the DCC connection, which makes a pending `Read` return. A chunk handed to the worker is recorded in the §7.6 counters, or fails the transfer.
 
 ### Shutdown
 
 1. Stop new requests.
-2. For each transfer, attempt the same gate change as `cancel()`.
-3. Wait for transfers to resolve, up to `shutdown_deadline` (default 30 s). Subscribers are never waited on.
+2. For each transfer, attempt the same gate change as `Cancel()`.
+3. Wait for transfers to resolve, until the deadline: the earlier of ctx's deadline and `ShutdownDeadline` (default 30 s). Subscribers are never waited on.
 4. Set the reconciler's stop flag for recovery jobs. Queued ones are dropped, and no new one is accepted. Before the deadline, the reconciler gives every record, dormant ones included, one more attempt, within the time left.
-5. At the deadline, abort remaining transfer tasks. The supervisor commits `Cancelled` for closed gates. A worker still running a job keeps running, and is listed in `storage_busy`.
-6. Stop the reconciler. Every record still open is closed, which releases its handles, lock, and slot, and its owner becomes `NextStartup`. A probe still running is abandoned, and its result is discarded when it returns. A recovery job still running is listed in `recovery_busy`. It keeps its partial's lock until it reaches its next stop check, and takes no further step. Its result is not reported, and the next recovery establishes the state from the disk.
+5. At the deadline, stop waiting for the remaining transfer tasks. They cannot be aborted, but their contexts were cancelled in step 2, and every blocking point in a transfer task watches its context, so they return without waiting on storage. The supervisor commits `Cancelled` for closed gates. A worker still running a job keeps running, and is listed in `StorageBusy`.
+6. Stop the reconciler. Every record still open is closed, which releases its handles, lock, and slot, and its owner becomes `NextStartup`. A probe still running is abandoned, and its result is discarded when it returns. A recovery job still running is listed in `RecoveryBusy`. It keeps its partial's lock until it reaches its next stop check, and takes no further step. Its result is not reported, and the next recovery establishes the state from the disk.
 7. For each claimed transfer with no outcome, read the ledger.
 
 | Ledger at deadline | Action | Why |
 |---|---|---|
-| `Published` or `Cleaned` | Commit `Completed`, with `publication: NameUnconfirmed`, `cleanup_pending: true` | Publication is known. Fields may understate, and the worker's later commit is ignored. |
-| `Claimed`, `IntentDurable`, `PublishInFlight` | Commit nothing, and add to `unresolved`, owner `Worker` | The true result is unknown, and any terminal value could be false |
-| `PublishInFlight` or `PublishUnknown`, with the worker gone | Commit nothing, and add to `unresolved`, owner `NextStartup` | As above, and a failed inspection is not evidence |
+| `Published` or `Cleaned` | Commit `Completed`, with `Publication = NameUnconfirmed` and `CleanupPending = true` | Publication is known. Fields may understate, and the worker's later commit is ignored. |
+| `Claimed`, `IntentDurable`, `PublishInFlight` | Commit nothing, and add to `Unresolved`, owner `Worker` | The true result is unknown, and any terminal value could be false |
+| `PublishInFlight` or `PublishUnknown`, with the worker gone | Commit nothing, and add to `Unresolved`, owner `NextStartup` | As above, and a failed inspection is not evidence |
 
-```rust
-pub struct ShutdownReport {
-    pub finished: usize,
-    pub unresolved: Vec<UnresolvedTransfer>,   // no outcome committed
-    pub storage_busy: Vec<TransferId>,         // Cancelled, but a job is still running
-    pub recovery_busy: Vec<PartialId>,         // a recovery job has not reached a stop check
+**Goroutines after `Shutdown` returns.** Go has no runtime to drop, and nothing joins goroutines at exit. `Shutdown` returns at the deadline even if a storage worker, a probe, or a recovery job is still inside a system call. Those goroutines leak until the call returns, and they are the ones listed in the report. The host may exit at any time afterwards, which counts as a process crash for storage. `Shutdown` may be called once; later calls, and other methods that start work, return `ErrClientClosed`. Go has no way to consume the `Client` value, so this is checked at run time.
+
+```go
+type ShutdownReport struct {
+	Finished     int
+	Unresolved   []UnresolvedTransfer // no outcome committed
+	StorageBusy  []TransferID         // Cancelled, but a job is still running
+	RecoveryBusy []PartialID          // a recovery job has not reached a stop check
 }
 
-pub struct UnresolvedTransfer {
-    pub id: TransferId,
-    pub stage: PublicationStage,
-    pub final_name: SafeName,
-    pub owner: ResolutionOwner,
-    pub cause: UnresolvedCause,
-    pub attempts: u32,
+type UnresolvedTransfer struct {
+	ID        TransferID
+	Stage     PublicationStage
+	FinalName policy.SafeName
+	Owner     ResolutionOwner
+	Cause     UnresolvedCause
+	Attempts  uint32
 }
 
-#[non_exhaustive]
-pub enum ResolutionOwner { Worker, Reconciler, NextStartup }
+type ResolutionOwner uint8
 
-#[non_exhaustive]
-pub enum UnresolvedCause {
-    OperationRunning,           // the worker has not returned from F1 or F2
-    LookupFailed,               // a name could not be inspected
-    IdentityUnavailable,        // the filesystem gives no stable identity
-    FileAtNeitherName,          // the file is at neither name
-}
+const (
+	OwnerWorker ResolutionOwner = iota
+	OwnerReconciler
+	OwnerNextStartup
+)
+
+func (o ResolutionOwner) String() string
+
+type UnresolvedCause uint8
+
+const (
+	CauseOperationRunning    UnresolvedCause = iota // the worker has not returned from F1 or F2
+	CauseLookupFailed                               // a name could not be inspected
+	CauseIdentityUnavailable                        // the filesystem gives no stable identity
+	CauseFileAtNeitherName                          // the file is at neither name
+)
+
+func (c UnresolvedCause) String() string
 ```
 
 **Unresolved is a report, not a terminal state.** For a running worker, no probe runs, since the answer could change a moment later, and a probe of the same directory can hang the same way.
 
 | What happens next | Result |
 |---|---|
-| The worker finishes while the process lives | It commits normally, even after `shutdown` returned, if its result is conclusive. Held handles see it. Exactly once holds. |
-| The worker's probe is `Indeterminate` after `shutdown` | No reconciler remains. The worker closes the record, and the owner becomes `NextStartup`. Nothing is committed. |
+| The worker finishes while the process lives | It commits normally, even after `Shutdown` returned, if its result is conclusive. Held handles see it. Exactly once holds. |
+| The worker's probe is `Indeterminate` after `Shutdown` | No reconciler remains. The worker closes the record, and the owner becomes `NextStartup`. Nothing is committed. |
 | The process exits first | No outcome in this process. Startup recovery establishes the state from the disk. |
-| The operation never returns | `wait()` stays pending, and `outcome()` stays `None`. Nothing in user space can resolve a stuck kernel operation. Hosts bound the wait with a timeout, which is safe because `wait()` is cancel-safe. Streams stay open. |
-| The operation returned, and publication could not be established | `wait()` stays pending, and `outcome()` stays `None`, as in "Reconciliation". Streams end when the owner becomes `NextStartup`. |
+| The operation never returns | `Wait` stays pending, and `Outcome()` reports false. Nothing in user space can resolve a stuck kernel operation. Hosts bound the wait with a context deadline, which is safe because leaving `Wait` changes nothing. Streams stay open. |
+| The operation returned, and publication could not be established | `Wait` stays pending, and `Outcome()` reports false, as in "Reconciliation". Streams end when the owner becomes `NextStartup`. |
 
-So `wait()` can stay pending in two cases: a storage operation that never returns, and a publication that nothing has yet been able to establish, including after the operation returned an error. Exiting with unresolved transfers is safe, and it counts as a process crash for storage.
+So `Wait` can stay pending in two cases: a storage operation that never returns, and a publication that nothing has yet been able to establish, including after the operation returned an error. Exiting with unresolved transfers is safe, and it counts as a process crash for storage.
 
 ### Error propagation
 
 ```mermaid
 flowchart TB
-    Parse[ParseError] -- counted and logged, no state change --> Session
-    Policy[PolicyError] --> Reject[Offer rejected, event emitted]
-    Io[io::Error] --> Class[Classified]
+    Parse[Parse error] -- counted and logged, no state change --> Session
+    Policy[Policy refusal] --> Reject[Offer rejected, event emitted]
+    Io[OS error: os.PathError, syscall.Errno] --> Class[Classified]
     Class --> TE[TransferError]
     TE --> Retry{RetryClass}
     Retry -- Resumable --> Backoff[Backoff and retry]
     Retry -- Never --> Failed[Terminal Failed]
-    SE[LinkEvent::Down] -- negotiating attempts fail --> TE
+    SE[LinkEvent LinkDown] -- negotiating attempts fail --> TE
 ```
 
 Rules:
 
 1. A parse failure never affects a transfer or a session.
-2. No panics from network input. `unwrap` and `expect` are denied by Clippy in non-test code.
-3. Each error type has a `kind()`, so hosts need not match strings.
-4. `io::Error` is wrapped with context: operation and role.
+2. No panics on any input (GO_PORT.md §3). Fuzz targets fail on a panic. Every goroutine the library starts recovers at its top, as in "Tasks", because an unrecovered panic would end the host's process.
+3. Each error type has a `Kind` field, read with `errors.As`, so hosts need not match strings.
+4. OS errors are wrapped with context, operation and role, and stay reachable through `Unwrap`, so `errors.Is(err, syscall.ENOSPC)` works.
 
 ## 7. State machines
 
-Implemented as `enum` state plus a pure function:
+Implemented as a state value plus a pure function:
 
-```rust
-fn step(state: State, input: Input, now: Instant, ctx: &Ctx) -> (State, Vec<Action>);
+```go
+func Step(s State, in Input, now time.Duration, p *Params) (State, []Action)
 ```
 
-`Input` covers parsed IRC events, socket and disk results, timers, and cancel. `Action` covers send a line, connect, listen, open a partial, set a timer, emit an event. The engine executes actions. Property tests can run the machine with no sockets at all.
+`State` is a struct whose `Kind` is a `uint8` enum, with per-state fields, as `proto.DccMessage` is. `now` is monotonic time since an origin the engine chooses, the same convention as `policy.OfferRateLimiter.Check`. The machine reads no clock. `Params` holds the configuration and profile, and `Step` does not modify it. It is not named `ctx`, so it is not mistaken for a `context.Context`. `Input` covers parsed IRC events, socket and disk results, timers, and cancel. `Action` covers send a line, connect, listen, open a partial, set a timer, emit an event. The engine executes actions. Property tests (`rapid`) can run the machine with no sockets at all.
 
 ### 7.1 Overview
 
@@ -655,7 +743,7 @@ stateDiagram-v2
     Listening --> Cancelled: cancel
 ```
 
-`P` is defined in §7.6. A complete partial with overlap disabled skips the network and sends best-effort `XDCC CANCEL`. `LinkEvent::Down` fails any non-terminal negotiation state with `LinkLost`.
+`P` is defined in §7.6. A complete partial with overlap disabled skips the network and sends best-effort `XDCC CANCEL`. A `LinkEvent` of kind `LinkDown` fails any non-terminal negotiation state with `LinkLost`.
 
 | State | Valid inputs | Invalid inputs, ignored and counted |
 |---|---|---|
@@ -713,13 +801,15 @@ stateDiagram-v2
 
 | State | Meaning | Partial |
 |---|---|---|
-| `Completed { integrity, publication }` | File is at its final name, with structural checks passed | Removed, the sidecar too, unless cleanup is pending |
-| `Failed { kind, retry }` | Attempts exhausted, or non-retryable | Kept |
+| `Completed`, with `Integrity` and `Publication` | File is at its final name, with structural checks passed | Removed, the sidecar too, unless cleanup is pending |
+| `Failed`, with `Kind` and `Retry` | Attempts exhausted, or non-retryable | Kept |
 | `Cancelled` | The gate closed before claim, so nothing was published | Kept, or discarded on request |
 
-`allow_unknown_size` adds a fourth outcome, `EndedUnverified`, which is deliberately not `Completed`. The file stays at its partial name.
+`AllowUnknownSize` adds a fourth outcome, `EndedUnverified`, which is deliberately not `Completed`. The file stays at its partial name.
 
 `PublicationUnknown` is not a terminal state and has no entry here (§6).
+
+Throughout this document, `Failed(Kind)` is shorthand for a `TerminalState` of kind `TerminalFailed` whose `*TransferError` has that `Kind`, and `Held(Reason)` for a partial whose held status has that reason.
 
 ### 7.5 How a false "complete" is prevented
 
@@ -731,12 +821,12 @@ stateDiagram-v2
 4. `R == V + W`, so no received byte is unaccounted for.
 5. Nothing beyond `Z` was accepted. Excess bytes were read into a bounded buffer, discarded, and failed the transfer.
 6. Every write was checked, and short writes were looped.
-7. `sync_all` returned success (F0 in §7.10).
+7. `partial.Sync()` (fsync) returned success (F0 in §7.10).
 8. `fstat(partial).len == Z` on the open handle.
 9. Any requested digest matches. A host-required digest that cannot be computed is a failure.
 10. No-replace publication succeeded, or a probe returned `Same` (F2 in §7.10).
 
-Directory sync is not a precondition. Its result is reported as `publication`, because once the name is visible, failing the transfer would be false, and a retry would hit `FinalExists`.
+Directory sync is not a precondition. Its result is reported as `Publication`, because once the name is visible, failing the transfer would be false, and a retry would hit `FinalExists`.
 
 For the same reason, `Cancelled` is committed only after the gate closed, and `Failed` is committed only when the file is known not to be published.
 
@@ -747,10 +837,10 @@ These signals never contribute: bot notices, `Transfer Completed` text, EOF, ACK
 | Level | Guarantee | Applies to |
 |---|---|---|
 | **Structural completion** | The published file has exactly `Z` bytes, every byte was received in order on this protocol's accounting, nothing was overwritten, and no partial was published. | Every `Completed` |
-| **Content integrity against a trusted digest** | The file's bytes match a SHA-256 that the host obtained from a source it trusts. | Only `IntegrityLevel::Sha256HostSupplied` |
-| **Corruption check from an untrusted source** | Bot MD5 or a CRC32 in the filename matched. This detects accidental corruption, and a malicious sender can supply a matching value. | `Md5BotSupplied`, `Crc32Filename` |
+| **Content integrity against a trusted digest** | The file's bytes match a SHA-256 that the host obtained from a source it trusts. | Only `IntegritySha256HostSupplied` |
+| **Corruption check from an untrusted source** | Bot MD5 or a CRC32 in the filename matched. This detects accidental corruption, and a malicious sender can supply a matching value. | `IntegrityMd5BotSupplied`, `IntegrityCrc32Filename` |
 
-**Undetectable under `SizeOnly`.** Without a digest, these end as `Completed { integrity: SizeOnly }`, by design and without any error:
+**Undetectable under `SizeOnly`.** Without a digest, these end as `Completed` with `Integrity = SizeOnly`, by design and without any error:
 
 - Same-length corruption anywhere in the data.
 - Same-length substitution of the file by the sender or a network attacker.
@@ -787,6 +877,8 @@ The earlier single `received` and `written` counters could not describe overlap,
 | `W` | `new_written` | Attempt | Bytes newly written to the file this attempt |
 | `A` | `validated_pos` | Attempt | Absolute position validated locally. `A = P + V + W`. |
 
+All are `uint64` in Go. The equations below never subtract a larger value from a smaller one, so none can wrap.
+
 **Equations.** These hold whenever no chunk is mid-processing.
 
 | ID | Equation | Meaning |
@@ -815,7 +907,7 @@ The earlier single `received` and `written` counters could not describe overlap,
 | AK-5 | ACKs depend on `A`, not `D`. They report receipt and promise no durability. |
 | AK-6 | Width follows `AckPolicy`. The value is unaffected. |
 
-**Progress.** Public `Progress.position` is `max(E, A)`, which never moves backwards during overlap, and the bytes-per-second figure counts `W` only. Re-downloaded overlap is not new progress.
+**Progress.** Public `Progress.Position` is `max(E, A)`, which never moves backwards during overlap, and the bytes-per-second figure counts `W` only. Re-downloaded overlap is not new progress.
 
 **Completion.** See §7.5. In these symbols, `A == Z`, `V == Vt`, and `R == V + W`, with `L_now == Z` by `fstat`.
 
@@ -855,7 +947,7 @@ The earlier single `received` and `written` counters could not describe overlap,
 | INV-10 | `E <= D` in every attempt |
 | INV-11 | `Z`, `wire_name`, port, and token are immutable within an attempt |
 | INV-12 | Terminal states have no outgoing transitions |
-| INV-13 | No transfer task awaits an observer |
+| INV-13 | No transfer task waits on an observer |
 | INV-14 | A final name appears only after F0, the gate claim, and F1 in §7.10 |
 | INV-15 | The gate leaves `Open` at most once, and never changes afterwards |
 | INV-16 | `Cancelled` implies the gate is `Closed`, and the worker never performed F1 or later |
@@ -864,7 +956,7 @@ The earlier single `received` and `written` counters could not describe overlap,
 | INV-19 | After a sync failure, the poison flag stays set and `D` does not change for that worker's lifetime |
 | INV-20 | `Indeterminate` never commits an outcome, and never leads to a publish, cleanup, or delete, in any job or recovery pass |
 | INV-21 | A claimed transfer with no outcome always has one owner: worker, reconciler, or next startup |
-| INV-22 | A `Client` has at most one reconciler thread running one job. Each record has a bounded number of attempts between host actions, and each partial at most one queued recovery job. |
+| INV-22 | A `Client` has at most one reconciler goroutine running one job. Each record has a bounded number of attempts between host actions, and each partial at most one queued recovery job. |
 | INV-23 | A probe job changes no file name, partial, or sidecar. A recovery job changes one only under the partial's lock, on lookups made in that job, as §7.10 rows 1 to 3 direct. |
 
 ### 7.7 Timers
@@ -880,7 +972,7 @@ The earlier single `received` and `written` counters could not describe overlap,
 | Drain grace | 10 s | Client choice |
 | ACK interval | 1 s or 1 MiB, or after read batch | Client choice |
 | Checkpoint | 30 s or 256 MiB of `W` | Trades durability against `fsync` cost. Overlap bytes never count. |
-| Shutdown deadline | 30 s | Client choice |
+| Shutdown deadline | 30 s | Client choice. A shorter deadline on the context passed to `Shutdown` wins. |
 | Reconciliation | 5 s, doubling to 5 min, 8 attempts | Long enough for a brief outage, then quiet until a host asks (§6). Probe jobs only. Recovery jobs have no timer. |
 
 ### 7.8 Retry and recovery
@@ -908,11 +1000,11 @@ The earlier single `received` and `written` counters could not describe overlap,
 | Publication unknown | Not applicable | Not terminal, so no retry. See §6. |
 | Overrun | `Never` | Terminal |
 
-Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot budget bounds total retries across transfers. Progress resets the attempt count only after `W` reaches 1 MiB in an attempt, which stops a bot that disconnects instantly from causing an infinite loop.
+Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot budget bounds total retries across transfers. Progress resets the attempt count only after `W` reaches 1 MiB in an attempt, which stops a bot that disconnects instantly from causing an infinite loop. Jitter is drawn by the engine and passed to the machine, which reads no randomness.
 
 ### 7.9 Sidecar and checkpoints
 
-`<name>.xdccmeta` holds versioned JSON, one per partial.
+`<name>.xdccmeta` holds versioned JSON, one per partial, written with `encoding/json`.
 
 ```json
 {
@@ -941,7 +1033,7 @@ Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot bud
 
 **Creation.** No data is written until the sidecar is durable.
 
-1. Create the partial exclusively.
+1. Create the partial exclusively (`O_CREAT | O_EXCL`, through `openat2`).
 2. Write the first sidecar with `durable_offset = 0` using CP3 to CP6. CP6 also makes the partial's name durable.
 
 **Checkpoint protocol.**
@@ -949,11 +1041,11 @@ Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot bud
 | Step | Action | Failure |
 |---|---|---|
 | CP1 | Evaluate rule CE. On skip, stop here. Otherwise it gives target `T`. | n/a |
-| CP2 | `partial.sync_data()` | Set poison, abort attempt, `DurabilityFailed` |
+| CP2 | `unix.Fdatasync` on the partial | Set poison, abort attempt, `DurabilityFailed` |
 | CP3 | Write the new state with `durable_offset = T`, `seq + 1`, to `<name>.xdccmeta.tmp` | Abort attempt |
-| CP4 | `tmp.sync_all()` | Set poison, abort attempt |
+| CP4 | `tmp.Sync()` (fsync) | Set poison, abort attempt |
 | CP5 | Atomically rename the temp file over the sidecar | Abort attempt |
-| CP6 | Sync the directory where supported | `Unsupported`: continue, and record it. `Failed`: set poison, abort attempt. |
+| CP6 | Sync the directory where supported: `Sync()` on the directory's `*os.File` | `Unsupported`: continue, and record it. `Failed`: set poison, abort attempt. |
 | CP7 | Set in-memory `D = T` | n/a |
 
 **Checkpoint eligibility, rule CE.** This is the one rule for every caller. Callers only submit a `Checkpoint(trigger)` job. The storage worker evaluates the rule when the job runs, between chunks, so `A`, `V`, and `W` are always quiescent. `research/accounting_check.py` implements the same function.
@@ -974,7 +1066,7 @@ plan_checkpoint(trigger):
 | `Timer` | §7.7 interval | A skip is normal during overlap |
 | `ByteThreshold` | `W` since the last record | Counts new bytes only, so overlap cannot fire it |
 | `Cancel` | Accepted cancel | Best effort |
-| `Failure` | Failed attempt, or the job queue closing | Best effort. Runs on sync-failure paths too, where poison makes it a no-op. |
+| `Failure` | Failed attempt, or the job channel closing | Best effort. Runs on sync-failure paths too, where poison makes it a no-op. |
 | `Finalize` | F1 | The only trigger that may rewrite the sidecar without advancing `D`, because it records a phase |
 
 | Moment, with `D = E = 400`, `O = 64` | `V` | `W` | `A` | Result |
@@ -1004,7 +1096,7 @@ plan_checkpoint(trigger):
 | CP5 done, before CP6 | After power loss, old or new sidecar | Either is valid, because data was synced through `T` first |
 | CP6 done | New sidecar | Normal |
 
-**Held partials.** A held partial is never auto-resumed and never auto-deleted. It is listed by `Client::partials()` for a host decision.
+**Held partials.** A held partial is never auto-resumed and never auto-deleted. It is listed by `Client.Partials` for a host decision.
 
 | Condition | Status |
 |---|---|
@@ -1022,16 +1114,16 @@ plan_checkpoint(trigger):
 
 | Step | Action | On failure |
 |---|---|---|
-| F0 | Set final permissions, then `partial.sync_all()` | `Failed(DurabilityFailed)`, nothing published. Still cancellable. |
+| F0 | Set final permissions, then `partial.Sync()` (fsync) | `Failed(DurabilityFailed)`, nothing published. Still cancellable. |
 | G | Gate claim, the first action of the `Finalize` job | Lost to cancel: the job ends and touches nothing |
-| F1 | Sidecar: `phase = finalizing`, `final_name = N`, `file_id`, `durable_offset = Z`, through rule CE with trigger `Finalize`, then CP2 to CP7 | `Failed(DurabilityFailed)`, nothing published. Sets `intent_persisted` if CP5 ran. |
-| F2 | Publish without replacing. Linux: `renameat2(RENAME_NOREPLACE)`. On `EINVAL`: `Dir::hard_link`. | See "F2 results" |
+| F1 | Sidecar: `phase = finalizing`, `final_name = N`, `file_id`, `durable_offset = Z`, through rule CE with trigger `Finalize`, then CP2 to CP7 | `Failed(DurabilityFailed)`, nothing published. Sets `IntentPersisted` if CP5 ran. |
+| F2 | Publish without replacing. Linux: `unix.Renameat2` with `RENAME_NOREPLACE`. On `EINVAL`: `unix.Linkat` (`linkat(2)`) within the directory descriptor. | See "F2 results" |
 | F3 | Sync the directory | See below |
-| F4 | Hard-link path only: remove the partial name, then sync the directory | See below |
+| F4 | Hard-link path only: remove the partial name (`unlinkat`), then sync the directory | See below |
 | F5 | Remove the sidecar, then sync the directory | See below |
 | F6 | Commit `Completed` | n/a |
 
-The storage worker runs G to F6 as one uninterrupted job, so no abort or deadline can split it. Steps F1 onward run only after a successful claim.
+The storage worker runs G to F6 as one uninterrupted job, so no cancellation or deadline can split it. Steps F1 onward run only after a successful claim.
 
 **F2 results.** A returned error does not prove nothing happened. On network filesystems a reply can be lost after the server acted.
 
@@ -1044,7 +1136,7 @@ The storage worker runs G to F6 as one uninterrupted job, so no abort or deadlin
 | Probe result | Action in the worker |
 |---|---|
 | `Same` | Ledger `Published`. Continue to F3. |
-| `Absent` | `Failed(Storage)`, with `intent_persisted` |
+| `Absent` | `Failed(Storage)`, with `IntentPersisted` |
 | `Different` | Conflict policy. A chosen new name repeats F1. Otherwise `Failed(FinalExists)`. |
 | `Indeterminate` | Ledger `PublishUnknown`. Hand the record to the reconciler and exit, with no outcome. If no reconciler remains, close the record, and startup recovery owns it. |
 
@@ -1057,7 +1149,7 @@ The storage worker runs G to F6 as one uninterrupted job, so no abort or deadlin
 | FA-1 | An F2 that has returned has no later effect | A delayed operation can publish after `Absent`. This gives a false `Failed`, and a later recovery reports the file. |
 | FA-2 | A successful lookup or `ENOENT` reflects the directory at that moment, not a stale cache | A stale negative lookup after a lost reply gives a false `Failed`. `research/durability_model.py` demonstrates both failures. |
 
-No-replace publication stays safe if either breaks, since nothing is overwritten. The harm is a false `Failed`, and `intent_persisted` tells the host recovery may still publish.
+No-replace publication stays safe if either breaks, since nothing is overwritten. The harm is a false `Failed`, and `IntentPersisted` tells the host recovery may still publish.
 
 `RENAME_NOREPLACE` requires filesystem support and fails with `EINVAL` otherwise ([rename(2)](https://man7.org/linux/man-pages/man2/rename.2.html)). If neither path is available, fail with an explicit error. A check-then-rename is never used.
 
@@ -1071,7 +1163,7 @@ No-replace publication stays safe if either breaks, since nothing is overwritten
 | 4 | Present or absent | Different file | Something else created `N` | `Held(FinalConflict)`, delete nothing |
 | 5 | Absent | Absent | Both names lost | `Held(PartialMissing)`, delete nothing |
 | 6 | Any | Any | A lookup failed, and row 7 does not apply | `Held(PublicationUnknown)`, change nothing |
-| 7 | Lookup failed | Same file | Published, cleanup blocked | Change nothing. Report `cleanup_pending`. A later recovery finishes it. |
+| 7 | Lookup failed | Same file | Published, cleanup blocked | Change nothing. Report `CleanupPending`. A later recovery finishes it. |
 
 "Same file" compares `P` and `N` directly by device and inode, on Linux. When `P` is absent, it compares `N` with the sidecar's `file_id`. A null `file_id` in that case is a failed lookup, so it is row 6. A `P` that does not match a recorded `file_id` has been replaced, which is also row 6. So is a sidecar that cannot be read because of an I/O error.
 
@@ -1090,32 +1182,32 @@ The F2 that row 1 repeats classifies its results as in the worker, but recovery 
 
 | Pass | Runs on | Trigger | Bound |
 |---|---|---|---|
-| Startup | `build()` | Every `finalizing` sidecar | One pass per startup, with no retry loop |
+| Startup | `NewClient` | Every `finalizing` sidecar | One pass per startup, with no retry loop |
 | New request | That request's storage worker | A request for the partial | One per request, within the transfer limit |
-| Recovery job | Reconciler thread | `Client::reconcile_unresolved()`, for partials at row 6 or 7 | One queued per partial. Permissions, order, and shutdown are in §6 "Reconciler jobs". |
+| Recovery job | Reconciler goroutine | `Client.ReconcileUnresolved()`, for partials at row 6 or 7 | One queued per partial. Permissions, order, and shutdown are in §6 "Reconciler jobs". |
 
-These partials have no transfer and no outcome, so a recovery job's results appear only in `recovery_report()` and `partials()`. If a directory cannot be scanned at all, the report says so, and nothing is concluded about its contents.
+These partials have no transfer and no outcome, so a recovery job's results appear only in `RecoveryReport()` and `Partials()`. If a directory cannot be scanned at all, the report says so, and nothing is concluded about its contents.
 
 **The hard-link check.** `SECURITY.md` §6 refuses a partial with more than one hard link. The two-name state of row 3 is the single exception, valid only with `phase = finalizing`, a matching `final_name`, and the same file identity. It goes through recovery and never through resume. Elsewhere a second link is treated as an attack (`Held(UnexpectedLinks)`). The earlier design had no such path, so a crash at that point could never recover.
 
-**`intent_persisted`.** A `Failed` from F1 or a conclusive F2 result means the file was not published when the outcome was committed. If the intent reached disk, recovery row 1 may publish the verified file later, and that appears in `RecoveryReport`, separate from the committed outcome. A new request for the same partial runs recovery first.
+**`IntentPersisted`.** A `Failed` from F1 or a conclusive F2 result means the file was not published when the outcome was committed. If the intent reached disk, recovery row 1 may publish the verified file later, and that appears in `RecoveryReport`, separate from the committed outcome. A new request for the same partial runs recovery first.
 
 **Failure after publication.** Once F2 succeeds, the file is visible and has passed every check, so the transfer is not reported as failed. A later problem is reported honestly on `Completed`.
 
 | Failure | State | Reported | Later |
 |---|---|---|---|
-| F3 sync fails | Name visible, sidecar kept | `publication: NameUnconfirmed`, plus a warning | Row 2 or row 1 at next startup. Power loss before then can roll the name back to row 1, so a host that saw this status may briefly find the file back at its partial name. |
-| F3 unsupported | Name visible | `publication: NameDurabilityUnknown` | Proceed to F4 and F5 |
-| F4 removal fails | Two names, sidecar kept | `cleanup_pending: true` | Row 3 at next startup |
-| F5 removal fails | Published, stale sidecar | `cleanup_pending: true` | Row 2 at next startup |
+| F3 sync fails | Name visible, sidecar kept | `Publication = NameUnconfirmed`, plus a warning | Row 2 or row 1 at next startup. Power loss before then can roll the name back to row 1, so a host that saw this status may briefly find the file back at its partial name. |
+| F3 unsupported | Name visible | `Publication = NameDurabilityUnknown` | Proceed to F4 and F5 |
+| F4 removal fails | Two names, sidecar kept | `CleanupPending = true` | Row 3 at next startup |
+| F5 removal fails | Published, stale sidecar | `CleanupPending = true` | Row 2 at next startup |
 
-**Reporting across restarts.** Exactly-once covers one in-process transfer instance. Recovery is reported separately through `Client::recovery_report()`, which lists what each recovery did. It is at-least-once: a transfer already reported as `Completed` with its sidecar retained can appear again. A crash after F5 but before F6 leaves a published file and no record, so a host that never saw the outcome will find the file and get `FinalExists` on a repeat request. A transfer left unresolved at exit has no outcome in any process, so `RecoveryReport` is the only record of how it ended.
+**Reporting across restarts.** Exactly-once covers one in-process transfer instance. Recovery is reported separately through `Client.RecoveryReport()`, which lists what each recovery did. It is at-least-once: a transfer already reported as `Completed` with its sidecar retained can appear again. A crash after F5 but before F6 leaves a published file and no record, so a host that never saw the outcome will find the file and get `FinalExists` on a repeat request. A transfer left unresolved at exit has no outcome in any process, so `RecoveryReport` is the only record of how it ended.
 
 **What this does and does not establish.**
 
 | Environment | File sync | Directory sync | No-replace publish | Claim |
 |---|---|---|---|---|
-| Linux, local journaling filesystem | `fsync`, `fdatasync` through std | `fsync` on a directory fd | `RENAME_NOREPLACE` | Designed for. Claimed only for filesystems tested at level L3. |
+| Linux, local journaling filesystem | `os.File.Sync` (fsync), `unix.Fdatasync` | `Sync()` on a directory's `*os.File` (fsync on a directory fd) | `RENAME_NOREPLACE` | Designed for. Claimed only for filesystems tested at level L3. |
 | NFS, SMB, FUSE, overlay | Server or driver dependent | Varies | May return `EINVAL` | No power-loss claim. Must fail explicitly. |
 | Device that ignores flushes | Cannot be detected | Cannot be detected | n/a | No guarantee is possible |
 
@@ -1123,368 +1215,541 @@ These partials have no transfer and no outcome, so a recovery job's results appe
 
 ## 8. Public API
 
-Everything below is a proposal. Names may change during M1 to M10. The stable boundary is frozen at M10.
+Everything below is a proposal, except §8.3, which is implemented. Names may change during M1 to M10. The stable boundary is frozen at M10. Sketches follow GO_PORT.md §3: enums are `uint8` types with constants and a `String` method, errors are `XxxError` types with a `Kind` field, cancellation and deadlines come from a `context.Context`, and events are delivered through iterators backed by channels. The public types are in the root package, `xdcc`, unless a package is named.
+
+**Zero values.** Every Go type has one, and a host can write it. Where an enum's zero value would assert something about a result, the zero is the weakest claim: `IntegrityLevel` 0 is `IntegritySizeOnly`, `Publication` 0 is `PublicationNameUnconfirmed`, `RetryClass` 0 is `RetryNever`, and `TerminalKind` 0 is `TerminalNone`, which is never committed. So an uninitialised value never overstates a result (principle 1). This is a Go-forced addition to the earlier design.
 
 ### 8.1 Stability boundary
 
 | Stable from v0.1 | Internal |
 |---|---|
-| `Client`, `ClientBuilder`, `Transfer`, `PackRequest`, `PackRef`, `BotNick` | `engine::*`, `machine::*`, actor messages |
+| `Client`, `NewClient`, `Transfer`, `PackRequest`, `proto.PackRef`, `proto.BotNick` | `internal/engine`, `internal/machine`, actor messages |
 | `Event`, `EventItem`, `Status`, `Progress`, `TerminalState` | Timer implementation |
 | `TransferError`, `ErrorKind`, `RetryClass` | Sidecar internals |
-| `Config`, `SecurityPolicy`, `NetPolicy`, `RetryPolicy` | ACK writer |
-| `BotProfile`, `ProfileId` | Exact profile values, which are documented but can change |
-| `IrcLink`, `HostLink`, `InboundTx`, `OutboundRx`, `LinkEvent` | Built-in client internals |
-| `proto::{DccMessage, DccOffer, XdccCommand}`, parse functions | Line-buffer details |
+| `Config`, `SecurityPolicy`, `policy.NetPolicy`, `RetryPolicy` | ACK writer |
+| `profile.BotProfile`, `profile.ID` | Exact profile values, which are documented but can change |
+| `link.IrcLink`, `HostLink`, `InboundTx`, `OutboundRx`, `LinkEvent` | Built-in client internals |
+| `proto.DccMessage`, `proto.DccOffer`, `proto.XdccCommand`, parse functions | Line-buffer details |
 
-All public enums and config structs are `#[non_exhaustive]`. The ACK default is frozen only after E1 and decision D9.
+Adding a constant to an exported enum type, or a field to an exported struct, is allowed in a minor release. So host code gives every `switch` over a library enum a `default` case, and writes struct literals with field names. Inside the library, switches stay exhaustive (GO_PORT.md §3). The ACK default is frozen only after E1 and decision D9.
+
+**Versions.** The module is at v0. Go's module rules make no compatibility promise for v0, and `go get -u` will move a host to a newer v0 minor, so the project states its own: within a v0 minor (for example v0.1.x), nothing in the "Stable" column is removed or changed incompatibly, and a breaking change waits for the next minor and is listed in the changelog. From v1, at or after M10, Go's import compatibility rule applies, and a later break needs a new module path ending in `/v2`. Packages under `internal/` are not API. **Proposal, needs review:** CI compares the exported API with the last tag using `gorelease` (`golang.org/x/exp/cmd/gorelease`) or `apidiff` (`golang.org/x/exp/cmd/apidiff`), and fails on an undeclared incompatible change.
 
 ### 8.2 Pack requests
 
-```rust
-pub struct PackRequest { /* ... */ }
-
-impl PackRequest {
-    pub fn new(bot: BotNick, pack: PackRef) -> Self;
-    pub fn file_name(self, name: SafeNameInput) -> Self;
-    pub fn expected_sha256(self, digest: [u8; 32]) -> Self;
-    pub fn expected_size(self, size: u64) -> Self;
-    pub fn accept_nicks(self, nicks: impl IntoIterator<Item = BotNick>) -> Self;
-    pub fn profile(self, profile: ProfileId) -> Self;
-    pub fn on_conflict(self, policy: ConflictPolicy) -> Self;
+```go
+type PackRequest struct {
+	// Has unexported fields.
 }
 
-#[non_exhaustive]
-pub enum PackRef { Number(NonZeroU32), Crc32(u32) }
+func NewPackRequest(bot proto.BotNick, pack proto.PackRef) PackRequest
 
-impl BotNick {
-    pub fn parse(nick: &[u8]) -> Result<Self, OutboundError>;   // one target: no space, ASCII control, list, mask, or channel
-}
+// Each With method returns a modified copy.
+func (r PackRequest) WithFileName(name []byte) PackRequest // sanitised by policy.SafeNameFromBytes at Request
+func (r PackRequest) WithExpectedSHA256(digest [32]byte) PackRequest
+func (r PackRequest) WithExpectedSize(size uint64) PackRequest
+func (r PackRequest) WithAcceptNicks(nicks ...proto.BotNick) PackRequest
+func (r PackRequest) WithProfile(id profile.ID) PackRequest
+func (r PackRequest) WithConflictPolicy(c ConflictPolicy) PackRequest
 ```
+
+`PackRef` and `BotNick` are implemented in `proto`:
+
+```go
+type PackRef struct {
+	Kind  PackRefKind // PackNumber or PackCrc32
+	Value uint32      // a pack number is never 0
+}
+
+// ParseBotNick accepts one target: no space, ASCII control, list, mask, or channel.
+func ParseBotNick(nick []byte) (BotNick, error) // errors are *OutboundError
+```
+
+A zero `PackRequest`, or one built from a zero `BotNick`, is refused by `Request`.
 
 ### 8.3 Parsing offers
 
-Implemented in M1, in `src/proto/`. Usable with `default-features = false`. Three changes from the original sketch were needed:
+Implemented in M1, and ported to Go in G0 (GO_PORT.md), in package `proto`. It imports no runtime package. Three changes from the original sketch were needed:
 
-- `parse_ctcp` takes a `LineContext`, because a body alone cannot show how long its line was, and `SuspectedTruncation` needs that.
-- `parse_dcc` takes the pending attempt's tail kind, because ACCEPT cannot be parsed without it (`PROTOCOL_SPEC.md` §7.5).
-- Sanitising is `policy::SafeName::from_wire(&WireName)`, added in M2, so `proto` does not depend on `policy`.
+- `ParseCtcp` takes a `LineContext`, because a body alone cannot show how long its line was, and `DccParseSuspectedTruncation` needs that.
+- `ParseDcc` takes the pending attempt's tail kind, `ReplyTailNone` when nothing is pending, because ACCEPT cannot be parsed without it (`PROTOCOL_SPEC.md` §7.5).
+- Sanitising is `policy.SafeNameFromWire(proto.WireName)`, added in M2, so `proto` does not depend on `policy`.
 
-```rust
-pub fn parse_ctcp(body: &[u8], line: LineContext) -> Result<Ctcp<'_>, CtcpError>;
-pub fn parse_dcc(ctcp: &Ctcp<'_>, pending: Option<ReplyTailKind>) -> Result<DccMessage, DccParseError>;
+Byte slices in parsed values are subslices of the input, so the caller must not modify the input while a value is in use (GO_PORT.md §3).
 
-impl LineContext {
-    pub const fn new(message_len: usize) -> Self;      // bytes outside the tags, without CRLF
-    pub fn of(message: &IrcMessage<'_>) -> Self;
+```go
+func ParseCtcp(body []byte, line LineContext) (Ctcp, error)      // errors are *CtcpError
+func ParseDcc(c Ctcp, pending ReplyTailKind) (DccMessage, error) // errors are *DccParseError
+
+func NewLineContext(messageLen int) LineContext // bytes outside the tags, without CRLF
+func LineContextOf(m *IrcMessage) LineContext
+
+type ReplyTailKind uint8
+
+const (
+	ReplyTailNone ReplyTailKind = iota // RESUME and ACCEPT are refused as unsolicited
+	ReplyTailActive
+	ReplyTailPassive
+)
+
+type DccParseError struct {
+	Kind DccParseErrorKind
 }
 
-#[non_exhaustive]
-pub enum ReplyTailKind { Active, Passive }
+type DccParseErrorKind uint8
 
-#[non_exhaustive]
-pub enum DccParseError {
-    NotDcc, MissingType, TooFewFields, BadFieldCount, EmptyName, UnterminatedQuote,
-    UnexpectedToken, PortZeroWithoutToken, BadPort, BadAddress, ImplausibleAddress,
-    BadSize, BadPosition, BadToken, SuspectedTruncation, Unsolicited, BadName,
+const (
+	DccParseNotDcc DccParseErrorKind = iota
+	DccParseMissingType
+	DccParseTooFewFields
+	DccParseBadFieldCount
+	DccParseEmptyName
+	DccParseUnterminatedQuote
+	DccParseUnexpectedToken
+	DccParsePortZeroWithoutToken
+	DccParseBadPort
+	DccParseBadAddress
+	DccParseImplausibleAddress
+	DccParseBadSize
+	DccParseBadPosition
+	DccParseBadToken
+	DccParseSuspectedTruncation
+	DccParseUnsolicited
+	DccParseBadName
+)
+
+// DccMessage is untrusted. Kind says which other field holds it.
+type DccMessage struct {
+	Kind   DccMessageKind // DccMessageSend, DccMessageResume, DccMessageAccept, DccMessageOther
+	Offer  DccOffer
+	Resume DccResume
+	Accept DccAccept
+	Other  DccKind // TSEND, TDCC, SSEND, CHAT, SCHAT, unknown: named, not read
 }
 
-#[non_exhaustive]
-pub enum DccMessage {
-    Send(DccOffer),
-    Accept(DccAccept),
-    Resume(DccResume),
-    Other { kind: DccKind },         // TSEND, TDCC, SSEND, CHAT, SCHAT, unknown: named, not read
+type DccOffer struct {
+	WireName WireName // exact bytes and quoting, for echo
+	Endpoint OfferEndpoint
+	Size     uint64 // valid if HasSize
+	HasSize  bool   // false for the legacy shape
 }
 
-pub struct DccOffer {
-    pub wire_name: WireName,         // exact bytes and quoting, for echo
-    pub endpoint: OfferEndpoint,
-    pub size: Option<u64>,
+type OfferEndpoint struct {
+	Kind  EndpointKind // EndpointActive or EndpointPassive
+	Addr  netip.Addr   // claimed address; zero for a passive offer claiming 0.0.0.0/8
+	Port  uint16       // EndpointActive, never 0 in a parsed offer
+	Token Token        // EndpointPassive
 }
 
-#[non_exhaustive]
-pub enum OfferEndpoint {
-    Active { addr: IpAddr, port: NonZeroU16 },
-    Passive { token: Token, claimed_addr: Option<IpAddr> },
-}
-
-impl WireName {
-    pub fn new(wire: &[u8]) -> Result<Self, NameError>;
-    pub fn as_bytes(&self) -> &[u8];     // exact field, quotes included
-    pub fn is_quoted(&self) -> bool;
-    pub fn name(&self) -> &[u8];         // without quotes
-}
+func NewWireName(wire []byte) (WireName, error) // errors are *NameError
+func (w WireName) Bytes() []byte                // exact field, quotes included
+func (w WireName) IsQuoted() bool
+func (w WireName) Name() []byte // without quotes
+func (w WireName) IsZero() bool // the zero value is invalid
 ```
 
 The rest of the M1 surface:
 
 | Item | Purpose |
 |---|---|
-| `LineFramer::{new, push, pending, is_discarding, reset}` | Bounded incremental framing. `push` returns one `Step` with `consumed` and an optional `Frame`. Not `Clone`, which keeps its one buffer fixed. |
-| `IrcMessage::parse` | Allocation-free message parsing, with lazy `tags()` |
-| `inbound_ctcp`, `InboundCtcp::may_carry_dcc_offer` | CTCP with its carrier and target, for `PROTOCOL_SPEC.md` §4 rule 5 |
-| `encode_ctcp`, `DccMessage::encode` | Canonical bodies |
-| `OutboundLine`, `LineBudget`, `privmsg`, `ctcp_privmsg` | Validated lines with an explicit relay budget. A refused value allocates nothing. |
+| `NewLineFramer`, `LineFramer.{Push, Pending, IsDiscarding, Reset}` | Bounded incremental framing. `Push` returns one `Step` with `Consumed` and an optional `Frame`. Used through the pointer `NewLineFramer` returns, and never copied, which keeps its one buffer fixed. |
+| `ParseIrcMessage` | Allocation-free message parsing, with lazy `Tags()` |
+| `ExtractCtcp`, `InboundCtcp.MayCarryDccOffer` | CTCP with its carrier and target, for `PROTOCOL_SPEC.md` §4 rule 5 |
+| `EncodeCtcp`, `DccMessage.Encode` | Canonical bodies |
+| `OutboundLine`, `LineBudget`, `Privmsg`, `CtcpPrivmsg` | Validated lines with an explicit relay budget. A refused value allocates nothing. |
 | `XdccCommand`, `XdccStyle`, `PackRef` | Request builders |
 | `CaseMapping` | `ascii`, `rfc1459`, `rfc1459-strict` |
 
-`InboundLine` from the link contract in §6 has no type yet, since nothing carries one until M6. `IrcMessage::parse` and `LineFramer` enforce its limits.
+`InboundLine` from the link contract in §6 has no type yet, since nothing carries one until M6. `ParseIrcMessage` and `LineFramer` enforce its limits.
 
 ### 8.4 Starting, observing, and cancelling
 
-```rust
-impl Client {
-    pub fn builder() -> ClientBuilder;
-    pub async fn request(&self, req: PackRequest) -> Result<Transfer, RequestError>;
-    pub async fn partials(&self) -> Result<Vec<PartialInfo>, StoreError>;
-    pub async fn resume(&self, partial: PartialId) -> Result<Transfer, RequestError>;
-    pub fn transfer(&self, id: TransferId) -> Option<Transfer>;
-    pub async fn shutdown(self, mode: ShutdownMode) -> Result<ShutdownReport, SessionError>;
-    pub fn recovery_report(&self) -> RecoveryReport;     // latest, grows as recovery reruns
-    pub fn reconcile_unresolved(&self);                  // non-blocking, idempotent: one more probe per dormant record,
-                                                         // one recovery job per row 6 or 7 partial (§6)
+```go
+type Client struct {
+	// Has unexported fields.
 }
 
-impl Transfer {
-    pub fn id(&self) -> TransferId;
-    pub fn events(&self) -> impl Stream<Item = Event> + Send + 'static;
-    pub fn status(&self) -> StatusWatch;                 // includes Progress
-    pub fn outcome(&self) -> Option<TerminalState>;      // non-blocking
-    pub fn unresolved(&self) -> Option<UnresolvedTransfer>; // non-blocking, None once terminal
-    pub fn cancel(&self) -> CancelDisposition;           // synchronous, idempotent
-    pub fn cancel_and_discard(&self) -> CancelDisposition;
-    pub async fn wait(&self) -> TerminalState;           // cancel-safe, needs no event consumer, can stay pending (§6)
+// NewClient runs finalisation recovery before returning (§7.10).
+func NewClient(ctx context.Context, config Config) (*Client, error)
+
+func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error)
+func (c *Client) Partials(ctx context.Context) ([]PartialInfo, error)
+func (c *Client) Resume(ctx context.Context, partial PartialID) (*Transfer, error)
+func (c *Client) Transfer(id TransferID) (*Transfer, bool)
+func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownReport, error)
+func (c *Client) RecoveryReport() RecoveryReport // latest, grows as recovery reruns
+
+// ReconcileUnresolved does not wait and is idempotent: one more probe per dormant
+// record, one recovery job per row 6 or 7 partial (§6).
+func (c *Client) ReconcileUnresolved()
+
+type Transfer struct {
+	// Has unexported fields.
 }
 
-#[non_exhaustive]
-pub enum CancelDisposition { Accepted, TooLate, AlreadyFinished }
+func (t *Transfer) ID() TransferID
+func (t *Transfer) Events(ctx context.Context) iter.Seq[EventItem]
+func (t *Transfer) Status() Status                         // latest value, includes Progress
+func (t *Transfer) WatchStatus() *StatusWatch              // Changed() <-chan struct{}, Status(), Close()
+func (t *Transfer) Outcome() (TerminalState, bool)         // does not wait
+func (t *Transfer) Unresolved() (UnresolvedTransfer, bool) // does not wait, false once terminal
+func (t *Transfer) Cancel() CancelDisposition              // synchronous, idempotent
+func (t *Transfer) CancelAndDiscard() CancelDisposition
+func (t *Transfer) Wait(ctx context.Context) (TerminalState, error) // needs no event consumer, can stay pending (§6)
+
+type CancelDisposition uint8
+
+const (
+	CancelAccepted CancelDisposition = iota
+	CancelTooLate
+	CancelAlreadyFinished
+)
+
+func (d CancelDisposition) String() string
 ```
 
-`build()` runs finalisation recovery before returning (§7.10). A `Held(PublicationUnknown)` partial does not fail `build()`. `Transfer` is `Clone`. `wait()` may be called from any number of tasks, and each gets a clone of the same outcome. `TerminalState::into_result()` gives a `Result` for callers that want `?`. `events()` may be called any number of times (§6).
+`NewClient` runs finalisation recovery before returning (§7.10). A `Held(PublicationUnknown)` partial does not fail `NewClient`. A `*Transfer` is safe for concurrent use. `Wait` may be called from any number of goroutines, and each gets the same outcome. It returns `ctx.Err()` if ctx ends first, which changes nothing. `TerminalState.Err()` returns nil for `Completed` and an error otherwise, for callers that want one. `Events` may be called any number of times, and each `range` over its result is one subscription, made when the loop starts and ended by `break`, by ctx, or by the stream ending (§6). Paths are Go strings, which hold any bytes, so non-UTF-8 names survive.
 
 Example:
 
-```rust
-let client = Client::builder()
-    .server("irc.example.net:6697")
-    .nick("xdccuser")
-    .join("#channel")
-    .download_dir("/srv/downloads")
-    .build()
-    .await?;
+```go
+client, err := xdcc.NewClient(ctx, xdcc.Config{
+	Server:      "irc.example.net:6697",
+	Nick:        "xdccuser",
+	Join:        []string{"#channel"},
+	DownloadDir: "/srv/downloads",
+})
+if err != nil {
+	return err
+}
 
-let bot = BotNick::parse("Bot|01")?;
-let pack = PackRef::Number(NonZeroU32::new(5).unwrap());
-let transfer = client.request(PackRequest::new(bot, pack)).await?;
+bot, err := proto.ParseBotNick([]byte("Bot|01"))
+if err != nil {
+	return err
+}
+pack := proto.PackRef{Kind: proto.PackNumber, Value: 5}
+transfer, err := client.Request(ctx, xdcc.NewPackRequest(bot, pack))
+if err != nil {
+	return err
+}
 
-// Observing is optional. wait() alone is enough.
-let observer = {
-    let transfer = transfer.clone();
-    tokio::spawn(async move {
-        let mut events = pin!(transfer.events());
-        while let Some(item) = events.next().await {
-            println!("{item}");
-        }
-    })
-};
-let outcome = transfer.wait().await;
+// Observing is optional. Wait alone is enough.
+go func() {
+	for item := range transfer.Events(ctx) {
+		fmt.Println(item)
+	}
+}()
+outcome, err := transfer.Wait(ctx)
 ```
 
 Embedded in an existing IRC application, the host keeps its own connection. The contract is in §6.
 
-```rust
-let (link, host) = IrcLink::channel(LinkConfig::default());
-let client = Client::builder().link(link).download_dir(dir).build().await?;
+```go
+irc, host := link.New(link.LinkConfig{})
+client, err := xdcc.NewClient(ctx, xdcc.Config{Link: irc, DownloadDir: dir})
+if err != nil {
+	return err
+}
 
-let HostLink { inbound, mut outbound } = host;
-tokio::spawn(async move {                 // host read path
-    while let Some(raw) = socket_lines.next().await {
-        if inbound.deliver(LinkEvent::Line { epoch, line: raw.try_into()? }).await.is_err() {
-            break;
-        }
-    }
-});
-tokio::spawn(async move {                 // host write path, can run concurrently
-    while let Some(item) = outbound.recv().await {
-        if item.epoch == current_epoch() {
-            socket_write.send(item.line).await?;
-        }
-    }
-});
+go func() { // host read path
+	defer host.Inbound.Close()
+	for raw := range socketLines {
+		line, err := link.NewInboundLine(raw)
+		if err != nil {
+			continue
+		}
+		ev := link.LinkEvent{Kind: link.LinkLine, Epoch: epoch, Line: line}
+		if err := host.Inbound.Deliver(ctx, ev); err != nil {
+			return
+		}
+	}
+}()
+go func() { // host write path, can run concurrently
+	defer host.Outbound.Close()
+	for item := range host.Outbound.C() {
+		if item.Epoch == currentEpoch() {
+			if _, err := socket.Write(item.Line.ToWire()); err != nil {
+				return // the read path reports LinkDown
+			}
+		}
+	}
+}()
 ```
 
 ### 8.5 Negotiating resume
 
 Resume is automatic when a matching partial exists. Hosts choose the behaviour.
 
-```rust
-#[non_exhaustive]
-pub enum ResumePolicy {
-    Auto { overlap: u32 },     // default, overlap = 64 KiB
-    Never,                     // an existing partial is a conflict
-    Ask,                       // emit ResumeDecisionRequired and wait
+```go
+// ResumePolicy's zero value is the default, ResumeAuto(64 << 10).
+type ResumePolicy struct {
+	// Has unexported fields: mode and overlap.
 }
 
-#[non_exhaustive]
-pub enum ResumeDecision { Resume, RestartFromZero, Abort }
+func ResumeAuto(overlap uint32) ResumePolicy // overlap may be 0, which disables it
+func ResumeNever() ResumePolicy              // an existing partial is a conflict
+func ResumeAsk() ResumePolicy                // emit ResumeDecisionRequired and wait
 
-impl Transfer {
-    pub fn decide_resume(&self, decision: ResumeDecision);
-}
+type ResumeDecision uint8
+
+const (
+	DecideResume ResumeDecision = iota
+	DecideRestartFromZero
+	DecideAbort
+)
+
+func (d ResumeDecision) String() string
+
+func (t *Transfer) DecideResume(d ResumeDecision)
 ```
 
-A pending decision appears in `Status`, and `decision_timeout` applies (OE-13).
+The policy is a struct with constructors rather than a struct with exported fields, because an overlap of 0 is a valid setting (§7.6, "Overlap off") and so cannot also mean "default". A pending decision appears in `Status`, and `DecisionTimeout` applies (OE-13).
 
 ### 8.6 Events
 
-```rust
-#[non_exhaustive]
-pub enum Event {
-    Requested { attempt: u32 },
-    Queued { position: Option<u32>, hint: NoticeText },
-    OfferAccepted { name: SafeName, size: u64, mode: TransferMode },
-    OfferRejected { reason: OfferRejection },
-    ResumeRequested { position: u64 },
-    ResumeAccepted { position: u64 },
-    ResumeDecisionRequired { partial: PartialInfo },
-    Connected { peer: SocketAddr, mode: TransferMode },
-    BotNotice { text: NoticeText },
-    Warning(Warning),
-    Retrying { attempt: u32, after: Duration, cause: ErrorKind },
-    PublicationUnresolved(UnresolvedTransfer), // not terminal, see §6
-    Finished(TerminalState),                  // always last, derived from the outcome cell
+```go
+type EventKind uint8
+
+const (
+	EventRequested EventKind = iota
+	EventQueued
+	EventOfferAccepted
+	EventOfferRejected
+	EventResumeRequested
+	EventResumeAccepted
+	EventResumeDecisionRequired
+	EventConnected
+	EventBotNotice
+	EventWarning
+	EventRetrying
+	EventPublicationUnresolved // not terminal, see §6
+	EventFinished              // always last, derived from the outcome cell
+)
+
+func (k EventKind) String() string
+
+// Event is one observation. Kind says which fields are set.
+type Event struct {
+	Kind             EventKind
+	Attempt          uint32             // Requested, Retrying
+	QueuePosition    uint32             // Queued, valid if HasQueuePosition
+	HasQueuePosition bool               // Queued
+	Notice           NoticeText         // Queued (the hint), BotNotice
+	Name             policy.SafeName    // OfferAccepted
+	Size             uint64             // OfferAccepted
+	Mode             TransferMode       // OfferAccepted, Connected
+	Rejection        OfferRejection     // OfferRejected
+	Position         uint64             // ResumeRequested, ResumeAccepted
+	Partial          PartialInfo        // ResumeDecisionRequired
+	Peer             netip.AddrPort     // Connected
+	Warning          Warning            // Warning
+	After            time.Duration      // Retrying
+	Cause            ErrorKind          // Retrying
+	Unresolved       UnresolvedTransfer // PublicationUnresolved
+	Outcome          TerminalState      // Finished
 }
 
-#[non_exhaustive]
-pub enum EventItem {
-    Snapshot(Status),                         // first item of every stream
-    Event(Event),
-    Lagged { missed: u64 },                   // oldest events were overwritten
+type EventItemKind uint8
+
+const (
+	ItemSnapshot EventItemKind = iota // first item of every stream
+	ItemEvent
+	ItemLagged // events were dropped for this subscriber
+)
+
+type EventItem struct {
+	Kind     EventItemKind
+	Snapshot Status // ItemSnapshot
+	Event    Event  // ItemEvent
+	Missed   uint64 // ItemLagged
 }
 
-pub struct Status {
-    pub state: PublicState,
-    pub pending_decision: Option<PartialInfo>,
-    pub progress: Progress,
+type Status struct {
+	State           PublicState
+	PendingDecision *PartialInfo // nil when none
+	Progress        Progress
 }
 
-pub struct Progress {
-    pub position: u64,                        // max(E, A), never moves backwards
-    pub size: u64,
-    pub overlap_verified: u64,                // V
-    pub new_bytes: u64,                       // W
-    pub bytes_per_sec: u64,                   // based on W
+type Progress struct {
+	Position        uint64 // max(E, A), never moves backwards
+	Size            uint64
+	OverlapVerified uint64 // V
+	NewBytes        uint64 // W
+	BytesPerSec     uint64 // based on W
 }
 
-#[non_exhaustive]
-pub enum TerminalState {
-    Completed(Completed),
-    Failed(TransferError),
-    Cancelled { partial: PartialDisposition },
-    EndedUnverified { partial: PathBuf, bytes: u64 },
+type TerminalKind uint8
+
+const (
+	TerminalNone TerminalKind = iota // zero value only, never committed
+	TerminalCompleted
+	TerminalFailed
+	TerminalCancelled
+	TerminalEndedUnverified
+)
+
+type TerminalState struct {
+	Kind       TerminalKind
+	Completed  Completed          // TerminalCompleted
+	Failure    *TransferError     // TerminalFailed
+	Partial    PartialDisposition // TerminalCancelled
+	Unverified Unverified         // TerminalEndedUnverified
 }
 
-pub struct Completed {
-    pub path: PathBuf,
-    pub size: u64,
-    pub integrity: IntegrityLevel,
-    pub publication: Publication,
-    pub cleanup_pending: bool,
-    pub attempts: u32,
+func (s TerminalState) Err() error
+
+type Completed struct {
+	Path           string
+	Size           uint64
+	Integrity      IntegrityLevel
+	Publication    Publication
+	CleanupPending bool
+	Attempts       uint32
 }
 
-#[non_exhaustive]
-pub enum PartialDisposition { Kept, Discarded, DiscardPending }
-
-#[non_exhaustive]
-pub enum IntegrityLevel {
-    SizeOnly,              // structural only, same-length corruption is undetectable
-    Crc32Filename,         // untrusted source, accidental corruption only
-    Md5BotSupplied,        // untrusted source, accidental corruption only
-    Sha256HostSupplied,    // trusted digest
+type Unverified struct {
+	Path  string // the partial name
+	Bytes uint64
 }
 
-#[non_exhaustive]
-pub enum Publication {
-    Durable,               // directory sync succeeded
-    NameDurabilityUnknown, // the filesystem does not support directory sync
-    NameUnconfirmed,       // directory sync failed or not finished at commit, recovery will retry
-}
+type PartialDisposition uint8
+
+const (
+	PartialKept PartialDisposition = iota
+	PartialDiscarded
+	PartialDiscardPending
+)
+
+type IntegrityLevel uint8
+
+const (
+	IntegritySizeOnly           IntegrityLevel = iota // structural only, same-length corruption is undetectable
+	IntegrityCrc32Filename                            // untrusted source, accidental corruption only
+	IntegrityMd5BotSupplied                           // untrusted source, accidental corruption only
+	IntegritySha256HostSupplied                       // trusted digest
+)
+
+type Publication uint8
+
+const (
+	PublicationNameUnconfirmed       Publication = iota // directory sync failed or not finished at commit, recovery will retry
+	PublicationNameDurabilityUnknown                    // the filesystem does not support directory sync
+	PublicationDurable                                  // directory sync succeeded
+)
 ```
 
 ### 8.7 Errors
 
-```rust
-#[derive(Debug, Clone, thiserror::Error)]
-#[non_exhaustive]
-pub struct TransferError { /* kind, Arc'd source, context */ }
-
-impl TransferError {
-    pub fn kind(&self) -> ErrorKind;
-    pub fn retry(&self) -> RetryClass;
-    pub fn partial(&self) -> Option<&PartialInfo>;
-    pub fn intent_persisted(&self) -> bool;       // recovery may still publish
+```go
+// TransferError is shared and immutable once committed. Do not modify it.
+type TransferError struct {
+	Kind            ErrorKind
+	Retry           RetryClass
+	Partial         *PartialInfo // nil when none
+	IntentPersisted bool         // recovery may still publish
+	// operation, role, and the wrapped cause are unexported
 }
 
-#[non_exhaustive]
-pub enum ErrorKind {
-    BotDenied, InvalidPack, OfferTimeout, OfferChanged, PolicyRefused,
-    ResumeMismatch, AcceptMismatch, AcceptTimeout,
-    ConnectFailed, ListenTimeout, Stalled, EarlyEof, Overrun,
-    SizeMismatch, HashMismatch, DiskFull, Storage, DurabilityFailed, FinalExists,
-    LinkLost, LinkClosed, LinkStalled, MailboxOverflow,
-    ResumeDecisionTimeout, Internal,
-}
+func (e *TransferError) Error() string
+func (e *TransferError) Unwrap() error // the wrapped cause, such as an *os.PathError
 
-#[non_exhaustive]
-pub enum RetryClass { Resumable, AfterDelay, Never }
+type ErrorKind uint8
+
+const (
+	KindInternal ErrorKind = iota
+	KindBotDenied
+	KindInvalidPack
+	KindOfferTimeout
+	KindOfferChanged
+	KindPolicyRefused
+	KindResumeMismatch
+	KindAcceptMismatch
+	KindAcceptTimeout
+	KindConnectFailed
+	KindListenTimeout
+	KindStalled
+	KindEarlyEOF
+	KindOverrun
+	KindSizeMismatch
+	KindHashMismatch
+	KindDiskFull
+	KindStorage
+	KindDurabilityFailed
+	KindFinalExists
+	KindLinkLost
+	KindLinkClosed
+	KindLinkStalled
+	KindMailboxOverflow
+	KindResumeDecisionTimeout
+)
+
+func (k ErrorKind) String() string
+
+type RetryClass uint8
+
+const (
+	RetryNever RetryClass = iota
+	RetryResumable
+	RetryAfterDelay
+)
+
+func (c RetryClass) String() string
 ```
+
+Callers use `errors.As` with a `*TransferError` target, and `errors.Is` reaches the wrapped OS error.
 
 ### 8.8 Security and profile configuration
 
-```rust
-let policy = SecurityPolicy::default()          // strict, see SECURITY.md
-    .net(NetPolicy::default())
-    .max_file_size(64 * GIB)
-    .allow_unknown_size(false)
-    .passive(PassivePolicy::Enabled {
-        advertise: "203.0.113.5".parse()?,
-        bind: "0.0.0.0".parse()?,
-        ports: 49160..=49170,
-        source_check: SourceCheck::WarnOnly,
-    });
+```go
+security := xdcc.DefaultSecurityPolicy() // strict, see SECURITY.md
+security.Net = netPolicy                 // *policy.NetPolicy from policy.NewNetPolicy; nil is the default
+security.MaxFileSize = 64 << 30
+security.AllowUnknownSize = false
+security.Passive = xdcc.PassivePolicy{
+	Enabled:     true,
+	Advertise:   netip.MustParseAddr("203.0.113.5"),
+	Bind:        netip.MustParseAddr("0.0.0.0"),
+	Ports:       xdcc.PortRange{First: 49160, Last: 49170},
+	SourceCheck: xdcc.SourceCheckWarnOnly,
+}
 
-let client = Client::builder()
-    .security(policy)
-    .default_profile(ProfileId::Standard)
-    .profile_for(BotNick::parse("Bot|01")?, ProfileId::IrofferDinoex)
-    /* ... */;
+client, err := xdcc.NewClient(ctx, xdcc.Config{
+	Security:       security,
+	DefaultProfile: profile.Standard,
+	ProfileFor:     []xdcc.ProfileRule{{Bot: bot, Profile: profile.IrofferDinoex}},
+	// ...
+})
 ```
 
-```rust
-#[non_exhaustive]
-pub struct BotProfile {
-    pub request_form: RequestForm,
-    pub ack: AckPolicy,
-    pub overlap_bytes: u32,
-    pub notices: NoticeRules,
+`ProfileFor` is a list of rules rather than a map keyed by nick, because nicks are compared under the server's casemapping, which is known only at run time.
+
+```go
+// Package profile. Fields may be added; write literals with field names.
+type BotProfile struct {
+	RequestForm  RequestForm
+	Ack          AckPolicy
+	OverlapBytes uint32
+	Notices      NoticeRules
 }
 
-#[non_exhaustive]
-pub enum AckPolicy {
-    Auto,        // 4 bytes up to u32::MAX, 8 bytes above (provisional, see D9)
-    Always32,
-    Always64,
-    None,        // for TSEND, later milestone
-}
+type AckPolicy uint8
+
+const (
+	AckAuto AckPolicy = iota // 4 bytes up to math.MaxUint32, 8 bytes above (provisional, see D9)
+	AckAlways32
+	AckAlways64
+	AckNone // for TSEND, later milestone
+)
+
+func (p AckPolicy) String() string
 ```
 
 ## 9. Deployment notes
 
-- **Containers:** active mode only needs outbound TCP. Passive needs a published port range and a correct `advertise` address. Host networking is simplest. Bridge networks must not rely on any detected address.
+- **Containers:** active mode only needs outbound TCP. Passive needs a published port range and a correct `Advertise` address. Host networking is simplest. Bridge networks must not rely on any detected address.
 - **NAT:** nothing in the library depends on UPnP or `nf_conntrack_irc`. TLS to IRC stops the kernel helper from reading DCC messages, so passive needs real port forwarding [X5].
 - **Filesystems:** NFS and FUSE may lack `RENAME_NOREPLACE` and locking semantics, and may break FA-1 and FA-2. Failure must be explicit, and M5 tests a matrix. §7.10 states what is claimed where.
+- **Single binary:** the library needs no cgo and runs with `CGO_ENABLED=0`, so a host such as Curator stays a static binary.
 
 ## 10. Open design items
 

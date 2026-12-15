@@ -2,16 +2,17 @@
 
 Current project state for contributors and agents. Keep this short and update it at each milestone.
 
-**Last updated:** 2026-11-03
+**Last updated:** 2026-12-15
 
 ## Current state
 
+- **Language (owner decision, 2026-12-15):** Go 1.27, module `github.com/KRDucky/xdcc-core`, `CGO_ENABLED=0`, so that Curator can import it. The Rust implementation was ported (G0, `GO_PORT.md`, `G0_REPORT.md`) and removed; it remains in git history. Licence GPL-3.0-or-later.
 - **Platform scope (owner decision, 2026-11-03):** Linux only. Windows and macOS CI and support commitments are removed. Historical M0 to M2 results remain evidence for their revisions. Conservative filename sanitization is unchanged.
 - **Phase:** 0, research and design package delivered, and revised after independent review of nine findings in three rounds, plus one clarification. **Phase 0 is not closed.** It awaits owner review, and unresolved questions remain in `COMPATIBILITY.md` §5.
-- **Implementation:** M0, M1 and M2 are merged through PR #1, PR #2 and PR #3, reviewed, and passed post-merge CI. M2 is the pure policy layer in `src/policy/`. No network, storage, runtime, or transfer logic exists. `docs/research/` remains research only.
-- **Gate:** authorization covers M0 to M2. Do not begin M3 or later milestones, E1, or publication without further authorization.
+- **Implementation:** M0, M1 and M2 are merged through PR #1, PR #2 and PR #3, reviewed, and passed post-merge CI. G0 (branch `go-port`, not yet merged) reproduces M1 and M2 in Go packages `proto` and `policy`, checked against the Rust results with golden vectors. No network, storage, runtime, or transfer logic exists. `docs/research/` remains research only.
+- **Gate:** authorization covers M0 to M3 and G0. Do not begin M4 or later milestones, E1, or publication without further authorization.
 - **Repository:** M2 merged through PR #3 at merge commit `f73fe1ad9de78ff5756fb3aaaae0d4fd62b008e7`. Main CI run 41590039217 passed all seven jobs. See `M2_REPORT.md`. `dev/irc-lab/` is the owner's Docker lab: it is not part of any milestone, so stage files selectively.
-- **Local machine:** the owner installed rustup (Rust 1.88.0, stable, nightly), cargo-deny, cargo-fuzz, cargo-audit, and cargo-mutants under `~/.cargo`. The `/tmp` tool paths in earlier reports were temporary.
+- **Local machine:** Go 1.27.5 is in `/usr/local/go/bin`; an older Go earlier on `PATH` must not be used. Rust tools under `~/.cargo` are no longer needed.
 - **Security contact:** D8 resolved by owner on 2026-10-31: `sec.krd.hub@proton.me`, documented in root `SECURITY.md`.
 - **Missing inputs:** the brief refers to "Project Instructions" and "Project Context". Neither was in the repository or supplied. If they exist, reconcile this package with them.
 
@@ -80,17 +81,17 @@ Current project state for contributors and agents. Keep this short and update it
 ## Proposed decisions, pending approval
 
 M0 authorization adopts D1 (retain the existing GPL v3 licence, recorded as
-`GPL-3.0-only`), D2 (ADR 0001), D3 (one library and unpublished harness), and D11
+`GPL-3.0-only`; changed by the owner to `GPL-3.0-or-later` on 2026-12-15), D2 (ADR 0001), D3 (one library and unpublished harness), and D11
 (`xdcc-core` locally). D8 is resolved: the owner supplied `sec.krd.hub@proton.me`.
 The registry returned HTTP 404 for
 `xdcc-core` on 2026-10-31; this is a point-in-time observation, not a reservation.
-Both crates have `publish = false`. Other decisions below remain proposals.
+The Rust crates had `publish = false`; the Go module has no tagged version. Other decisions below remain proposals.
 
 | ID | Decision | Recommendation | Why it needs the owner |
 |---|---|---|---|
 | D1 | Licence | Keep GPL-3.0 unless wider library adoption is a goal, in which case choose before any outside contribution. | GPL binds applications that link the library. Relicensing gets harder with each contributor. |
-| D2 | Language and runtime | Accept ADR 0001 | Foundational |
-| D3 | Crate structure | One published crate, plus unpublished `xdcc-sim` and `fuzz/` | Sets repository shape |
+| D2 | Language and runtime | Accept ADR 0001. **Superseded by owner decision 2026-12-15:** Go (`GO_PORT.md`). | Foundational |
+| D3 | Crate structure | One published crate, plus unpublished `xdcc-sim` and `fuzz/`. **Superseded 2026-12-15:** one Go module with packages, see `ARCHITECTURE.md` §3. | Sets repository shape |
 | D4 | IRC integration | Own byte-exact parser and small client, with the `IrcLink` channel pair as the embedding boundary. Do not depend on `irc`. | Adds code to own, in exchange for byte-exact behaviour. Hosts must run a small pump. |
 | D5 | Public-network testing | Tier 1 self-hosted first. Tier 2 only with written rules. Does not cover E1, which is D13. | Legal, reputational, and network-policy exposure |
 | D6 | mIRC testing | Buy or license a Windows test setup, or accept mIRC as vendor-doc-only | Cost |
@@ -104,19 +105,20 @@ Both crates have `publish = false`. Other decisions below remain proposals.
 | D14 | Research artifact licensing | Keep `docs/research/` in the repository as independent models. Have counsel review if D1 changes the licence or a release ships these files. | iroffer-dinoex is GPL-2.0-only. The models were written after reading its source. This is a risk call, not legal advice. |
 | D15 | Durability claims | Linux-only power-loss claims, for L3-tested filesystems. Process-crash wording elsewhere. No physical power-cut testing. | Sets what users may be promised, and needs a privileged test runner |
 | D16 | Parser strictness | Refuse legacy multi-word unquoted names, signed numbers, and nonzero-port-plus-token offers | Unknown interop cost until Q9 and Q18 have evidence |
-| D17 | Storage worker threads | One dedicated OS thread per active transfer, with no `tokio::fs` for partials, plus one reconciler thread per client while it has reconciliation or recovery work | Adds a thread per transfer, and affects hosts with strict thread limits |
+| D17 | Storage worker threads | One dedicated OS thread per active transfer (in Go: one goroutine, which a blocking syscall pins to a thread), with no `tokio::fs` for partials, plus one reconciler thread per client while it has reconciliation or recovery work | Adds a thread per transfer, and affects hosts with strict thread limits |
 | D18 | Recovery after a failed finalisation | Allow recovery to publish a verified file whose intent reached disk, reported in `RecoveryReport`, even though the transfer committed `Failed` | The alternative holds the file for a host decision. Either is defensible. |
 | D19 | Unresolved transfer semantics | Report unresolved transfers and commit nothing, accepting that `wait()` can stay pending while a kernel operation has not returned or publication cannot be established, and that an unresolved transfer keeps its slot | Changes what hosts must handle at shutdown and during storage outages |
 
 ## Next step
 
-Awaiting owner direction. M3, E1, and publication remain unauthorized.
-See `M2_REPORT.md` and `DEVELOPMENT_PLAN.md` §2.
+Owner review of G0 (`G0_REPORT.md`), then M3 in Go (package `machine`). M4 and later, E1, and publication remain unauthorized.
 
 ## Change log
 
 | Date | Change |
 |---|---|
+| 2026-12-15 | G0 done on `go-port`: Rust tree removed, docs moved to Go, `G0_REPORT.md` written. GD-3 to GD-10 recorded in `GO_PORT.md` §4 for review. |
+| 2026-12-15 | Owner accepted GD-1 (Unicode 17 vs 18, 34 combining marks; `GO_PORT.md` §4). Owner changed the licence from GPL-3.0-only to GPL-3.0-or-later, decided to port the library from Rust to Go for use in Curator (now GPL-3.0), and authorised M3. Plan in `GO_PORT.md`. |
 | 2026-11-03 | Owner narrowed the platform target to Linux only. Windows and macOS CI jobs and `tests/windows_device_names.rs` removed. Active plans, architecture, and security docs now target Linux. Historical reports and filename rules unchanged. |
 | 2026-11-03 | M2 merged through PR #3 at `f73fe1a`. Main CI run 41590039217 passed all seven jobs. See `M2_REPORT.md`. |
 | 2026-11-02 | M2 implemented and committed for PR review: `src/policy/`, tests, three fuzz targets, first production dependency (`unicode-normalization`). `SECURITY.md` §4, §5, §10 corrected to match. Status of M1 corrected. See `M2_REPORT.md`. |

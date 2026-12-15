@@ -1,5 +1,7 @@
 # M0 bootstrap report
 
+> **Historical.** This report describes the Rust implementation, which G0 replaced with Go on 2026-12-15 (`G0_REPORT.md`). Paths, commands and figures refer to the Rust tree, which remains in git history.
+
 **Date:** 2026-10-31. **Authorization:** owner approved M0 in this chat.
 
 **State:** implemented and verified locally on Linux. Hosted CI, review, and merge

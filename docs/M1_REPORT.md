@@ -1,5 +1,7 @@
 # M1 protocol codecs report
 
+> **Historical.** This report describes the Rust implementation, which G0 replaced with Go on 2026-12-15 (`G0_REPORT.md`). Paths, commands and figures refer to the Rust tree, which remains in git history.
+
 **Date:** 2026-11-01. **Authorization:** owner authorized M1. M2 and later milestones,
 E1, and publication are not authorized.
 

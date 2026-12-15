@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\x10\x01DCC SEND \"a b.bin\" 3232235777 5000\x01")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\x10f.bin host.example 5000 1024")

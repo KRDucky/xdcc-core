@@ -1,6 +1,6 @@
 # XDCC Core Protocol Specification (Draft)
 
-**Status:** Phase 0 draft, revised after independent review, 2026-10-31. M1 implements §3, §4, §5, §7, and the codec part of §9 in `src/proto/`. Those results are codec tests. No part of this has been tested against a live bot.
+**Status:** Phase 0 draft, revised after independent review, 2026-10-31. M1 implements §3, §4, §5, §7, and the codec part of §9, now in Go package `proto` (G0). Those results are codec tests. No part of this has been tested against a live bot.
 
 No normative specification exists for XDCC, for DCC RESUME, or for DCC ACK behaviour above 4 GiB. This document records what is known, how it is known, and what XDCC Core will do. Sections labelled **Rule** define this project's behaviour. They are design decisions, not claims about the wider ecosystem.
 
@@ -77,7 +77,7 @@ No code from these projects is used or copied. Paths are relative to each reposi
 2. Accept lone LF as a terminator on input [S2]. Remove one CR before it. Always send CRLF. A CR anywhere else is not a terminator, and an inbound line containing CR, LF, or NUL is refused.
 3. Reject outbound lines containing CR, LF, or NUL at construction time.
 4. Compare nicks using the server's advertised `CASEMAPPING`, assuming `rfc1459` when it is absent, as S2 says clients SHOULD. Supported values are `ascii`, `rfc1459`, and `rfc1459-strict` [S2]. `rfc7613` is a PRECIS comparison and is not supported. An unsupported value is reported to the caller, which should fail closed. All supported mappings act only on ASCII bytes.
-5. Budget outbound length conservatively, because the relayed line gains a `:nick!user@host ` prefix that the sender cannot see exactly. With an unknown source, 109 bytes are reserved, leaving 401: `:`, a 30-byte nick, `!`, a 12-byte user, `@`, a 63-byte host, and a space. Those are common limits, not guarantees [?]. A known source reserves its exact length plus 2. Overlong outbound lines fail with an explicit error rather than being truncated, and the final length is checked before anything is allocated or copied, so a refused body costs nothing whatever its size. Injection checks come first, so a hostile oversized body is reported as `ForbiddenByte`. This crate sends no tags.
+5. Budget outbound length conservatively, because the relayed line gains a `:nick!user@host ` prefix that the sender cannot see exactly. With an unknown source, 109 bytes are reserved, leaving 401: `:`, a 30-byte nick, `!`, a 12-byte user, `@`, a 63-byte host, and a space. Those are common limits, not guarantees [?]. A known source reserves its exact length plus 2. Overlong outbound lines fail with an explicit error rather than being truncated, and the final length is checked before anything is allocated or copied, so a refused body costs nothing whatever its size. Injection checks come first, so a hostile oversized body is reported as `ForbiddenByte`. This library sends no tags.
 6. The tag and message budgets are independent [S8]. The tag section may use 8191 bytes, including `@` and its trailing space. Everything after it may use 510 bytes, without CRLF. Spare space in one never extends the other. The terminator is not counted, so CRLF and lone LF have the same limit.
 7. Framing is bounded and does not depend on chunk boundaries. A budget is checked as bytes arrive, so memory never exceeds one fixed buffer, even if no LF arrives. A framer is not `Clone`, since a cloned buffer need not keep its capacity and could regrow while framing. On the first byte over budget, the line is reported once as oversized, its held bytes are dropped, and input is discarded through the next LF. No fragment of it is ever parsed, because a cut line can look like a shorter valid one. The next line frames normally. A line with no terminator is never returned.
 8. A 15th parameter absorbs the rest of the line [S1 §2.3.1], so parameter count is bounded with no refusal. Tag values stay escaped, since no codec reads them.
@@ -274,7 +274,7 @@ An unquoted name that ends in a zero-valued word can make a string read as Passi
 
 An attacker can always craft a well-formed offer, so correct parsing is not a trust decision. `SECURITY.md` applies after this.
 
-**Vectors.** `research/offer_parser_check.py` holds the executable set, 35 vectors plus generated round trips. `tests/dcc_vectors.rs` ports all of them with exact outcomes. Representative cases:
+**Vectors.** `research/offer_parser_check.py` holds the executable set, 35 vectors plus generated round trips. `proto/dcc_vectors_test.go` ports all of them with exact outcomes. Representative cases:
 
 | Input after `SEND` | Result |
 |---|---|

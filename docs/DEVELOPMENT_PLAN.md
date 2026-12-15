@@ -1,8 +1,13 @@
 # XDCC Core Development Plan
 
 **Status:** Phase 0 design revised after independent review. M0, M1 and M2 are merged,
-reviewed, and passed hosted CI. Authorization does not extend to M3 or later
+reviewed, and passed hosted CI. On 2026-12-15 the owner moved the library from Rust to
+Go (G0, `GO_PORT.md`) and authorised M3. Authorization does not extend to M4 or later
 milestones or E1.
+
+**Language (2026-12-15):** Go 1.27, one module, `CGO_ENABLED=0`. M0 to M2 below describe
+the Rust work as it was done; G0 reproduces M1 and M2 in Go. Tools named in later
+milestones are the Go ones.
 
 **Platform scope (2026-11-03):** Linux only. Windows and macOS are unsupported. Earlier milestone reports retain their historical cross-platform results.
 
@@ -19,7 +24,7 @@ milestones or E1.
 
 ```mermaid
 flowchart LR
-    M0 --> M1 --> M2 --> M3 --> M4 --> M5 --> M6 --> M7
+    M0 --> M1 --> M2 --> G0 --> M3 --> M4 --> M5 --> M6 --> M7
     M7 --> M8 --> M10
     M7 --> M9 --> M10
     E1 --> M9
@@ -32,8 +37,9 @@ M1 and M2 can proceed in parallel. M8 and M9 can run in parallel after M7. E1 us
 
 Every milestone's definition of done includes the following, unless stated:
 
-- CI green on Linux: `fmt`, `clippy -D warnings`, tests, docs, `cargo deny`.
-- New code has tests. No `unsafe`.
+- CI green on Linux: `gofmt`, `go vet`, `staticcheck`, tests with and without `-race`,
+  `govulncheck`, licence check, fuzz smoke.
+- New code has tests. No `unsafe`, `reflect` or cgo. Conventions in `GO_PORT.md` §3.
 - `docs/` updated for any change in behaviour. `PROJECT_MEMORY.md` updated.
 - A reviewable PR, ideally under about 500 lines of non-test code.
 
@@ -86,6 +92,19 @@ review, and post-merge CI run 41590039217 passed all seven jobs on Linux, macOS,
 | **Risks** | Over-rejection harming real names, tracked by Q11 |
 | **Done** | `SECURITY.md` §4 and §5 match the code |
 
+### G0: Go port
+
+**Progress, 2026-12-15:** done on branch `go-port`. See `G0_REPORT.md`.
+
+| | |
+|---|---|
+| **Scope** | Reproduce M1 and M2 in Go (packages `proto`, `policy`), with their tests and fuzz targets, then remove the Rust tree |
+| **Dependencies** | M1, M2. Owner decision of 2026-12-15. |
+| **Deliverables** | Go module, Go CI, differential golden vectors from the Rust implementation, `GO_PORT.md`, `G0_REPORT.md` |
+| **Required tests** | Every Rust unit, property, allocation and fuzz test ported. Every golden vector replayed with an identical result, except differences listed and accepted in `GO_PORT.md` §4. |
+| **Acceptance** | All Go checks green. Differences from Rust accepted by the owner. |
+| **Done** | Owner review |
+
 ### M3: State machines
 
 | | |
@@ -93,7 +112,7 @@ review, and post-merge CI run 41590039217 passed all seven jobs on Linux, macOS,
 | **Scope** | `machine`: Negotiation, Data, §7.6 accounting, rule CE, gate and ledger transitions, retry classification |
 | **Dependencies** | M1, M2 |
 | **Deliverables** | Pure `step` functions, and a transition table test |
-| **Required tests** | Exhaustive table of state × input. Proptest generating arbitrary input sequences and asserting INV-1 to INV-23. Every row of the `ARCHITECTURE.md` §7.6 edge-case table. Chunks straddling the overlap boundary. Every trigger at each §7.9 eligibility point. |
+| **Required tests** | Exhaustive table of state × input. Property tests (`rapid`) generating arbitrary input sequences and asserting INV-1 to INV-23. Every row of the `ARCHITECTURE.md` §7.6 edge-case table. Chunks straddling the overlap boundary. Every trigger at each §7.9 eligibility point. |
 | **Acceptance** | All invariants hold across 100,000 generated sequences. `Completed` reached only by the full §7.5 path. Mutating any §7.5 check fails a test. |
 | **Risks** | Timer modelling |
 | **Done** | Reviewed against `ARCHITECTURE.md` §7. Any divergence fixed in docs or code. |
@@ -195,9 +214,9 @@ A narrow experiment, deliberately small. It decides whether the provisional ACK 
 |---|---|
 | **Scope** | TLS, SASL, registration, nick collision, PING, join, rejoin, STS, reconnect. API review. Docs and examples. |
 | **Dependencies** | M6 to M9, and E1 with D9 decided |
-| **Deliverables** | `irc-client` feature, rustdoc for all public items, v0.1.0-rc |
+| **Deliverables** | `ircclient` package, doc comments for all exported identifiers, v0.1.0-rc tag |
 | **Required tests** | Fake server for each registration path. Link loss during a transfer. Certificate failure. The §3.6 link tests against the built-in pump. |
-| **Acceptance** | `cargo public-api` diff reviewed. 100% of public items documented. Semver policy written. |
+| **Acceptance** | `apidiff` (golang.org/x/exp/cmd/apidiff) report reviewed. 100% of exported identifiers documented. Versioning policy for the Go module written. |
 | **Risks** | Scope creep toward a full IRC client |
 | **Done** | Owner approves API |
 
@@ -225,14 +244,15 @@ Candidates: TSEND, SSEND, profile additions. Each needs evidence of real use.
 
 | Layer | Tool | Target |
 |---|---|---|
-| Unit | `cargo test` | Parsers, sanitiser, policy, framing, sidecar |
-| Property | `proptest` | Round-trips, invariants, ACK reconstruction, idempotence |
-| Fuzz | `cargo fuzz` | Untrusted input |
+| Unit | `go test` | Parsers, sanitiser, policy, framing, sidecar |
+| Property | `rapid` | Round-trips, invariants, ACK reconstruction, idempotence |
+| Fuzz | `go test -fuzz` | Untrusted input |
+| Differential | Golden vectors from the Rust implementation | `proto`, `policy` (G0) |
 | Integration | `xdcc-sim` | End-to-end with real sockets and files |
 | Narrow experiment | Research probe, real software | E1 only, ACK behaviour |
 | Interop | Real software | M11 |
 | Durability | Failpoints, crash-state model, block-level replay | §3.7 |
-| Mutation | `cargo-mutants` | `machine`, §7.5 checks, `policy` |
+| Mutation | A pinned Go mutation tool, chosen and reviewed at M3 | `machine`, §7.5 checks, `policy` |
 
 ### 3.2 Property tests
 
@@ -253,16 +273,16 @@ Candidates: TSEND, SSEND, profile additions. Each needs evidence of real use.
 
 **Independence.** The sim does not import `proto` or `machine` in its wire code. It writes and parses bytes itself. Otherwise a shared bug would pass both sides. Every scenario cites its source.
 
-```rust
+```go
 // Illustrative
-SimBot::new("Bot|01")
-    .pack(5, Content::seeded(42, 6 * GIB), "a file.bin")
-    .profile(Sim::IrofferLike)
-    .on_request(Step::notice("** Sending you pack #5"))
-    .then(Step::offer(Offer::active()))
-    .then(Step::send_bytes(1 * GIB))
-    .then(Step::reset_connection())
-    .run()
+sim.NewBot("Bot|01").
+	Pack(5, sim.Seeded(42, 6*GiB), "a file.bin").
+	Profile(sim.IrofferLike).
+	OnRequest(sim.Notice("** Sending you pack #5")).
+	Then(sim.Offer(sim.Active)).
+	Then(sim.SendBytes(1 * GiB)).
+	Then(sim.ResetConnection()).
+	Run(ctx)
 ```
 
 **Standard scenarios.** Active download. Quoted name. Queue then send. Notice before offer and after offer. Missing notice. Resume, and passive resume. Zero-length files (documented as an edge case, iroffer warns on them). Multiple packs in sequence.
@@ -289,7 +309,7 @@ SimBot::new("Bot|01")
 
 ### 3.4 Fuzzing
 
-Targets: `irc_line`, `ctcp`, `dcc_message`, `notice`, `sanitize_name`, `sidecar_json`, `machine_sequence`.
+Targets: `FuzzIrcLine`, `FuzzCtcp`, `FuzzDccMessage`, `FuzzPolicyName`, `FuzzPolicyNet`, `FuzzPolicyRate` (done), and later notices, sidecar JSON and machine input sequences. Each runs single-worker (`-parallel=1`), because allocation checks read process-wide counters.
 
 | Run | Duration |
 |---|---|
@@ -303,15 +323,15 @@ Crashes become permanent regression tests. Seed corpus comes from `PROTOCOL_SPEC
 
 | Job | Trigger |
 |---|---|
-| fmt, clippy, tests on Linux | PR |
-| MSRV build | PR |
-| `cargo deny`, `cargo audit` | PR and nightly |
-| Miri on pure modules | Nightly |
-| Sanitizers, fuzz, soak-lite | Nightly |
+| gofmt, vet, staticcheck, tests on Linux | PR |
+| Build with the minimum Go version in `go.mod` | PR |
+| `govulncheck`, licence check | PR and nightly |
+| Race detector on all packages | PR |
+| Fuzz, soak-lite | Nightly |
 | 5 GiB transfer, from M9 | Nightly |
 | Durability L2 | PR |
 | Durability L3 on ext4 and xfs, from M9 | Nightly or pre-release, on a privileged runner |
-| `cargo-mutants` on critical modules | Weekly |
+| Mutation testing on critical packages | Weekly |
 
 ### 3.6 Outcome and link tests
 

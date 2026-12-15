@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\x15f 5000 1024")

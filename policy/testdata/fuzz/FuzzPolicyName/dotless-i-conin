@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("con\xc4\xb1n$")

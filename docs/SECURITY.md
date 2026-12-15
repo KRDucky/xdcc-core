@@ -35,7 +35,7 @@ These hold in every mode. Compatibility profiles cannot weaken them.
 | SEC-7 | All buffers, queues, and timers are bounded. |
 | SEC-8 | `Completed` is emitted only after `ARCHITECTURE.md` §7.5 passes. |
 | SEC-9 | No CR, LF, NUL, or `0x01` from the network reaches an outbound line outside the CTCP delimiters. |
-| SEC-10 | Unsafe code is forbidden in `xdcc-core`. Platform calls go through audited crates. |
+| SEC-10 | The `unsafe` and `reflect` packages and cgo are forbidden in `xdcc-core`, which CI enforces. Platform calls go through the standard library or `golang.org/x/sys/unix`. |
 | SEC-11 | A malformed offer is refused. It is never reinterpreted as a different shape. |
 | SEC-12 | No security control depends on a host consuming events. |
 | SEC-13 | `Discard` deletes only partial and sidecar files, and runs only after the publication gate closed. A published file is never deleted. While publication is unknown, nothing is deleted, cleaned up, or published again (`ARCHITECTURE.md` §6). A probe job changes no file. A recovery job changes files only under the partial's lock, on lookups made in that job, as §7.10 rows 1 to 3 direct. |
@@ -55,7 +55,7 @@ Likelihood and impact are design estimates.
 | T7 | Data overrun beyond the claimed size | Medium | Medium | SEC-6 |
 | T8 | Slowloris: peer holds transfer open | Medium | Medium | Stall timer, optional minimum rate, concurrency cap |
 | T9 | Offer flood | High | Medium | Bounded channel, per-nick rate limit, drop without allocation |
-| T10 | Parser panic, memory blow-up, or field confusion | Medium | High | Bounded input, deterministic parser with no fallback (SEC-11), fuzzing, `forbid(unsafe_code)`, no recursion |
+| T10 | Parser panic, memory blow-up, or field confusion | Medium | High | Bounded input, deterministic parser with no fallback (SEC-11), fuzzing, no `unsafe`, no panic on any input, no recursion |
 | T11 | Unsafe resume: appending to another file | Medium | High | Sidecar identity, overlap check, `0600`-style sidecar, held partials are never auto-resumed. Changes outside the overlap need a trusted digest. |
 | T12 | Unexpected inbound connection on a passive port | Medium | Medium | §7 |
 | T13 | Tampering or eavesdropping on plaintext DCC | Medium | High | Warning. Trusted digest where available. `SizeOnly` is reported as such. No false claim of integrity. |
@@ -67,11 +67,11 @@ Likelihood and impact are design estimates.
 | T19 | Ban or abuse report from aggressive retry | Medium | Medium | Per-bot retry budget |
 | T20 | Dangerous filenames for consumers: bidi overrides, reserved Windows names, leading dashes | High | Medium | §5 |
 | T21 | Malicious resume ACCEPT from a third party | Medium | Medium | Exact match of nick, port or token, and position |
-| T22 | Dependency compromise | Low | High | `cargo-deny`, `cargo-audit`, pinned lockfile for CI, minimal dependency set |
+| T22 | Dependency compromise | Low | High | `govulncheck`, licence check, `go.sum` checked by `go mod verify`, pinned CI tool versions, minimal dependency set |
 
 ## 4. Network destination policy
 
-Implemented in `src/policy/`. `NetPolicy::check(addr, port)` is a pure function of its arguments and its configuration. It returns an `ApprovedAddr` or a named refusal.
+Implemented in package `policy`. `(*NetPolicy).Check(addr, port)` is a pure function of its arguments and its configuration. It returns an `ApprovedAddr` or a named refusal.
 
 ### Decision order
 
@@ -131,18 +131,18 @@ This resolves an ambiguity in the earlier table, which listed these prefixes as 
 
 ### Rules and `ApprovedAddr`
 
-`IpPrefix` refuses host bits and over-long lengths. A rule inside `::ffff:0:0/96` becomes its IPv4 form, so it matches the addresses it names. A shorter IPv6 rule that contains that range, such as `::/0`, is refused: addresses are canonicalised first, so it could never match the mapped addresses it appears to cover. Each list holds at most 256 rules.
+`IPPrefix` refuses host bits and over-long lengths. A rule inside `::ffff:0:0/96` becomes its IPv4 form, so it matches the addresses it names. A shorter IPv6 rule that contains that range, such as `::/0`, is refused: addresses are canonicalised first, so it could never match the mapped addresses it appears to cover. Each list holds at most 256 rules.
 
-`ApprovedAddr` has private fields and only `NetPolicy::check` builds it, which `compile_fail` tests pin. It records one policy decision for one endpoint at one moment. **It does not authenticate the peer, and it does not replace checking again.** The future `net` layer must call `check` immediately before connecting (SEC-2). Parsing an offer never produces one, and no policy function takes an offer type.
+`ApprovedAddr` has unexported fields, so another package can only get one from `Check` or as the zero value. Go cannot rule the zero value out the way the Rust version's `compile_fail` tests did, so the zero value is invalid by design: `IsZero` reports it, and every API that takes an `ApprovedAddr` must refuse it (`GO_PORT.md` GD-2, `policy/unforgeable_test.go`). It records one policy decision for one endpoint at one moment. **It does not authenticate the peer, and it does not replace checking again.** The future `net` layer must call `Check` immediately before connecting (SEC-2). Parsing an offer never produces one, and no policy function takes an offer type.
 
 **Ports.** Whether any live bot listens below 1024 is unverified (`COMPATIBILITY.md` Q3). HexChat carries a similar check, commented out, which suggests it once caused a problem.
 
-```rust
-pub struct NetPolicyConfig {
-    pub allow_private_destinations: bool,   // default false
-    pub allow_low_ports: bool,              // default false
-    pub deny: Vec<IpPrefix>,                // always wins
-    pub allow: Vec<IpPrefix>,               // clears built-in ranges, as above
+```go
+type NetPolicyConfig struct {
+	AllowPrivateDestinations bool       // default false
+	AllowLowPorts            bool       // default false
+	Deny                     []IPPrefix // always wins
+	Allow                    []IPPrefix // clears built-in ranges, as above
 }
 ```
 
@@ -152,7 +152,9 @@ pub struct NetPolicyConfig {
 
 ## 5. Filename sanitising
 
-Implemented in `src/policy/`. Output is a single path component, or a refusal. `WireName` is not changed, and RESUME keeps using it. Sanitising uses `WireName::name()`, the bytes without quotes.
+Implemented in package `policy` (`SafeNameFromWire`, `SafeNameFromBytes`). Output is a single path component, or a refusal. `WireName` is not changed, and RESUME keeps using it. Sanitising uses `WireName.Name()`, the bytes without quotes.
+
+NFC uses Unicode 17 tables from `golang.org/x/text`, applied by the library's own composition code (`policy/nfc.go`), because `x/text`'s NFC inserts U+034F after 30 combining marks, which would make names unstable. The Rust version used Unicode 18. 34 combining marks new in Unicode 18 are starters under 17, which can change mark order and where a name is cut, never whether it is accepted. The owner accepted this on 2026-12-15 (`GO_PORT.md` GD-1).
 
 Input is refused before anything is allocated if it is empty or over 512 bytes. It is then decoded lossily. Each invalid sequence becomes U+FFFD. A pass then runs until it stops changing, at most four times:
 
@@ -177,24 +179,24 @@ This corrects the earlier order, which applied NFC last. That let normalisation 
 
 Percent sequences are not decoded, so `%2F` stays literal and cannot become a separator. KVIrc treats it as a separator. Decoding is the behaviour that creates risk, and leaving it as text is safe.
 
-**What `SafeName` does not establish.** Sanitising causes collisions: `a?b` and `a*b` both become `a_b`, and `CON` and `_CON` both become `_CON`. A `SafeName` does not authorise overwriting and does not establish containment. Symlinks, races between check and create, exclusive creation, and case collisions on the target filesystem belong to storage work in M5 (SEC-4, SEC-5, §6). `SafeName` has private construction, with no default, conversion, parsing, deserialisation, or mutable accessor.
+**What `SafeName` does not establish.** Sanitising causes collisions: `a?b` and `a*b` both become `a_b`, and `CON` and `_CON` both become `_CON`. A `SafeName` does not authorise overwriting and does not establish containment. Symlinks, races between check and create, exclusive creation, and case collisions on the target filesystem belong to storage work in M5 (SEC-4, SEC-5, §6). `SafeName` has unexported fields and no conversion, parsing, deserialisation, or mutable accessor. Its zero value is invalid and must be refused, as for `ApprovedAddr`.
 
 Rejecting is preferred to guessing. Hosts can supply `name_override`.
 
 ## 6. Filesystem operations
 
-The download directory is opened once as a capability (`cap_std::fs::Dir`). `Dir::open_ambient_dir` is the only ambient-authority call, and it is confined to the storage constructor.
+**Proposed for M5.** The download directory is opened once as a directory handle, and that open, confined to the storage constructor, is the only lookup by absolute path. Every later lookup is relative to the handle through `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` (`golang.org/x/sys/unix`, Linux 5.6 or newer). The Rust design used `cap_std::fs::Dir` for the same confinement.
 
 | Step | Operation |
 |---|---|
-| Open partial, new | `create_new(true)` with mode `0600` under the capability root |
+| Open partial, new | `O_CREAT|O_EXCL` with mode `0600`, relative to the directory handle |
 | Open partial, existing | No-follow open, verify regular file, single hard link, owned by the current user. The one exception to the link count is recovery row 3 in `ARCHITECTURE.md` §7.10. |
 | Lock | Advisory lock on the partial to prevent two transfers |
 | Durable checkpoint | Rule CE, then ordered protocol CP1 to CP7 in `ARCHITECTURE.md` §7.9: sync partial, write and sync temp sidecar, rename, sync directory. `D` never decreases. |
 | Finalize | Ordered protocol F0 to F6 in `ARCHITECTURE.md` §7.10: sync file, claim the gate, record intent, no-replace publish, sync directory, clean up. One uninterruptible job on the storage worker. |
 | Recovery | Startup recovery in `ARCHITECTURE.md` §7.9 and §7.10. Held partials need a host decision. |
 
-**Final rename.** Linux uses `renameat2` with `RENAME_NOREPLACE`, through `rustix::fs::renameat_with`. Linux filesystems returning `EINVAL` use `Dir::hard_link` followed by `remove_file`, which also fails if the target exists. A crash between those two calls leaves two names for one file, which recovery resolves. Filesystems without hard links fail with an explicit error rather than a racy check. M5 confirms this on supported Linux filesystems.
+**Final rename.** Linux uses `renameat2` with `RENAME_NOREPLACE` (`unix.Renameat2`). Linux filesystems returning `EINVAL` use `linkat` followed by `unlinkat`, and `linkat` also fails if the target exists. A crash between those two calls leaves two names for one file, which recovery resolves. Filesystems without hard links fail with an explicit error rather than a racy check. M5 confirms this on supported Linux filesystems.
 
 **Durability limits.** Durability means "subject to the platform honouring its sync calls". `ARCHITECTURE.md` §7.10 lists what is claimed per Linux filesystem. Network and FUSE filesystems carry no power-loss claim, and a device that ignores flushes cannot be detected. A sync failure ends the attempt and is never retried on the same data.
 
@@ -271,7 +273,7 @@ DCC is plaintext unless using SDCC, which itself does not verify certificates [S
 | Filename input | 512 bytes |
 | Bot notice retained | 512 bytes |
 
-These are configuration values. `Limits::new` refuses unsafe settings, such as zeros and products that overflow. Validating a value does not enforce it. The filename input limit and the offer rate are implemented in `policy`, but no caller exists, so they take effect only when M5 and M6 use them. The inbound line limit is in `LineFramer`. The others name what later layers must enforce, and those layers do not exist yet.
+These are configuration values. `NewLimits` refuses unsafe settings, such as zeros and products that overflow. Validating a value does not enforce it. The filename input limit and the offer rate are implemented in `policy`, but no caller exists, so they take effect only when M5 and M6 use them. The inbound line limit is in `LineFramer`. The others name what later layers must enforce, and those layers do not exist yet.
 
 **Offer rate limiter.** It uses GCRA over integer milliseconds, with time passed in by the caller, and reads no clock. "5 per minute" is a sustained rate with a burst of 5, not a hard cap: 5 at once, then one every 12 s, so a nick can reach 9 in one 60 s window. A hard cap would need a timestamp log per nick. Time that runs backwards neither refills nor panics.
 

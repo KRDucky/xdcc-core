@@ -1,6 +1,6 @@
 # XDCC Core Research Artifacts
 
-Reproducible evidence behind the Phase 0 documents. Nothing here is production code. These scripts are not part of any crate, are not built, and are not shipped. They need only Python 3 and the standard library.
+Reproducible evidence behind the Phase 0 documents. Nothing here is production code. These scripts are not part of the Go module, are not built, and are not shipped. They need only Python 3 and the standard library.
 
 ## Reproduce
 
@@ -29,7 +29,7 @@ Results above came from Python 3.14.8 on CachyOS Linux. Other versions were not 
 - None of them ran against a real bot, client, filesystem, or device.
 - `ack_behaviour_model.py` models the sender behaviour described below. It does not show that a live iroffer-dinoex behaves this way. E1 tests that.
 - `durability_model.py` proves ordering under its stated model only. Real filesystems may differ. **No filesystem evidence exists yet**, for any part of this project.
-- The shutdown half of `durability_model.py` is an abstract interleaving model. It runs no filesystem call and no Tokio code. It assumes that a started operation cannot be interrupted by aborting a task, which comes from Tokio's documentation, and it was not measured here.
+- The shutdown half of `durability_model.py` is an abstract interleaving model. It runs no filesystem call and no Tokio code. It assumes that a started operation cannot be interrupted by aborting a task, which came from Tokio's documentation for the Rust design, and it was not measured here. In Go a goroutine cannot be aborted at all, so the assumption holds by construction.
 - The probe half of `durability_model.py` is also abstract. Its lookups return chosen values, so it says nothing about which errors real filesystems return, or when. It assumes FA-1 and FA-2 from `ARCHITECTURE.md` §7.10, except in two scenarios that break them on purpose, where the revised rule is expected to report a false `Failed`.
 - `accounting_check.py` exercises the equations, not an implementation.
 - `offer_parser_check.py` shows that the rules and vectors agree. It says nothing about what real senders emit. Its `is_zero` gained the 20-character number limit during M1, so that it matches `PROTOCOL_SPEC.md` §7.4. Its printed results did not change.
@@ -153,6 +153,8 @@ The first draft of the ACK model was a close transcription, held in a temporary 
 Its author had read the upstream source, so this is not a formal clean-room process. The owner should treat that as a known risk (decision D14). This note is not legal advice. The same rule applies to the `iroffer-like` simulator profile.
 
 ## External references for the durability and concurrency design
+
+The Rust and Tokio rows record what the Rust design (before 2026-12-15) relied on. The Go design's equivalents are cited in `ARCHITECTURE.md` §6.
 
 | Topic | Source |
 |---|---|

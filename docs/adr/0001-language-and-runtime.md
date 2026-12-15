@@ -1,6 +1,6 @@
 # ADR 0001: Language and runtime
 
-**Status:** Accepted for M0 by owner authorization on 2026-10-31. Later storage
+**Status:** Superseded by [ADR 0002](0002-go.md) on 2026-12-15. Accepted for M0 by owner authorization on 2026-10-31. Later storage
 and reconciliation choices (D17 to D19) remain pending; they are not implemented
 or implicitly approved by this bootstrap.
 
