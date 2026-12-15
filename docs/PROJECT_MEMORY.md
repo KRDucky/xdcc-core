@@ -9,7 +9,7 @@ Current project state for contributors and agents. Keep this short and update it
 - **Language (owner decision, 2026-12-15):** Go 1.27, module `github.com/KRDucky/xdcc-core`, `CGO_ENABLED=0`, so that Curator can import it. The Rust implementation was ported (G0, `GO_PORT.md`, `G0_REPORT.md`) and removed; it remains in git history. Licence GPL-3.0-or-later.
 - **Platform scope (owner decision, 2026-11-03):** Linux only. Windows and macOS CI and support commitments are removed. Historical M0 to M2 results remain evidence for their revisions. Conservative filename sanitization is unchanged.
 - **Phase:** 0, research and design package delivered, and revised after independent review of nine findings in three rounds, plus one clarification. **Phase 0 is not closed.** It awaits owner review, and unresolved questions remain in `COMPATIBILITY.md` §5.
-- **Implementation:** M0, M1 and M2 are merged through PR #1, PR #2 and PR #3, reviewed, and passed post-merge CI. G0 (branch `go-port`, not yet merged) reproduces M1 and M2 in Go packages `proto` and `policy`, checked against the Rust results with golden vectors. No network, storage, runtime, or transfer logic exists. `docs/research/` remains research only.
+- **Implementation:** M0, M1 and M2 are merged through PR #1, PR #2 and PR #3, reviewed, and passed post-merge CI. G0, merged through PR #6 at `63d7b01` with hosted CI green, reproduces M1 and M2 in Go packages `proto` and `policy`, checked against the Rust results with golden vectors. No network, storage, runtime, or transfer logic exists. `docs/research/` remains research only.
 - **Gate:** authorization covers M0 to M3 and G0. Do not begin M4 or later milestones, E1, or publication without further authorization.
 - **Repository:** M2 merged through PR #3 at merge commit `f73fe1ad9de78ff5756fb3aaaae0d4fd62b008e7`. Main CI run 41590039217 passed all seven jobs. See `M2_REPORT.md`. `dev/irc-lab/` is the owner's Docker lab: it is not part of any milestone, so stage files selectively.
 - **Local machine:** Go 1.27.5 is in `/usr/local/go/bin`; an older Go earlier on `PATH` must not be used. Rust tools under `~/.cargo` are no longer needed.
@@ -111,12 +111,13 @@ The Rust crates had `publish = false`; the Go module has no tagged version. Othe
 
 ## Next step
 
-Owner review of G0 (`G0_REPORT.md`), then M3 in Go (package `machine`). M4 and later, E1, and publication remain unauthorized.
+M3 in Go (package `internal/machine`), on branch `m3-state-machines`. Owner review of GD-3 to GD-10 is still open. M4 and later, E1, and publication remain unauthorized.
 
 ## Change log
 
 | Date | Change |
 |---|---|
+| 2026-12-15 | G0 merged through PR #6 at `63d7b01`; hosted CI passed. M3 started on `m3-state-machines`. |
 | 2026-12-15 | G0 done on `go-port`: Rust tree removed, docs moved to Go, `G0_REPORT.md` written. GD-3 to GD-10 recorded in `GO_PORT.md` §4 for review. |
 | 2026-12-15 | Owner accepted GD-1 (Unicode 17 vs 18, 34 combining marks; `GO_PORT.md` §4). Owner changed the licence from GPL-3.0-only to GPL-3.0-or-later, decided to port the library from Rust to Go for use in Curator (now GPL-3.0), and authorised M3. Plan in `GO_PORT.md`. |
 | 2026-11-03 | Owner narrowed the platform target to Linux only. Windows and macOS CI jobs and `tests/windows_device_names.rs` removed. Active plans, architecture, and security docs now target Linux. Historical reports and filename rules unchanged. |

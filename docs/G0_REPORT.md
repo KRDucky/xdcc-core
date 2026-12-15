@@ -4,8 +4,8 @@ Typeset copy: [G0_REPORT.pdf](G0_REPORT.pdf), from [G0_REPORT.tex](G0_REPORT.tex
 
 **Date:** 2026-12-15. **Authorization:** the owner decided on 2026-12-15 to move
 the library to Go if it works under Go, relicensed it GPL-3.0-or-later, and
-authorised commits to branch `go-port`. Push, pull request and merge await the
-owner. M4 and later milestones, E1 and publication remain unauthorized.
+authorised commits to branch `go-port`. The owner merged it as PR #6
+(`63d7b01`) on 2026-12-15. M4 and later milestones, E1 and publication remain unauthorized.
 
 ## Outcome
 
@@ -112,7 +112,8 @@ All on Linux, Go 1.27.5, at the tree of this report:
 | go-licenses v2.0.1 | only BSD-3-Clause and GPL-3.0 |
 | Fuzz, 60 s per target, `-parallel=1` | all six pass, no new crash inputs |
 
-Hosted CI has not run the Go workflow yet: the branch is not pushed.
+Hosted CI on PR #6 passed all four jobs (Go build and tests, dependency policy,
+fuzz smoke, research checks), on both the push and the pull-request run.
 
 ## Known differences
 
@@ -145,7 +146,7 @@ See `GO_PORT.md` §4 for the full table. In short:
 ## Open items for the owner
 
 1. Review GD-3 to GD-10.
-2. Push `go-port` and open a pull request, so hosted CI runs the Go workflow.
+2. ~~Push `go-port` and open a pull request.~~ Done: PR #6, merged.
 3. Curator's `docs/DESIGN.md` still names a third-party IRC library for XDCC; it
    should point at this module. That is a change in the Curator repository.
 
