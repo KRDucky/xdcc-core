@@ -35,11 +35,13 @@ type pump struct {
 	conn  net.Conn
 	wg    sync.WaitGroup
 	quit  chan struct{}
-	sent  []string // outbound lines written, for assertions
+	sent  []string      // outbound lines written, for assertions
+	gate  chan struct{} // the writer reads outbound only while this is closed
 }
 
 func newPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
-	p := &pump{t: t, addr: addr, nick: nick, host: host, quit: make(chan struct{})}
+	p := &pump{t: t, addr: addr, nick: nick, host: host, quit: make(chan struct{}), gate: make(chan struct{})}
+	close(p.gate)
 	p.wg.Add(1)
 	go p.writer()
 	p.connect()
@@ -94,7 +96,15 @@ func (p *pump) reader(conn net.Conn, epoch link.LinkEpoch) {
 
 func (p *pump) writer() {
 	defer p.wg.Done()
-	for it := range p.host.Outbound.C() {
+	for {
+		p.mu.Lock()
+		gate := p.gate
+		p.mu.Unlock()
+		<-gate
+		it, ok := <-p.host.Outbound.C()
+		if !ok {
+			return
+		}
 		p.mu.Lock()
 		conn, cur := p.conn, p.epoch
 		if it.Epoch == cur {
@@ -105,6 +115,24 @@ func (p *pump) writer() {
 			conn.Write(it.Line.ToWire())
 		}
 	}
+}
+
+// pause stops the writer reading outbound lines: a host whose IRC
+// connection is not draining.
+func (p *pump) pause() {
+	p.mu.Lock()
+	p.gate = make(chan struct{})
+	p.mu.Unlock()
+}
+
+func (p *pump) resume() {
+	p.mu.Lock()
+	select {
+	case <-p.gate:
+	default:
+		close(p.gate)
+	}
+	p.mu.Unlock()
 }
 
 // reconnect drops the IRC connection and opens a new one, a new epoch.
@@ -129,6 +157,7 @@ func (p *pump) close() {
 	if conn != nil {
 		conn.Close()
 	}
+	p.resume()
 	p.host.Inbound.Close()
 }
 
@@ -214,6 +243,21 @@ func newRig(t *testing.T, bc sim.BotConfig, opts ...rigOpt) *rig {
 	t.Cleanup(func() { c.Shutdown(context.Background(), ShutdownGraceful) })
 	r.p = newPump(t, srv.Addr(), "me", host)
 	return r
+}
+
+// second is another client on the same download directory, with its own
+// IRC connection: a second process.
+func (r *rig) second(nick string) *Client {
+	irc, host := link.New(link.LinkConfig{})
+	cfg := r.cfg
+	cfg.Link, cfg.failpoints, cfg.taskHook = irc, nil, nil
+	c, err := NewClient(context.Background(), cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { c.Shutdown(context.Background(), ShutdownGraceful) })
+	newPump(r.t, r.srv.Addr(), nick, host)
+	return c
 }
 
 func (r *rig) request(pack uint32, mods ...func(PackRequest) PackRequest) *Transfer {

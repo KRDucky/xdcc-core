@@ -185,6 +185,6 @@ func (t *Transfer) setUnresolved(owner ResolutionOwner, cause UnresolvedCause) {
 	t.status.update(func(s *Status) { s.State = StatePublicationUnknown })
 	t.emit(Event{Kind: EventPublicationUnresolved, Unresolved: u})
 	if owner == OwnerNextStartup {
-		t.hub.finish() // the stream ends with no Finished (§6)
+		t.hub.finishUnresolved() // the stream ends with no Finished (§6)
 	}
 }

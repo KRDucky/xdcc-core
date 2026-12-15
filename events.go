@@ -101,10 +101,11 @@ type subscriber struct {
 
 // hub fans events out to subscribers without ever waiting (OE-2).
 type hub struct {
-	mu     sync.Mutex
-	subs   map[*subscriber]struct{}
-	closed bool          // the stream has ended: no new events
-	end    chan struct{} // closed when the stream ends
+	mu         sync.Mutex
+	subs       map[*subscriber]struct{}
+	closed     bool          // the stream has ended: no new events
+	unresolved bool          // it ended at shutdown with no outcome
+	end        chan struct{} // closed when the stream ends
 }
 
 func newHub() *hub { return &hub{subs: map[*subscriber]struct{}{}, end: make(chan struct{})} }
@@ -137,6 +138,24 @@ func (h *hub) finish() {
 	}
 }
 
+// finishUnresolved ends every stream with no outcome: shutdown with the
+// publication unknown (OT-26). Streams that were live get no Finished, even
+// if the outcome is committed later.
+func (h *hub) finishUnresolved() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closed {
+		h.closed, h.unresolved = true, true
+		close(h.end)
+	}
+}
+
+func (h *hub) endedUnresolved() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.unresolved
+}
+
 func (h *hub) subscribe() (*subscriber, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -167,6 +186,7 @@ func (s *subscriber) takeMissed() uint64 {
 func (t *Transfer) events(ctx context.Context) iter.Seq[EventItem] {
 	return func(yield func(EventItem) bool) {
 		s, live := t.hub.subscribe()
+		subscribedLive := live
 		defer t.hub.unsubscribe(s)
 		if !yield(EventItem{Kind: ItemSnapshot, Snapshot: t.status.get()}) {
 			return
@@ -203,6 +223,9 @@ func (t *Transfer) events(ctx context.Context) iter.Seq[EventItem] {
 		}
 		if !lagged() {
 			return
+		}
+		if subscribedLive && t.hub.endedUnresolved() {
+			return // ended by shutdown with no outcome (OT-26)
 		}
 		if o, ok := t.Outcome(); ok {
 			yield(EventItem{Kind: ItemEvent, Event: Event{Kind: EventFinished, Outcome: o}})

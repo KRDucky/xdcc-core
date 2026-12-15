@@ -248,10 +248,11 @@ const (
 	CauseLookupFailed                               // a name could not be inspected
 	CauseIdentityUnavailable                        // the filesystem gives no stable identity
 	CauseFileAtNeitherName                          // the file is at neither name
+	CauseWorkerPanicked                             // the storage worker panicked during F2
 	unresolvedCauseCount
 )
 
-var causeNames = [...]string{"operation running", "lookup failed", "identity unavailable", "file at neither name"}
+var causeNames = [...]string{"operation running", "lookup failed", "identity unavailable", "file at neither name", "worker panicked"}
 
 func (c UnresolvedCause) String() string {
 	if c < unresolvedCauseCount {

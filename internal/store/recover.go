@@ -433,4 +433,6 @@ func (s *Store) exists(name string) bool { return !s.fs.stat(stepCount, name).ab
 // RecoverName runs recovery for one partial, by its final name, as a
 // reconciler recovery job does (ARCHITECTURE.md §6, "Reconciler jobs"). Its
 // lock is taken without blocking: a busy partial is reported and unchanged.
-func (s *Store) RecoverName(name string) RecoveryEntry { return s.recoverOne(name) }
+// It reports false when there is nothing left to recover: the sidecar is
+// gone, or no longer finalizing.
+func (s *Store) RecoverName(name string) (RecoveryEntry, bool) { return s.recoverOne(name) }

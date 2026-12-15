@@ -338,6 +338,7 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 		t.setUnresolved(owner, CauseOperationRunning)
 		if u, ok := t.Unresolved(); ok {
 			rep.Unresolved = append(rep.Unresolved, u)
+			t.hub.finishUnresolved()
 		}
 	}
 	return rep, nil

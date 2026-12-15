@@ -165,7 +165,7 @@ func (r *reconciler) nextDue() time.Duration {
 // dormant, keeping everything the record holds.
 func (r *reconciler) probe(rc *record) {
 	rc.attempts++
-	_, conclusive := rc.rec.Probe(false)
+	_, conclusive := rc.rec.Probe(rc.rec.AfterPanic())
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if conclusive {
@@ -200,7 +200,7 @@ func (r *reconciler) removeLocked(rc *record) {
 }
 
 func (r *reconciler) recover(name string) {
-	e := r.c.store.RecoverName(name)
+	e, ok := r.c.store.RecoverName(name)
 	r.mu.Lock()
 	delete(r.inQ, name)
 	r.busy = ""
@@ -208,15 +208,21 @@ func (r *reconciler) recover(name string) {
 	r.c.mu.Lock()
 	rep := &r.c.recovery
 	replaced := false
-	for i := range rep.Entries {
-		if rep.Entries[i].Name == name {
-			rep.Entries[i] = e
+	kept := rep.Entries[:0]
+	for _, x := range rep.Entries {
+		switch {
+		case x.Name != name:
+			kept = append(kept, x)
+		case ok && !replaced:
+			kept = append(kept, e)
 			replaced = true
 		}
+		// !ok: settled meanwhile, so its stale entry is dropped
 	}
-	if !replaced {
-		rep.Entries = append(rep.Entries, e)
+	if ok && !replaced {
+		kept = append(kept, e)
 	}
+	rep.Entries = kept
 	r.c.mu.Unlock()
 }
 
@@ -248,7 +254,7 @@ func (r *reconciler) shutdown(deadline time.Time) {
 	}
 	for _, rc := range recs {
 		if time.Now().Before(deadline) {
-			if _, ok := rc.rec.Probe(false); ok {
+			if _, ok := rc.rec.Probe(rc.rec.AfterPanic()); ok {
 				if rc.t != nil {
 					r.c.releaseSlot(rc.t)
 				}

@@ -151,6 +151,13 @@ func newAttempt(t *Transfer, n uint32) *attempt {
 	}
 }
 
+// maxChunksInFlight bounds chunk jobs submitted and not yet answered. With
+// the one checkpoint, verify or finalize job the machine allows at a time,
+// every reply fits in results, so the worker never blocks on a reply and the
+// task never blocks on a full job queue (a cycle otherwise). It also bounds
+// buffered data to maxChunksInFlight × readBuffer.
+const maxChunksInFlight = store.JobQueue / 2
+
 func (a *attempt) now() time.Duration { return time.Since(a.start) }
 
 func (a *attempt) run() attemptEnd {
@@ -162,10 +169,18 @@ func (a *attempt) run() attemptEnd {
 	a.preflight()
 	for !a.ended {
 		var reads chan readResult
-		if a.pending == nil {
+		if a.pending == nil && len(a.chunks) < maxChunksInFlight {
 			reads = a.reads
 		}
+		var exited <-chan store.Exit
+		if a.worker != nil {
+			exited = a.worker.Exited()
+		}
 		select {
+		case ex := <-exited:
+			// The worker stopped by itself: it panicked or crashed.
+			a.worker = nil
+			a.workerExited(ex)
 		case m := <-a.t.mailbox:
 			a.mail(m)
 		case <-a.t.nudge:
@@ -493,17 +508,41 @@ func (a *attempt) releaseWorker() {
 	select {
 	case ex := <-a.worker.Exited():
 		a.t.workerBusy.Store(false)
-		if ex.Panicked {
-			// The worker panicked: commit only what the ledger establishes.
-			if act, o := machine.AfterWorkerExit(a.t.sh.Ledger.Load()); act == machine.WorkerExitCommitInternal ||
-				act == machine.WorkerExitCommitCompleted {
-				a.t.commit(o)
-				a.end.final = true
-			}
+		if ex.Panicked || ex.Crashed {
+			a.workerExited(ex)
 		}
 	case <-a.c.hard:
 	}
 	a.worker = nil
+}
+
+// workerExited handles a worker that panicked or crashed: commit only what
+// the ledger establishes (§6, machine.AfterWorkerExit).
+func (a *attempt) workerExited(ex store.Exit) {
+	if _, done := a.t.Outcome(); done || a.end.handedOff {
+		return
+	}
+	switch act, o := machine.AfterWorkerExit(a.t.sh.Ledger.Load()); act {
+	case machine.WorkerExitCommitInternal, machine.WorkerExitCommitCompleted:
+		a.t.commit(o)
+		a.end = attemptEnd{final: true}
+	case machine.WorkerExitHandOver:
+		// The worker handed its record over before exiting.
+		owner := OwnerReconciler
+		if a.c.handoff == nil {
+			owner = OwnerNextStartup
+		}
+		a.t.handedOff.Store(owner == OwnerReconciler)
+		a.t.setUnresolved(owner, CauseWorkerPanicked)
+		a.end = attemptEnd{handedOff: true}
+	default:
+		// Nothing was claimed: the transfer fails and the partial stays,
+		// up to its last durable checkpoint.
+		a.t.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: machine.KindInternal,
+			Retry: machine.Classify(machine.KindInternal)})
+		a.end = attemptEnd{final: true}
+	}
+	a.ended = true
 }
 
 // mail handles one item from the session.

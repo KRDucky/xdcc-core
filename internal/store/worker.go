@@ -125,6 +125,7 @@ type Worker struct {
 	discarded bool // the partial and sidecar are deleted: every later job is refused
 	panicked  bool // a job panicked: no state is trusted, every later job is refused
 	dirSync   bool
+	final     string // the name F2 is publishing to, while it runs
 
 	jobs   chan Job
 	exited chan Exit
@@ -164,6 +165,11 @@ func (w *Worker) run() {
 	defer func() {
 		if r := recover(); r != nil { // a panic outside a job: the exit checkpoint
 			w.exit.Panicked = true
+			if w.sh.Ledger.Load() == machine.LedgerPublishInFlight && w.part != nil {
+				// F2 may have acted: keep the lock and let the
+				// reconciler probe (machine.WorkerExitHandOver).
+				w.handOff(w.final, true)
+			}
 			w.release()
 		}
 		if !sent {
@@ -479,6 +485,7 @@ func (w *Worker) finalize(j Job) Result {
 		}
 		w.sh.Ledger.Advance(machine.LedgerIntentDurable)
 		w.sh.Ledger.Advance(machine.LedgerPublishInFlight)
+		w.final = final
 		linked, res, err := w.publish(final) // F2
 		if errors.Is(err, errCrash) {
 			r.Err = err
@@ -507,7 +514,7 @@ func (w *Worker) finalize(j Job) Result {
 		}
 		// Indeterminate: hand the record over and exit with no outcome.
 		w.sh.Ledger.Advance(machine.LedgerPublishUnknown)
-		w.handOff(final)
+		w.handOff(final, false)
 		r.Err = &Error{Kind: KindIO, Op: "F2", Err: fmt.Errorf("publication unknown: %w", err)}
 		return r
 	}
@@ -660,10 +667,10 @@ func (w *Worker) cleanup(r Result, j Job, final string, linked bool) Result {
 
 // handOff passes the record to the reconciler, keeping the descriptor and
 // lock. Without one, it closes the record and startup recovery owns it.
-func (w *Worker) handOff(final string) {
+func (w *Worker) handOff(final string, afterPanic bool) {
 	// The record takes the descriptor and, with it, the worker's reference
 	// on the store.
-	rec := &Record{s: w.s, sh: w.sh, part: w.part, id: w.id, base: w.req.base(), final: final}
+	rec := &Record{s: w.s, sh: w.sh, part: w.part, id: w.id, base: w.req.base(), final: final, afterPanic: afterPanic}
 	w.part = nil
 	w.ended = true
 	if w.sh.Handoff == nil {
@@ -704,7 +711,12 @@ type Record struct {
 	part        *os.File
 	id          identity
 	base, final string
+	afterPanic  bool
 }
+
+// AfterPanic reports whether the worker panicked during F2, so a probe that
+// finds the file absent commits Internal rather than Storage.
+func (rec *Record) AfterPanic() bool { return rec.afterPanic }
 
 // Probe is a probe job: it only inspects and commits. It never runs F2 to
 // F5, deletes, or applies a conflict policy. It reports whether the record is
