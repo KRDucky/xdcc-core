@@ -110,13 +110,10 @@ func TestShutdownWithF2Blocked(t *testing.T) {
 	}
 }
 
-// OT-17: Cancel racing the gate claim. Accepted always gives Cancelled with
-// nothing published; TooLate never does.
+// OT-17: Cancel racing the gate claim, 10,000 times at the plan's counts.
+// Accepted always gives Cancelled with nothing published; TooLate never does.
 func TestCancelRacesGateClaim(t *testing.T) {
-	runs := 100
-	if testing.Short() {
-		runs = 20
-	}
+	runs := runs(10000, 20)
 	content := sim.Seeded(1, 300_000)
 	var mu sync.Mutex
 	var hook func()
