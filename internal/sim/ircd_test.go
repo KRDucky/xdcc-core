@@ -349,7 +349,10 @@ func TestGraphifyFifthRound(t *testing.T) {
 	me.send("PRIVMSG Bot :XDCC SEND #3")
 	me.expect("main queue")
 	me.send("PRIVMSG Bot :XDCC REMOVE 2")
-	me.send("PRIVMSG Bot :XDCC CANCEL") // a no-op for me: a barrier on the bot's actor
+	// The bot answers an invalid pack in order after REMOVE, so once the
+	// answer arrives the REMOVE is done, whatever other connections do.
+	me.send("PRIVMSG Bot :XDCC SEND #99")
+	me.expect("Invalid Pack Number")
 	other.send("PRIVMSG Bot :XDCC CANCEL")
 	off := me.expectOffer()
 	if off.name != "c" {
