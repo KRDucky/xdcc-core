@@ -107,18 +107,21 @@ func (f *failpoints) hit(s Step) *fpState {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// Every failpoint on the step counts the hit, so Skip and Times mean the
+	// same however many are armed; the first one due fires.
+	var fire *fpState
 	for _, p := range f.armed {
 		if p.Step != s {
 			continue
 		}
 		p.hits++
-		if p.hits <= p.Skip || (p.Times > 0 && p.fired >= p.Times) {
+		if fire != nil || p.hits <= p.Skip || (p.Times > 0 && p.fired >= p.Times) {
 			continue
 		}
 		p.fired++
-		return p
+		fire = p
 	}
-	return nil
+	return fire
 }
 
 // do runs op at step under any armed failpoint.

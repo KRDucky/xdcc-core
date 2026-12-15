@@ -24,6 +24,14 @@ type Shared struct {
 	// Handoff receives the record when publication is unknown and the worker
 	// exits without an outcome. Nil means no reconciler: the record is closed
 	// and startup recovery owns the partial.
+	//
+	// The send blocks: until a receiver takes the record, the finalize job
+	// does not return and the worker keeps its goroutine, and the record its
+	// descriptor and lock. A non-nil channel must therefore always be drained,
+	// or be buffered with room for every worker that can hand off at once.
+	// The store cannot fall back to closing the record instead, because the
+	// caller decides from Handoff alone whether the reconciler or the next
+	// startup owns the transfer.
 	Handoff chan<- *Record
 }
 
@@ -79,7 +87,7 @@ type Result struct {
 	Accounting machine.Accounting
 	Durable    uint64 // D after the job
 	Recorded   bool   // a checkpoint advanced the sidecar
-	DirSync    bool   // false when the last directory sync was unsupported
+	DirSync    bool   // false once a directory sync (CP6 or F3) was unsupported
 	// JobVerify
 	SHA256 [32]byte
 	MD5    [16]byte
@@ -245,6 +253,10 @@ func (w *Worker) do(j Job) Result {
 	default:
 		r = w.result(j.Kind, &Error{Kind: KindInvalid, Op: "job"})
 	}
+	// A job can move D and the directory-sync state after its result was
+	// started (finalize's F1 and F3), so the result reports them as they are
+	// now.
+	r.Accounting, r.Durable, r.DirSync = w.acc, w.acc.D, w.dirSync
 	if r.Err != nil {
 		w.ended = true
 		if errors.Is(r.Err, errCrash) {
@@ -608,6 +620,7 @@ func (w *Worker) cleanup(r Result, j Job, final string, linked bool) Result {
 		out.Publication = machine.PublicationNameUnconfirmed
 	case unsupported:
 		out.Publication = machine.PublicationNameDurabilityUnknown
+		w.dirSync = false
 	}
 	if err == nil && linked {
 		err = w.s.fs.unlink(StepF4Unlink, w.req.base()+suffixPartial)

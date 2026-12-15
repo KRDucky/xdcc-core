@@ -82,7 +82,7 @@ func decodeSidecar(b []byte) (Sidecar, error) {
 	var s Sidecar
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&s) != nil || dec.More() {
+	if dec.Decode(&s) != nil || dec.Decode(new(json.RawMessage)) != io.EOF { // nothing may follow the record
 		return Sidecar{}, errSidecarCorrupt
 	}
 	if s.CRC32 != s.checksum() || (s.Phase != PhaseReceiving && s.Phase != PhaseFinalizing) {

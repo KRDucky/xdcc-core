@@ -200,6 +200,12 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 		if locked() {
 			e.Row = RowTwoNames
 			e.Published = true
+			// N may not be durable yet: F3 before F4, as in row 1, so a
+			// power loss cannot keep the unlink and lose the link.
+			if _, err := s.fs.syncDir(StepF3); err != nil {
+				e.CleanupPending, e.Err = true, err
+				break
+			}
 			s.removePartialName(&e, partial)
 		}
 	case n.present:
@@ -284,7 +290,8 @@ func (s *Store) finishPublished(e *RecoveryEntry, n fileInfo, sc Sidecar) {
 	s.removeSidecar(e)
 }
 
-// removePartialName is row 3: F4 then F5, removing only the P name.
+// removePartialName is F4 then F5, removing only the P name. Its callers
+// have made N durable with F3 first.
 func (s *Store) removePartialName(e *RecoveryEntry, partial string) {
 	if err := s.fs.unlink(StepF4Unlink, partial); err != nil && !isNotExist(err) {
 		e.CleanupPending, e.Err = true, err

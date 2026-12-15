@@ -803,3 +803,98 @@ func TestIntentFailedAtCP6IsPersisted(t *testing.T) {
 	}
 	mustEqual(t, e.read("i.bin"), data)
 }
+
+// Regression tests for the fifth round of the PR #9 review.
+
+// TestRecoveryTwoNamesSyncsBeforeUnlink: row 3 finds N and P naming one file
+// after a crash, and N's entry may not be durable yet. F3 makes it durable
+// before F4 removes P; if F3 fails, P and the sidecar stay, so a power loss
+// cannot keep the unlink and lose the link, leaving neither name.
+func TestRecoveryTwoNamesSyncsBeforeUnlink(t *testing.T) {
+	data := content(80, 1500)
+	e := newEnv(t)
+	finalizing(t, e, data)
+	noErr(t, os.Link(filepath.Join(e.dir, "c.bin.xdccpart"), filepath.Join(e.dir, "c.bin")))
+	e.arm(Failpoint{Step: StepF3, Mode: FailBefore, Err: syscall.EIO})
+	en := e.s.Recover().Entries[0]
+	if en.Row != RowTwoNames || !en.Published || !en.CleanupPending || !errors.Is(en.Err, syscall.EIO) {
+		t.Fatalf("%+v", en)
+	}
+	if !e.exists("c.bin.xdccpart") || !e.exists("c.bin.xdccmeta") {
+		t.Fatalf("partial name removed before F3: %v", names(e.listing()))
+	}
+	e.reopen()
+	if en := e.s.Recover().Entries[0]; en.Row != RowTwoNames || en.CleanupPending || en.Err != nil {
+		t.Fatalf("second pass %+v", en)
+	}
+	mustEqual(t, e.read("c.bin"), data)
+	if len(e.listing()) != 1 {
+		t.Fatal(names(e.listing()))
+	}
+}
+
+// TestFinalizeResultIsCurrent: a finalize result reports D, the accounting
+// and DirSync as they are after its own F1 checkpoint and directory syncs,
+// not as they were when the job started.
+func TestFinalizeResultIsCurrent(t *testing.T) {
+	data := content(81, 1500)
+	for _, step := range []Step{StepCP6, StepF3} {
+		t.Run(step.String(), func(t *testing.T) {
+			e := newEnv(t)
+			w, _, _ := e.begin(e.req("r.bin", uint64(len(data))))
+			noErr(t, feed(w, data, 0, 500))
+			e.arm(Failpoint{Step: step, Mode: FailBefore, Err: unix.EINVAL})
+			r := w.Do(Job{Kind: JobFinalize})
+			close(w.Jobs())
+			<-w.Exited()
+			if r.Err != nil || r.Path != "r.bin" {
+				t.Fatalf("%+v", r)
+			}
+			if r.Durable != uint64(len(data)) || r.Accounting.D != r.Durable || r.DirSync {
+				t.Fatalf("stale result: durable %d, accounting D %d, dir sync %v", r.Durable, r.Accounting.D, r.DirSync)
+			}
+		})
+	}
+}
+
+// TestSidecarTrailingDataRejected: a valid record followed by anything but
+// white space, a stray closing bracket included, is not an intact sidecar.
+func TestSidecarTrailingDataRejected(t *testing.T) {
+	e := newEnv(t)
+	data := content(82, 1500)
+	w, _, _ := e.begin(e.req("t.bin", uint64(len(data))))
+	noErr(t, feed(w, data[:1000], 0, 500))
+	if r := w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer}); r.Err != nil || !r.Recorded {
+		t.Fatalf("%+v", r)
+	}
+	close(w.Jobs())
+	<-w.Exited()
+	b := e.read("t.bin.xdccmeta")
+	if _, err := decodeSidecar(b); err != nil {
+		t.Fatalf("valid sidecar: %v", err)
+	}
+	if _, err := decodeSidecar(append(append([]byte{}, b...), " \n\t"...)); err != nil {
+		t.Fatalf("trailing white space: %v", err)
+	}
+	for _, tail := range []string{"]", "}", "]}", "{}", "0", "x"} {
+		if _, err := decodeSidecar(append(append([]byte{}, b...), tail...)); err != errSidecarCorrupt {
+			t.Errorf("trailing %q: %v", tail, err)
+		}
+	}
+}
+
+// TestFailpointsCountEveryHit: every failpoint armed for a step counts each
+// hit of that step, even while an earlier one fires, so Skip and Times mean
+// the same with one failpoint or several.
+func TestFailpointsCountEveryHit(t *testing.T) {
+	var f failpoints
+	first, second := errors.New("first"), errors.New("second")
+	f.arm(Failpoint{Step: StepF3, Mode: FailBefore, Err: first, Times: 1})
+	f.arm(Failpoint{Step: StepF3, Mode: FailBefore, Err: second, Skip: 1, Times: 1})
+	ok := func() error { return nil }
+	for i, want := range []error{first, second, nil} {
+		if got := f.do(StepF3, ok); got != want {
+			t.Fatalf("hit %d: %v, want %v", i+1, got, want)
+		}
+	}
+}

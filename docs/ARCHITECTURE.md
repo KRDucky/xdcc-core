@@ -1160,7 +1160,7 @@ No-replace publication stays safe if either breaks, since nothing is overwritten
 |---|---|---|---|---|
 | 1 | Present | Absent | Publication did not persist | Check length, and digest if one is recorded, then repeat from F2 |
 | 2 | Absent | Same file | Published | Check `N` is regular with length `Z`, then do F3 and F5 |
-| 3 | Present | Same file | Crash between hard link and removal | Do F4 and F5, removing only the `P` name |
+| 3 | Present | Same file | Crash between hard link and removal | Do F3, F4 and F5, removing only the `P` name |
 | 4 | Present or absent | Different file | Something else created `N` | `Held(FinalConflict)`, delete nothing |
 | 5 | Absent | Absent | Both names lost | `Held(PartialMissing)`, delete nothing |
 | 6 | Any | Any | A lookup failed, and row 7 does not apply | `Held(PublicationUnknown)`, change nothing |
