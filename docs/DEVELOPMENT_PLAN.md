@@ -121,7 +121,7 @@ review, and post-merge CI run 41590039217 passed all seven jobs on Linux, macOS,
 
 | | |
 |---|---|
-| **Scope** | `xdcc-sim`: fake IRC server, scriptable bot, fault injection |
+| **Scope** | `internal/sim`: fake IRC server, scriptable bot, fault injection |
 | **Dependencies** | M1 |
 | **Deliverables** | Harness per §3.3, deterministic by seed |
 | **Required tests** | Self-tests using a raw TCP scripted client, independent of the library's engine |
