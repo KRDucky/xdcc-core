@@ -255,7 +255,20 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 		defer mu.Unlock()
 		return view.highwater, readErr
 	}
+	hard := false // set with SetLinger(0): the close is meant to be a reset
 	finish := func(reason string, sent uint64) transferEvent {
+		if tc != nil && !hard {
+			// Send FIN, then let the reader drain until the receiver
+			// closes. Closing with unread ACKs queued makes the kernel
+			// send RST, and the receiver's kernel then discards data the
+			// receiver has not read yet.
+			tc.CloseWrite()
+			select {
+			case <-readerDone:
+			case <-time.After(min(cfg.IdleTimeout, time.Second)):
+			case <-t.cancel:
+			}
+		}
 		conn.Close()
 		<-readerDone
 		mu.Lock()
@@ -342,6 +355,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 				case FaultResetAt:
 					if tc != nil {
 						tc.SetLinger(0)
+						hard = true
 					}
 					return finish("reset", pos-start)
 				case FaultCloseAt:
@@ -399,6 +413,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 	if t.has(FaultRSTAfterLastByte) {
 		if tc != nil {
 			tc.SetLinger(0)
+			hard = true
 		}
 		return finish("reset after last byte", pos-start)
 	}
