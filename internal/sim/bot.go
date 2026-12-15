@@ -424,6 +424,15 @@ func (b *Bot) start(nick string, pack *Pack, queued bool) {
 		}
 		t.ln = ln
 		t.port = ln.Addr().(*net.TCPAddr).Port
+		if t.has(FaultRefuse) {
+			// Advertise a port held by a socket that is bound but never
+			// listens: connections are refused, and no other listener in
+			// the process can be given the port while the transfer lives.
+			// Closing a listener instead let a parallel test reuse it.
+			if fd, port, err := holdPort(host); err == nil {
+				t.hold, t.port = fd, port
+			}
+		}
 		b.record("listen", fmt.Sprintf("#%d", t.id))
 	}
 	b.transfers = append(b.transfers, t)

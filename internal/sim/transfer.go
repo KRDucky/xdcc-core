@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,6 +26,7 @@ type transfer struct {
 	token   string
 	port    int
 	ln      net.Listener
+	hold    int // FaultRefuse: a bound, non-listening socket holding port; 0 if none
 	faults  []Fault
 	seed    uint64
 
@@ -100,6 +102,9 @@ func (t *transfer) post(ev transferEvent) {
 
 func (t *transfer) run() {
 	defer close(t.finished)
+	if t.hold > 0 {
+		defer syscall.Close(t.hold)
+	}
 	conn, reason := t.connect()
 	if conn == nil {
 		t.post(transferEvent{kind: evEnded, reason: reason})
@@ -427,4 +432,40 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 		}
 	}
 	return finish("completed", pos-start)
+}
+
+// holdPort binds a TCP socket to an ephemeral port on addr without
+// listening, and returns it with the port.
+func holdPort(addr netip.Addr) (int, int, error) {
+	family := syscall.AF_INET
+	if !addr.Is4() {
+		family = syscall.AF_INET6
+	}
+	fd, err := syscall.Socket(family, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 0, 0, err
+	}
+	var sa syscall.Sockaddr
+	if addr.Is4() {
+		sa = &syscall.SockaddrInet4{Addr: addr.As4()}
+	} else {
+		sa = &syscall.SockaddrInet6{Addr: addr.As16()}
+	}
+	if err := syscall.Bind(fd, sa); err != nil {
+		syscall.Close(fd)
+		return 0, 0, err
+	}
+	got, err := syscall.Getsockname(fd)
+	if err != nil {
+		syscall.Close(fd)
+		return 0, 0, err
+	}
+	switch a := got.(type) {
+	case *syscall.SockaddrInet4:
+		return fd, a.Port, nil
+	case *syscall.SockaddrInet6:
+		return fd, a.Port, nil
+	}
+	syscall.Close(fd)
+	return 0, 0, errors.New("sim: unexpected socket address")
 }
