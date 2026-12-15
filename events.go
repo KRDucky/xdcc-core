@@ -27,6 +27,8 @@ const (
 	EventRetrying                                // Attempt, After, Cause
 	EventPublicationUnresolved                   // Unresolved
 	EventResumeDecisionRequired                  // Partial
+	EventListening                               // Peer: the advertised address and port
+	EventSourceMismatch                          // Peer: the connecting address; Refused
 	EventFinished                                // Outcome: always last, from the outcome cell
 	eventKindCount
 )
@@ -34,7 +36,7 @@ const (
 var eventKindNames = [...]string{
 	"requested", "queued", "offer accepted", "offer rejected", "resume requested",
 	"resume accepted", "connected", "bot notice", "retrying", "publication unresolved",
-	"resume decision required", "finished",
+	"resume decision required", "listening", "source mismatch", "finished",
 }
 
 func (k EventKind) String() string {
@@ -69,6 +71,7 @@ type Event struct {
 	Size             uint64
 	Position         uint64
 	Peer             netip.AddrPort
+	Refused          bool // SourceMismatch: the connection was closed (SourceRequireMatch)
 	After            time.Duration
 	Cause            ErrorKind
 	Unresolved       UnresolvedTransfer

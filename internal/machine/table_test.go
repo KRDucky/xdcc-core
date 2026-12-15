@@ -128,7 +128,7 @@ var transitions = map[string]map[string]string{
 		"timer connect": "failed: connect failed",
 	},
 	"listening": {
-		"socket ready": "verifying overlap", "socket failed": "failed: connect failed",
+		"socket ready": "verifying overlap", "socket failed": "failed: passive listen failed",
 		"timer listen": "failed: passive listen timed out",
 	},
 	"verifying overlap": dataMoves(),

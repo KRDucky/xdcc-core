@@ -192,6 +192,9 @@ func (t *transfer) connect() (net.Conn, string) {
 			}
 		}()
 		var d net.Dialer
+		if src := cfg.PassiveSource; src.IsValid() {
+			d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(src, 0))
+		}
 		c, err := d.DialContext(ctx, "tcp", ap.String())
 		if err != nil {
 			return nil, "passive connect failed"

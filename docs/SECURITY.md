@@ -213,8 +213,13 @@ Passive is **off by default**. When enabled:
 - Binding uses a host-configured address and port range.
 - One listener serves one transfer, accepts exactly one connection, then closes.
 - The listener lifetime is short, default 60 seconds.
-- Source IP must match the offer address when that address is public and usable. Passive offers often carry a useless address (`PROTOCOL_SPEC.md` §7.2), so this cannot be universal.
-- A mismatch policy is available: `RequireMatch`, `WarnOnly`. `WarnOnly` is the default, because of the above. Decision D7.
+- The source address is compared with the offer's address whenever that address is usable: not unspecified, and not in `0.0.0.0/8`, which the parser turns into no address. IPv4-mapped IPv6 sources compare as IPv4. Passive offers often carry a useless address (`PROTOCOL_SPEC.md` §7.2), so the comparison cannot be universal.
+- A mismatch policy is available: `SourceCheckRequireMatch`, `SourceCheckWarnOnly`. `SourceCheckWarnOnly` is the default, because of the above. Decision D7.
+  - `SourceCheckWarnOnly` accepts the connection and emits `EventSourceMismatch`.
+  - `SourceCheckRequireMatch` closes the connection, emits `EventSourceMismatch` with `Refused` set, and keeps listening until the window ends. A refused connection is not the one connection the listener accepts. An offer with no usable address is refused under this setting with `PolicyRefused`, since no source could match it.
+- A passive offer's address is never connected to, so the SEC-2 address policy does not apply to it.
+
+**Implemented in M8** (`passive.go`, `M8_REPORT.md`). The acceptance tests check, after every passive test, that each listener refuses connections once its attempt has ended, and that a second connection is refused while the first transfer is still running.
 
 **Residual risk.** DCC has no in-band token, so the first connector wins during the window. Mitigated by a short window, a high port, and resume overlap checks. It cannot be eliminated, and is why active mode is preferred.
 

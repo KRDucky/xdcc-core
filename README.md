@@ -16,13 +16,14 @@ DCC downloads with retry, cancellation, observation and shutdown, tested
 against the simulator. M7 adds resume: interrupted downloads continue after a
 disconnect or a process restart, with a host-chosen resume policy, and the
 first functional objective's acceptance tests pass against the simulated bots.
-Passive DCC and the built-in IRC client come later, and
+M8 adds passive DCC, off by default, and IPv6 for active and passive
+transfers. The built-in IRC client comes later, and
 the public API is a draft until the owner reviews it. Results come from unit,
 property, fuzz, simulation, and differential tests, so no real-world
 compatibility is claimed. See [the G0 report](docs/G0_REPORT.md),
 [the M3 report](docs/M3_REPORT.md), [the M4 report](docs/M4_REPORT.md),
-[the M5 report](docs/M5_REPORT.md), [the M6 report](docs/M6_REPORT.md) and
-[the M7 report](docs/M7_REPORT.md).
+[the M5 report](docs/M5_REPORT.md), [the M6 report](docs/M6_REPORT.md),
+[the M7 report](docs/M7_REPORT.md) and [the M8 report](docs/M8_REPORT.md).
 
 **Platform support:** Linux only. Windows and macOS are unsupported and are not
 tested in CI.

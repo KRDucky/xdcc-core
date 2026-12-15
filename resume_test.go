@@ -31,6 +31,14 @@ func resumeRigWith(t *testing.T, content sim.Content, stall uint64, later []sim.
 	}}, opts...)
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
 		Faults: append([]sim.Fault{{Kind: sim.FaultStallAt, Offset: stall, Attempt: 1}}, later...)}, opts...)
+	seedPartial(t, r, stall)
+	return r, content
+}
+
+// seedPartial requests pack 1 from a bot that stalls its first transfer at
+// stall, and cancels it there, leaving a partial.
+func seedPartial(t *testing.T, r *rig, stall uint64) {
+	t.Helper()
 	first := r.request(1)
 	waitState(t, first, StateReceiving)
 	deadline := time.Now().Add(10 * time.Second)
@@ -51,7 +59,6 @@ func resumeRigWith(t *testing.T, content sim.Content, stall uint64, later []sim.
 		t.Fatalf("no partial: %+v %v", p, err)
 	}
 	r.botEnded(1)
-	return r, content
 }
 
 func resumed(items []EventItem) bool { return count(items, EventResumeRequested) > 0 }

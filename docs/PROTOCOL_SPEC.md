@@ -307,7 +307,7 @@ An attacker can always craft a well-formed offer, so correct parsing is not a tr
 
 A refused offer never reaches network or filesystem code.
 
-**Round trips.** `parse(encode(m)) == m` holds for every encodable message. Name and token bytes are preserved exactly. Numbers and addresses are compared as values, so `encode(parse(s)) == s` holds only for canonical text: leading zeros, dotted IPv4, and repeated spaces normalise. A passive offer with no usable address encodes as `0`. A nonzero-port-plus-token reply (§8) has no encoder until M8, because this parser refuses that shape.
+**Round trips.** `parse(encode(m)) == m` holds for every encodable message. Name and token bytes are preserved exactly. Numbers and addresses are compared as values, so `encode(parse(s)) == s` holds only for canonical text: leading zeros, dotted IPv4, and repeated spaces normalise. A passive offer with no usable address encodes as `0`. The nonzero-port-plus-token reply (§8) has its own encoder, `proto.EncodePassiveReply` (M8). It is not a `DccMessage`, because this parser refuses that shape: only a sender reads it.
 
 ### 7.5 Parsing RESUME and ACCEPT
 

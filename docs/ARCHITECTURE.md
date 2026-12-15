@@ -978,7 +978,7 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Queue wait | 6 h, configurable, can be none | Client choice |
 | RESUME to ACCEPT | 30 s | Well inside iroffer's 180 s limit |
 | TCP connect | 20 s | Client choice |
-| Passive listen | 60 s | Client choice |
+| Passive listen | 60 s, `Timeouts.Listen` | Client choice. The listener closes when it fires, and when the attempt ends for any reason. |
 | Stall, no bytes | 120 s | Below iroffer's 180 s no-contact limit |
 | Drain grace | 10 s | Client choice |
 | ACK interval | 1 s or 1 MiB, or after read batch | Client choice |
@@ -1556,6 +1556,8 @@ const (
 	EventWarning
 	EventRetrying
 	EventPublicationUnresolved // not terminal, see §6
+	EventListening             // passive: Peer is the advertised address and port (M8)
+	EventSourceMismatch        // passive: Peer is the connecting address; Refused (M8)
 	EventFinished              // always last, derived from the outcome cell
 )
 
@@ -1788,6 +1790,32 @@ func (p AckPolicy) String() string
 
 - **Containers:** active mode only needs outbound TCP. Passive needs a published port range and a correct `Advertise` address. Host networking is simplest. Bridge networks must not rely on any detected address.
 - **NAT:** nothing in the library depends on UPnP or `nf_conntrack_irc`. TLS to IRC stops the kernel helper from reading DCC messages, so passive needs real port forwarding [X5].
+
+### 9.1 Passive DCC: container and NAT guide
+
+Passive DCC (`PROTOCOL_SPEC.md` §8) turns the usual direction round: the bot offers port 0, and this host listens and sends the bot an address and port to connect to. Use it only when a bot sends passive offers, as iroffer does with `passive_dcc` or `XDCC OPTION PASSIVE`. Active mode needs nothing from the network but outbound TCP. Passive is off by default, and a passive offer is then refused with `PolicyRefused`.
+
+The library never guesses an address. Each setting means one thing:
+
+| Field | Meaning | Typical value |
+|---|---|---|
+| `Advertise` | The address the bot connects to, sent in the reply. It must be reachable from the bot. | The public address of the router, or of the host if it has one |
+| `Bind` | The local address listened on. Zero means the unspecified address of `Advertise`'s family. | Zero, or a LAN address to listen on one interface only |
+| `Ports` | The listening range. Zero means any free port, which only works without a firewall or NAT. | A small range, forwarded or published, such as 49160 to 49170 |
+| `SourceCheck` | What to do with a connection from an address other than the offer's | `SourceCheckWarnOnly` (default), or `SourceCheckRequireMatch` when bots send their real address |
+| `Timeouts.Listen` | The listener's window | 60 s |
+
+The range needs one port per passive transfer running at once. When every port is taken, the attempt fails with `ListenFailed`, which is retried like other resumable failures.
+
+**Behind a NAT router.** Forward `Ports` (TCP) from the router to this host, set `Advertise` to the router's public address and leave `Bind` zero. If the public address changes, the host updates `Advertise` and creates a new client: a running client keeps its configuration.
+
+**In a container on a bridge network.** Publish the range to the host, such as `-p 49160-49170:49160-49170/tcp` with Docker, and forward it on the router too if the host is behind NAT. `Advertise` is the address the bot sees, never the container's bridge address. `Bind` stays zero, so the listener takes the container's interface. With host networking, no publishing is needed, and the rules for a plain host apply.
+
+**IPv6.** An IPv6 `Advertise` sends the address in text form (`PROTOCOL_SPEC.md` §7.2). Most IPv6 hosts are reachable without NAT, but a host firewall still has to allow the range inbound. `Bind` and `Advertise` must be the same family. Some clients cannot read an IPv6 address in an offer (§7.2), but the reply goes to a bot, not a client, and iroffer reads both.
+
+**What each listener does.** One listener per attempt, on one port of the range. It accepts one connection that passes `SourceCheck`, closes at once, and hands the connection to the transfer. A connection from another address is either accepted with `EventSourceMismatch`, or closed with `EventSourceMismatch` and `Refused` set while the listener keeps waiting, depending on `SourceCheck`. The listener closes when the attempt ends, whatever the reason, and never outlives `Timeouts.Listen`. `EventListening` gives the advertised address and port.
+
+**What it costs.** The bot learns `Advertise` (`SECURITY.md` T18). DCC carries no token on the TCP connection, so the first connection that passes the source check wins (T12). Keep the window short and the range high, and prefer active mode when the bot offers it.
 - **Filesystems:** NFS and FUSE may lack `RENAME_NOREPLACE` and locking semantics, and may break FA-1 and FA-2. Failure must be explicit, and M5 tests a matrix. §7.10 states what is claimed where.
 - **Single binary:** the library needs no cgo and runs with `CGO_ENABLED=0`, so a host such as Curator stays a static binary.
 

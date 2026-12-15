@@ -35,6 +35,10 @@ type BotConfig struct {
 	Slots int
 	// Passive makes every offer passive, as iroffer's passive_dcc [I1, §8].
 	Passive bool
+	// PassiveSource is the local address passive connections come from;
+	// zero lets the system choose. On Linux any 127.0.0.0/8 address works
+	// on loopback, which lets a test connect from an unexpected source.
+	PassiveSource netip.Addr
 	// SpacesInFilenames sends spaces, quoted, instead of '_' [I1 §7.3].
 	SpacesInFilenames bool
 	// Mirc64 forces 8-byte ACK frames for files over 32 bits, as
