@@ -494,20 +494,37 @@ func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPre
 // Restart deletes the partial and sidecar under name so a transfer can start
 // from zero (the host's DecideRestartFromZero, ARCHITECTURE.md §8.5). It
 // refuses, changing nothing, while publication is unknown, for a sidecar of
-// an unknown version, for a busy partial, and for anything that is not a
-// regular file we own with one link. It deletes the partial only if the name
-// still holds the file it locked.
+// an unknown version or one it cannot read, for a busy partial, and for
+// anything that is not a regular file we own with one link. It reads the
+// sidecar while it holds the partial's lock, so a finalisation recorded
+// before the lock is seen, and deletes the partial only if the name still
+// holds the file it locked.
+//
+// The last check and the unlink are two calls by name: Linux has no unlink
+// by descriptor. A local actor that renames another file onto the name
+// between them gets that file deleted. Only an actor with write access to the
+// directory can do so, and it could delete that file itself (§8.5).
 func (s *Store) Restart(name policy.SafeName) error {
 	if name.IsZero() {
 		return &Error{Kind: KindInvalid, Op: "restart", Err: errors.New("zero name")}
 	}
 	base := string(name.Bytes())
-	sc, scPresent, scErr := s.fs.readSidecar(base + suffixSidecar)
-	switch {
-	case scErr == nil && scPresent && sc.Phase == PhaseFinalizing:
-		return held("restart", HeldPublicationUnknown)
-	case errors.Is(scErr, errSidecarVersion):
-		return held("restart", HeldUnknownVersion)
+	// checkSidecar refuses while publication may be unknown: a finalizing
+	// sidecar, an unknown version, or one that cannot be read. A corrupt
+	// sidecar records nothing and may be restarted (§8.5).
+	checkSidecar := func() error {
+		sc, scPresent, scErr := s.fs.readSidecar(base + suffixSidecar)
+		switch {
+		case errors.Is(scErr, errSidecarVersion):
+			return held("restart", HeldUnknownVersion)
+		case errors.Is(scErr, errSidecarCorrupt):
+			return nil
+		case scErr != nil:
+			return ioError("restart", scErr)
+		case scPresent && sc.Phase == PhaseFinalizing:
+			return held("restart", HeldPublicationUnknown)
+		}
+		return nil
 	}
 	removeSidecar := func() error {
 		// The sidecar, and a temporary one a crash left between CP3 and CP5.
@@ -525,6 +542,9 @@ func (s *Store) Restart(name policy.SafeName) error {
 	switch {
 	case err == nil:
 	case isNotExist(err):
+		if err := checkSidecar(); err != nil {
+			return err
+		}
 		return removeSidecar() // a sidecar alone: nothing to keep
 	case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EISDIR):
 		return held("restart", HeldNotRegular)
@@ -550,6 +570,9 @@ func (s *Store) Restart(name policy.SafeName) error {
 	}
 	if info.nlink != 1 {
 		return held("restart", HeldUnexpectedLinks)
+	}
+	if err := checkSidecar(); err != nil {
+		return err
 	}
 	if l := s.fs.stat(stepCount, base+suffixPartial); !l.present || !s.idOf(info).is(l.info) {
 		return held("restart", HeldBusy) // the name changed under us

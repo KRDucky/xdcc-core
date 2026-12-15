@@ -293,3 +293,52 @@ func TestRestart(t *testing.T) {
 		t.Fatal("zero name accepted")
 	}
 }
+
+// TestRestartSidecarUnreadable: a sidecar that cannot be read for a reason
+// other than its version or corruption may record a finalisation, so Restart
+// refuses with an I/O error and deletes nothing.
+func TestRestartSidecarUnreadable(t *testing.T) {
+	e := newEnv(t)
+	w, _, _ := e.begin(e.req("x.bin", 1000))
+	noErr(t, feed(w, content(43, 1000)[:300], 0, 100))
+	close(w.Jobs())
+	<-w.Exited()
+	before := e.listing()
+	e.arm(Failpoint{Step: StepReadSidecar, Mode: FailBefore, Err: syscall.EIO})
+	if err := e.s.Restart(safe(t, "x.bin")); KindOf(err) != KindIO {
+		t.Fatalf("unreadable sidecar: %v", err)
+	}
+	if after := e.listing(); len(after) != len(before) || !e.exists("x.bin.xdccpart") || !e.exists("x.bin.xdccmeta") {
+		t.Fatalf("a refused restart changed files: %v", names(after))
+	}
+}
+
+// TestRestartFinalizingMeanwhile: a sidecar that turns finalizing before
+// Restart holds the partial's lock is seen, because Restart reads it under
+// the lock; a read taken before the lock would delete a file whose
+// publication is unknown.
+func TestRestartFinalizingMeanwhile(t *testing.T) {
+	e := newEnv(t)
+	finalizing(t, e, content(44, 1500))
+	meta := filepath.Join(e.dir, "c.bin.xdccmeta")
+	fin, err := os.ReadFile(meta)
+	noErr(t, err)
+	sc, err := decodeSidecar(fin)
+	noErr(t, err)
+	sc.Phase = PhaseReceiving
+	noErr(t, os.WriteFile(meta, sc.encode(), 0o600))
+
+	release, entered := make(chan struct{}), make(chan struct{})
+	e.arm(Failpoint{Step: StepLock, Mode: FailBlock, Times: 1, Release: release, Entered: entered})
+	done := make(chan error, 1)
+	go func() { done <- e.s.Restart(safe(t, "c.bin")) }()
+	<-entered
+	noErr(t, os.WriteFile(meta, fin, 0o600)) // the finaliser records F1 meanwhile
+	close(release)
+	if err := <-done; HeldOf(err) != HeldPublicationUnknown {
+		t.Fatalf("finalizing meanwhile: %v", err)
+	}
+	if !e.exists("c.bin.xdccpart") || !e.exists("c.bin.xdccmeta") {
+		t.Fatalf("a refused restart changed files: %v", names(e.listing()))
+	}
+}
