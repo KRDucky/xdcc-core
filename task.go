@@ -407,6 +407,9 @@ func (a *attempt) do(j store.Job) store.Result {
 }
 
 func (a *attempt) result(r store.Result) {
+	if r.Panicked {
+		return // the worker's exit follows and decides (§6, "Panic in the worker")
+	}
 	switch r.Kind {
 	case store.JobChunk:
 		if len(a.chunks) == 0 {

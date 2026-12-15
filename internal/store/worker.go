@@ -100,6 +100,10 @@ type Result struct {
 	// JobFinalize
 	Claimed bool   // false: the gate was closed first and nothing was done, or the job panicked (read the ledger)
 	Path    string // the published name
+	// Panicked: the job panicked. Err says so, and the worker's Exit,
+	// with Panicked set, follows at once: an owner decides the outcome
+	// from the Exit and the ledger, not from this result.
+	Panicked bool
 }
 
 // Exit describes how a worker ended.
@@ -182,9 +186,14 @@ func (w *Worker) run() {
 			j.Reply <- r
 		}
 		if w.panicked && !sent {
-			// Release the lock and report the exit now, as a panic that
-			// ended the goroutine would, but keep receiving: every later job
-			// is answered as closed, so no caller in Do waits forever.
+			// Report the exit now, as a panic that ended the goroutine
+			// would, but keep receiving: every later job is answered as
+			// closed, so no caller in Do waits forever. A panic during F2
+			// may have published: keep the lock and let the reconciler
+			// probe (machine.WorkerExitHandOver), as for any other panic.
+			if w.sh.Ledger.Load() == machine.LedgerPublishInFlight && w.part != nil {
+				w.handOff(w.final, true)
+			}
 			w.release()
 			w.exited <- w.exit
 			sent = true
@@ -212,6 +221,7 @@ func (w *Worker) runJob(j Job) (r Result) {
 			w.panicked, w.ended = true, true
 			w.exit.Panicked = true
 			r = w.result(j.Kind, &Error{Kind: KindInternal, Op: j.Kind.String(), Err: fmt.Errorf("%w: %v", errPanicked, p)})
+			r.Panicked = true
 		}
 	}()
 	return w.do(j)
