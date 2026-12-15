@@ -3,14 +3,15 @@
 A Go library for XDCC protocol handling and reliable DCC downloads, written for
 use in the Curator media manager and usable on its own.
 
-**Status:** G0 is done on branch `go-port`: the library moved from Rust to Go,
-reproducing M1, protocol codecs, and M2, pure safety policies. Package `proto`
-parses and encodes IRC, CTCP, DCC, and XDCC messages as pure byte codecs.
-Package `policy` decides on destinations, filenames, limits, and offer rates.
-Nothing uses those decisions yet, and downloads are not implemented. Results
-come from unit, property, fuzz, and differential tests against the former Rust
-implementation, so no real-world compatibility is claimed. See
-[the G0 report](docs/G0_REPORT.md).
+**Status:** the library moved from Rust to Go in G0, reproducing M1, protocol
+codecs, and M2, pure safety policies. Package `proto` parses and encodes IRC,
+CTCP, DCC, and XDCC messages as pure byte codecs. Package `policy` decides on
+destinations, filenames, limits, and offer rates. M3 adds the internal package
+`internal/machine`: the transfer state machines, accounting, and publication
+gate as pure functions. Nothing calls them yet, and downloads are not
+implemented. Results come from unit, property, fuzz, simulation, and
+differential tests, so no real-world compatibility is claimed. See
+[the G0 report](docs/G0_REPORT.md) and [the M3 report](docs/M3_REPORT.md).
 
 **Platform support:** Linux only. Windows and macOS are unsupported and are not
 tested in CI.
