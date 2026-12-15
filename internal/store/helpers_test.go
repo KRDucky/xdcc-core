@@ -177,25 +177,14 @@ func noErr(t *testing.T, err error) {
 	}
 }
 
-// statName is the identity of the file at name in the test directory.
-func statName(t *testing.T, e *env, name string) fileInfo {
+// holdInode keeps the file at name open until the test ends, so after it is
+// unlinked its inode cannot be reused by a replacement. Without it a test
+// that replaces a file at once can get the same inode back, with a birth
+// time equal at the kernel's coarse clock resolution: a file recovery is
+// right to take for the original (store.go, identity).
+func holdInode(t *testing.T, e *env, name string) {
 	t.Helper()
 	f, err := os.OpenFile(filepath.Join(e.dir, name), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	noErr(t, err)
-	defer f.Close()
-	info, err := fstat(f)
-	noErr(t, err)
-	return info
-}
-
-// skipIfIndistinguishable skips a test whose replacement file reused the
-// original's inode on a filesystem that gives no birth time. Nothing can
-// tell the two files apart there (store.go, identity), so recovery
-// treating the replacement as the original is the documented limit, not
-// the behaviour under test.
-func skipIfIndistinguishable(t *testing.T, before, after fileInfo) {
-	t.Helper()
-	if before.dev == after.dev && before.ino == after.ino && before.birth == 0 && after.birth == 0 {
-		t.Skip("the filesystem reused the inode and gives no birth time: the files are indistinguishable by design")
-	}
+	t.Cleanup(func() { f.Close() })
 }

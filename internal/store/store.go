@@ -108,7 +108,11 @@ func (s *Store) timestamp() string { return s.now().UTC().Format(time.RFC3339Nan
 // identity is a file's identity: device, inode, and birth time where the
 // filesystem records one. A filesystem can reuse a freed inode number at
 // once (ext4 does), so after a restart the inode alone can name a different
-// file; the birth time tells them apart.
+// file; the birth time tells them apart. Birth times come from the kernel's
+// coarse clock, so a file created on a reused inode within the same clock
+// tick (a few milliseconds) as the one it replaced cannot be told from it.
+// A partial is created when its transfer starts, long before finalisation,
+// so in practice only a test that replaces a file at once meets this.
 type identity struct {
 	dev, ino uint64
 	birth    int64 // 0: unknown
