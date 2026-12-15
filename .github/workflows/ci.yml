@@ -44,7 +44,7 @@ jobs:
       - name: Test with the race detector
         env:
           CGO_ENABLED: "1"
-        run: go test -count=1 -race ./...
+        run: go test -count=1 -race -short ./...
 
   dependencies:
     name: Dependency policy

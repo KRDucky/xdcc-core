@@ -19,7 +19,7 @@ type message struct {
 // parseLine splits one line, without its terminator. Tags are skipped.
 func parseLine(line []byte) message {
 	var m message
-	s := string(bytes.TrimRight(line, "\r\n"))
+	s := strings.TrimLeft(string(bytes.TrimRight(line, "\r\n")), " ")
 	if strings.HasPrefix(s, "@") {
 		if i := strings.IndexByte(s, ' '); i >= 0 {
 			s = strings.TrimLeft(s[i+1:], " ")
@@ -36,7 +36,10 @@ func parseLine(line []byte) message {
 		m.prefix, s = s[1:i], strings.TrimLeft(s[i+1:], " ")
 	}
 	for s != "" {
-		if strings.HasPrefix(s, ":") && m.command != "" {
+		if strings.HasPrefix(s, ":") {
+			if m.command == "" {
+				return message{prefix: m.prefix} // a prefix and no command
+			}
 			m.params = append(m.params, s[1:])
 			break
 		}

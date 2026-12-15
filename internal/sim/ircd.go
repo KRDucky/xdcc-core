@@ -74,8 +74,11 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:0"
 	}
-	if cfg.LineLimit <= 0 {
+	switch {
+	case cfg.LineLimit <= 0:
 		cfg.LineLimit = 512
+	case cfg.LineLimit < minLineLimit:
+		return nil, fmt.Errorf("sim: LineLimit %d is below %d", cfg.LineLimit, minLineLimit)
 	}
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -227,7 +230,11 @@ func (s *Server) handle(u *user, m message) {
 		}
 	case "PART":
 		if u.registered {
-			s.part(u, m.param(0), "PART "+m.param(0))
+			for _, ch := range strings.Split(m.param(0), ",") {
+				if ch != "" {
+					s.part(u, ch, "PART "+ch)
+				}
+			}
 		}
 	case "PRIVMSG", "NOTICE":
 		if u.registered {
@@ -335,12 +342,19 @@ func (s *Server) part(u *user, ch, verb string) {
 	s.mu.Unlock()
 }
 
+// minLineLimit leaves room for a prefix, a command and CRLF.
+const minLineLimit = 64
+
 func (s *Server) relay(u *user, cmd, target, text string) {
 	line := ":" + u.nick + "!" + u.ident + "@" + u.host + " " + cmd + " " + target + " :" + text
 	if len(line) > s.lineLimit-2 {
 		line = line[:s.lineLimit-2]
 	}
 	if strings.HasPrefix(target, "#") {
+		if !s.InChannel(target, u.nick) {
+			s.numeric(u, "404", target+" :Cannot send to channel")
+			return
+		}
 		s.toChannel(fold(target), line, u)
 		return
 	}
@@ -483,8 +497,19 @@ func (s *Server) Kick(channel, nick, reason string) {
 	if u == nil {
 		return
 	}
-	// part sends the KICK to every member, the kicked user included.
-	s.part(u, channel, "KICK "+channel+" "+u.nick+" :"+reason)
+	// The server kicks, so the line carries the server's name; every member
+	// sees it, the kicked user included.
+	key := fold(channel)
+	s.mu.Lock()
+	in := s.channels[key][fold(u.nick)]
+	s.mu.Unlock()
+	if !in {
+		return
+	}
+	s.toChannel(key, ":"+s.name+" KICK "+channel+" "+u.nick+" :"+reason, nil)
+	s.mu.Lock()
+	delete(s.channels[key], fold(u.nick))
+	s.mu.Unlock()
 }
 
 // InjectRaw writes bytes to a client's connection exactly as given, with no

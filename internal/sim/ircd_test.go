@@ -177,3 +177,38 @@ func TestKickOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestGraphifySecondRound(t *testing.T) {
+	if _, err := NewServer(ServerConfig{LineLimit: 1}); err == nil {
+		t.Fatal("a one-byte line limit was accepted")
+	}
+	for in, want := range map[string]message{
+		"  :srv PING :x": {prefix: "srv", command: "PING", params: []string{"x"}},
+		":srv :hello":    {prefix: "srv"},
+		"PRIVMSG a :b c": {command: "PRIVMSG", params: []string{"a", "b c"}},
+	} {
+		got := parseLine([]byte(in))
+		if got.prefix != want.prefix || got.command != want.command || strings.Join(got.params, "|") != strings.Join(want.params, "|") {
+			t.Errorf("%q: %+v", in, got)
+		}
+	}
+	srv, _ := newWorld(t, BotConfig{})
+	a := dialClient(t, srv, "alice")
+	b := dialClient(t, srv, "bob")
+	a.send("JOIN #a,#b")
+	a.expect(" 366 ")
+	a.expect(" 366 ")
+	b.send("PRIVMSG #a :outsider")
+	b.expect(" 404 ")
+	a.quiet("outsider", 200*time.Millisecond)
+	a.send("PART #a,#b")
+	a.expect("PART #a")
+	a.expect("PART #b")
+	if srv.InChannel("#a", "alice") || srv.InChannel("#b", "alice") {
+		t.Fatal("PART with a list left alice in a channel")
+	}
+	a.send("JOIN #a")
+	a.expect(" 366 ")
+	srv.Kick("#a", "alice", "bye")
+	a.expect(":irc.sim KICK #a alice :bye")
+}

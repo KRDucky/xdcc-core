@@ -406,6 +406,7 @@ func (b *Bot) start(nick string, pack *Pack, queued bool) {
 		ln, err := net.Listen("tcp", net.JoinHostPort(b.cfg.Host, "0"))
 		if err != nil {
 			b.record("end", fmt.Sprintf("#%d listen failed", t.id))
+			b.notice(nick, "** Closing Connection: Unable to open a listening socket")
 			return
 		}
 		t.ln = ln

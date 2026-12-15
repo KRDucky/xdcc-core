@@ -4,12 +4,12 @@ package sim
 
 import (
 	"bytes"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -29,8 +29,7 @@ func TestIndependence(t *testing.T) {
 		}
 		for _, imp := range ast.Imports {
 			path, _ := strconv.Unquote(imp.Path.Value)
-			first, _, _ := strings.Cut(path, "/")
-			if strings.Contains(first, ".") {
+			if pkg, err := build.Import(path, "", build.FindOnly); err != nil || !pkg.Goroot {
 				t.Errorf("%s imports %q: the simulator uses the standard library only", f, path)
 			}
 		}

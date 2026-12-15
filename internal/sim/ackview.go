@@ -66,7 +66,9 @@ func (v *ackView) narrow(value uint64) bool {
 		v.decided = true
 		if v.large && value <= v.resume {
 			// B2: the value is the high half of a wide frame; the next four
-			// bytes complete it.
+			// bytes complete it. This is iroffer's rule, firstack <=
+			// startresume (PROTOCOL_SPEC.md §11.3), including its misfire
+			// on a first value of 0 at offset 0, which the model keeps.
 			v.wide, v.guessedWide = true, true
 			// highwater keeps its old value until the low half arrives.
 			putBE32(v.pending[:4], uint32(value))

@@ -32,6 +32,11 @@ type seeded struct {
 	seed, size uint64
 	once       sync.Once
 	sum        [32]byte
+
+	mu          sync.Mutex
+	cache       [seededBlock]byte
+	cached      bool
+	cachedIndex uint64
 }
 
 func (s *seeded) Size() uint64 { return s.size }
@@ -52,10 +57,15 @@ func (s *seeded) ReadAt(p []byte, off uint64) int {
 		return 0
 	}
 	n := 0
-	var buf [seededBlock]byte
+	buf := &s.cache
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for n < len(p) && off < s.size {
 		bi, bo := off/seededBlock, off%seededBlock
-		s.block(bi, &buf)
+		if !s.cached || s.cachedIndex != bi {
+			s.block(bi, buf) // small reads reuse the last block
+			s.cached, s.cachedIndex = true, bi
+		}
 		c := copy(p[n:], buf[bo:min(uint64(seededBlock), bo+(s.size-off))])
 		n += c
 		off += uint64(c)
