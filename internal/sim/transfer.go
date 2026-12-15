@@ -192,7 +192,7 @@ func (t *transfer) connect() (net.Conn, string) {
 			}
 		}()
 		var d net.Dialer
-		if src := cfg.PassiveSource; src.IsValid() {
+		if src := cfg.PassiveSource; src.IsValid() && src.Unmap().Is4() == ap.Addr().Unmap().Is4() {
 			d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(src, 0))
 		}
 		c, err := d.DialContext(ctx, "tcp", ap.String())

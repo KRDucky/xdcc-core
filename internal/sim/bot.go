@@ -37,7 +37,10 @@ type BotConfig struct {
 	Passive bool
 	// PassiveSource is the local address passive connections come from;
 	// zero lets the system choose. On Linux any 127.0.0.0/8 address works
-	// on loopback, which lets a test connect from an unexpected source.
+	// on loopback, which lets a test connect from an unexpected source. It
+	// applies to receivers of its own family only: a socket cannot bind
+	// one family and connect to the other, so other receivers are dialed
+	// from an address the system chooses.
 	PassiveSource netip.Addr
 	// SpacesInFilenames sends spaces, quoted, instead of '_' [I1 §7.3].
 	SpacesInFilenames bool

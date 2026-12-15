@@ -9,8 +9,14 @@ import (
 )
 
 func TestEncodePassiveReply(t *testing.T) {
-	name, _ := NewWireName([]byte(`"a b.bin"`))
-	tok, _ := NewToken([]byte("77"))
+	name, err := NewWireName([]byte(`"a b.bin"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := NewToken([]byte("77"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	v4 := netip.MustParseAddr("192.0.2.1")
 	v6 := netip.MustParseAddr("2001:db8::1")
 	cases := []struct {

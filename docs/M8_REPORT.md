@@ -10,11 +10,11 @@
 |---|---|---|
 | Policy | `passive.go` | `SecurityPolicy.Passive`, a `PassivePolicy` with `Enabled`, `Advertise`, `Bind`, `Ports` and `SourceCheck`, checked by `NewClient`. Off by default. The window is `Timeouts.Listen`, default 60 s. |
 | Listener | `passive.go` | One listener per attempt, on a free port of the range from a random start. It accepts one connection that passes the source check, closes, and hands that connection to the transfer. It also closes when the attempt ends. |
-| Source check | `passive.go` | Compares the connecting address with a usable offer address. `SourceCheckWarnOnly` accepts and emits `EventSourceMismatch`. `SourceCheckRequireMatch` closes the connection, keeps listening, and refuses offers with no usable address. |
+| Source check | `passive.go` | Compares the connecting address with a usable offer address, ignoring IPv6 zones. `SourceCheckWarnOnly` accepts and emits `EventSourceMismatch`. `SourceCheckRequireMatch` closes the connection, keeps listening, and refuses offers with no usable address before listening; the listener also refuses every connection for such an offer. |
 | Reply | `proto.EncodePassiveReply` | `DCC SEND <name> <addr> <port> <size> <token>`, with name, size and token echoed. IPv4 as a decimal number, IPv6 as text. |
 | Passive resume | `task.go` | RESUME carries `0 <position> <token>`, and the session expects the passive ACCEPT shape. The engine compares the ACCEPT's token bytes with the offer's. The machine compares numbers, so the engine passes it a mismatch as a token of 1. |
 | Errors and events | `internal/machine`, `events.go` | `KindListenFailed` (no port could be opened; resumable), `EventListening` (the advertised address and port), `EventSourceMismatch` (`Peer`, `Refused`). |
-| Simulator | `internal/sim` | `BotConfig.PassiveSource` dials from a chosen loopback address, for wrong-source tests. |
+| Simulator | `internal/sim` | `BotConfig.PassiveSource` dials from a chosen loopback address, for wrong-source tests. It applies to receivers of its own family only. |
 | Guide | `ARCHITECTURE.md` §9.1 | Container and NAT guide. |
 
 ## Required tests
@@ -27,9 +27,10 @@
 | Passive resume | `TestPassiveResume` | Resumes; the RESUME line ends with the token |
 | Wrong token | `TestPassiveAcceptWrongToken` | `AcceptMismatch`, no listener |
 | Timeout | `TestPassiveTimeout` | `ListenTimeout` after the window; the listener refuses afterwards |
-| Wrong source | `TestPassiveWrongSource` | Warn only: completes with one `EventSourceMismatch`. Require match: every connection refused, `ListenTimeout`. An intruder from another address does not stop the bot's own connection. An offer with no usable address is refused. |
+| Wrong source | `TestPassiveWrongSource` | Warn only: completes with one `EventSourceMismatch`. Require match: every connection refused, `ListenTimeout`. An intruder from another address is refused (its connection is closed or refused, never kept) and does not stop the bot's own connection. An offer with no usable address is refused before any reply is sent. |
 | Port exhaustion | `TestPassivePortExhaustion` | A range whose only port is taken fails with `ListenFailed`; a range with a free port uses that port |
 | IPv6 active and passive | `TestIPv6` | Active from `::1` completes when the address policy allows it, and is refused by the default policy. Passive on `::1` completes with `SourceCheckRequireMatch`. |
+| Fail closed, zones | `TestAcceptPassiveUnusableClaim`, `TestSourceMatches` | The listener alone refuses every connection for an unusable address under require-match. Link-local sources match without their zone; a scoped listener requires its own interface. |
 | Policy validation | `TestPassivePolicyValidation`, `proto.TestEncodePassiveReply` | Bad addresses, mixed families, bad ranges and unknown checks refused |
 
 **Acceptance: the listener never outlives its window, and accepts exactly once, in all tests.** Every passive test calls `checkListeners`, which dials each advertised port after the transfer ends and requires `ECONNREFUSED`. A second connection during the transfer is refused in `TestPassiveDownload`.
@@ -39,7 +40,9 @@
 | Mutation | Caught by |
 |---|---|
 | Token comparison removed | `TestPassiveAcceptWrongToken` |
-| Source check removed | `TestPassiveWrongSource` |
+| Source check removed | `TestPassiveWrongSource` (require match, and the intruder subtest) |
+| Offer check for an unusable address removed | `TestPassiveWrongSource` (unusable address) |
+| Listener fail-closed removed | `TestAcceptPassiveUnusableClaim` |
 | Both closes after an accept removed | `TestPassiveDownload` |
 | Both closes at the end of an attempt removed | `TestPassiveTimeout` |
 
@@ -57,7 +60,12 @@ Removing either close alone was not caught: each path has two, by design, and ei
 | Port choice | A random start within the range, then each port in turn | Two clients sharing a range do not both try the first port |
 | Port exhaustion | `KindListenFailed`, retried like other resumable failures | A port is often free again after a short wait. Reported apart from `ConnectFailed`, so hosts can tell their own network from the bot's. |
 | Events | `EventListening` and `EventSourceMismatch`, not the sketched `EventWarning` | `EventWarning` was never implemented in M6. Typed events are easier to handle than a warning enum. Open for the owner's API review. |
+| IPv6 zones in the source check | Ignored, except that a listener bound to a scoped address requires its own interface | The zone is a local interface, not part of the peer's address, and an offer's address parsed from the wire never has one. Comparing with it refused every link-local peer. |
 | Reply encoder | `proto.EncodePassiveReply`, not a `DccMessage` kind | Parse and encode round-trip for every `DccMessage`. The parser refuses this shape (D16), and only a sender reads it. |
+
+## Review fixes
+
+After review of the M8 commit: the listener fails closed under `SourceCheckRequireMatch` when the offer's address is unusable (the offer check already refused such offers, so no reachable path accepted one); link-local sources compare without their zone; the simulator's `PassiveSource` no longer breaks dials to a receiver of the other family; the intruder test now asserts the intruder is refused; `SourceCheck.String` has a doc comment; test setup checks constructor errors.
 
 ## Not done
 

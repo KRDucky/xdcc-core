@@ -5,8 +5,11 @@ package xdcc
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -91,6 +94,34 @@ func firstListening(tr *Transfer) <-chan netip.AddrPort {
 		close(out)
 	}()
 	return out
+}
+
+// intrude connects to ap from lo4c and reports an error unless the
+// connection is refused: by the kernel, the listener being closed, or
+// closed by the source check without a byte. A connection still open after
+// the deadline was taken by the transfer.
+func intrude(ap netip.AddrPort) error {
+	d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(lo4c, 0))}
+	c, err := d.Dial("tcp", ap.String())
+	if err != nil {
+		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) {
+			return nil // the listener had closed, or closed with the connection queued
+		}
+		return fmt.Errorf("intruder dial: %w", err)
+	}
+	defer c.Close()
+	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	n, err := c.Read(make([]byte, 1))
+	switch {
+	case n > 0:
+		return errors.New("the intruder received data")
+	case errors.Is(err, io.EOF), errors.Is(err, syscall.ECONNRESET):
+		return nil
+	default:
+		return fmt.Errorf("the intruder's connection stayed open: %v", err)
+	}
 }
 
 func failedWith(t *testing.T, o TerminalState, k ErrorKind) {
@@ -250,24 +281,37 @@ func TestPassiveWrongSource(t *testing.T) {
 	})
 	t.Run("require match, intruder", func(t *testing.T) {
 		// An intruder connects from another address as soon as the
-		// listener exists; the bot's own connection still gets through.
+		// listener exists. It is refused, by the source check or by the
+		// listener having closed, and the bot's own connection gets through.
 		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true,
 			Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}},
 			passiveOpt(lo4, func(p *PassivePolicy) { p.SourceCheck = SourceCheckRequireMatch }))
 		tr := r.request(1)
 		listening := firstListening(tr)
-		intruded := make(chan struct{})
+		items := collect(tr)
+		intruded := make(chan error, 1)
 		go func() {
-			defer close(intruded)
-			if ap, ok := <-listening; ok {
-				d := net.Dialer{LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(lo4c, 0))}
-				if c, err := d.Dial("tcp", ap.String()); err == nil {
-					c.Close() // refused by the source check, or by the closed listener
-				}
+			ap, ok := <-listening
+			if !ok {
+				intruded <- errors.New("no listening event")
+				return
 			}
+			intruded <- intrude(ap)
 		}()
 		r.mustComplete(tr, content)
-		<-intruded
+		if err := <-intruded; err != nil {
+			t.Fatal(err)
+		}
+		got := <-items
+		if c := events(got, EventConnected); len(c) != 1 || c[0].Peer.Addr() != lo4 {
+			t.Fatalf("connected %+v", c)
+		}
+		for _, m := range events(got, EventSourceMismatch) {
+			if !m.Refused || m.Peer.Addr() != lo4c {
+				t.Fatalf("mismatch event %+v", m)
+			}
+		}
+		checkListeners(t, got, netip.Addr{})
 	})
 	t.Run("require match, unusable address", func(t *testing.T) {
 		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true, Host: "0.0.0.0"}, noRetry,
@@ -275,8 +319,14 @@ func TestPassiveWrongSource(t *testing.T) {
 		tr := r.request(1)
 		items := collect(tr)
 		failedWith(t, wait(t, tr, 10*time.Second), KindPolicyRefused)
-		if count(<-items, EventListening) != 0 {
-			t.Fatal("listened for an offer it cannot check")
+		got := <-items
+		if count(got, EventListening) != 0 || count(got, EventOfferRejected) != 1 {
+			t.Fatalf("listening %d, rejected %d", count(got, EventListening), count(got, EventOfferRejected))
+		}
+		for _, l := range r.p.lines() {
+			if strings.Contains(l, "\x01DCC SEND") {
+				t.Fatalf("sent the bot a listener address: %q", l)
+			}
 		}
 	})
 }
@@ -327,17 +377,15 @@ func TestIPv6(t *testing.T) {
 	} else {
 		ln.Close()
 	}
-	allow6 := func(c *Config) {
-		prefix, err := policy.NewIPPrefix(lo6, 128)
-		if err != nil {
-			t.Fatal(err)
-		}
-		np, err := policy.NewNetPolicy(policy.NetPolicyConfig{Allow: []policy.IPPrefix{prefix}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.Security.Net = np
+	prefix, err := policy.NewIPPrefix(lo6, 128)
+	if err != nil {
+		t.Fatal(err)
 	}
+	np, err := policy.NewNetPolicy(policy.NetPolicyConfig{Allow: []policy.IPPrefix{prefix}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow6 := func(c *Config) { c.Security.Net = np }
 	content := sim.Seeded(85, 300_000)
 	packs := []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}
 
@@ -366,6 +414,18 @@ func TestIPv6(t *testing.T) {
 			t.Fatalf("listening %+v", ls)
 		}
 		if c := events(got, EventConnected); len(c) != 1 || c[0].Peer.Addr() != lo6 {
+			t.Fatalf("connected %+v", c)
+		}
+	})
+	t.Run("passive, IPv4 source configured", func(t *testing.T) {
+		// The simulator's PassiveSource applies to peers of its family
+		// only; an IPv6 listener is dialed from a system-chosen address.
+		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Host: "::1", Passive: true, PassiveSource: lo4c, Packs: packs},
+			passiveOpt(lo6, func(p *PassivePolicy) { p.SourceCheck = SourceCheckRequireMatch }))
+		tr := r.request(1)
+		items := collect(tr)
+		r.mustComplete(tr, content)
+		if c := events(<-items, EventConnected); len(c) != 1 || c[0].Peer.Addr() != lo6 {
 			t.Fatalf("connected %+v", c)
 		}
 	})
@@ -407,5 +467,80 @@ func TestPassivePolicyValidation(t *testing.T) {
 	}
 	if SourceCheckWarnOnly.String() != "warn only" || SourceCheckRequireMatch.String() != "require match" || SourceCheck(9).String() != "unknown source check" {
 		t.Fatal("SourceCheck names")
+	}
+}
+
+// acceptPassive on its own fails closed: under SourceCheckRequireMatch, an
+// offer address that nothing can match refuses every connection, even if
+// checkOffer were bypassed (SECURITY.md §7).
+func TestAcceptPassiveUnusableClaim(t *testing.T) {
+	for _, claim := range []netip.Addr{{}, netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
+		t.Run(claim.String(), func(t *testing.T) {
+			ln, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(lo4, 0)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := ln.Addr().(*net.TCPAddr).AddrPort()
+			out := make(chan dialResult, 1)
+			done, ended := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(ended)
+				acceptPassive(ln, claim, SourceCheckRequireMatch, out, done)
+			}()
+			c, err := net.DialTimeout("tcp", addr.String(), 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			select {
+			case d := <-out:
+				if d.conn != nil {
+					d.conn.Close()
+					t.Fatalf("accepted %v for an offer with no usable address", d.source)
+				}
+				if !d.refused || d.source.Addr() != lo4 {
+					t.Fatalf("result %+v, want refused from %v", d, lo4)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("no result")
+			}
+			if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("refused connection still open: %v", err)
+			}
+			close(done)
+			<-ended
+			refuses(t, addr)
+		})
+	}
+}
+
+// The source check compares addresses without their zone: a link-local
+// source carries the local interface it arrived on, and an offer's address
+// never has one. A listener bound to a scoped address still requires its
+// own interface.
+func TestSourceMatches(t *testing.T) {
+	a := netip.MustParseAddr
+	cases := []struct {
+		src, claim netip.Addr
+		lnZone     string
+		want       bool
+	}{
+		{lo4, lo4, "", true},
+		{lo4b, lo4, "", false},
+		{a("::ffff:127.0.0.1"), lo4, "", true},
+		{lo6, lo6, "", true},
+		{a("fe80::1%eth0"), a("fe80::1"), "", true},
+		{a("fe80::1%eth0"), a("fe80::1"), "eth0", true},
+		{a("fe80::1%eth1"), a("fe80::1"), "eth0", false},
+		{a("fe80::2%eth0"), a("fe80::1"), "", false},
+		{a("fe80::1"), a("fe80::1"), "eth0", true},
+	}
+	for _, c := range cases {
+		if got := sourceMatches(c.src, c.claim, c.lnZone); got != c.want {
+			t.Errorf("sourceMatches(%v, %v, %q) = %v, want %v", c.src, c.claim, c.lnZone, got, c.want)
+		}
 	}
 }

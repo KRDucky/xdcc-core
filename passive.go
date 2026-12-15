@@ -29,6 +29,7 @@ const (
 	sourceCheckCount
 )
 
+// String returns the check's name, for logs and diagnostics.
 func (s SourceCheck) String() string {
 	switch s {
 	case SourceCheckWarnOnly:
@@ -129,6 +130,21 @@ func usableClaim(a netip.Addr) (netip.Addr, bool) {
 	return a, a.IsValid() && !a.IsUnspecified()
 }
 
+// sourceMatches reports whether a connection from src comes from the offer's
+// claimed address. An IPv4-mapped source compares as IPv4. Zones are
+// ignored: a link-local source carries the local interface it arrived on,
+// which is not part of the peer's address, and a claim parsed from the wire
+// never has one, so the claim cannot say which interface the bot is on.
+// When the listener is bound to a scoped address (lnZone), the source must
+// have arrived on that interface; the kernel already ensures it, and the
+// check keeps the comparison from depending on that.
+func sourceMatches(src, claimed netip.Addr, lnZone string) bool {
+	if lnZone != "" && src.Zone() != "" && src.Zone() != lnZone {
+		return false
+	}
+	return src.Unmap().WithZone("") == claimed.WithZone("")
+}
+
 // acceptPassive accepts one connection that passes the source check, hands
 // it to the attempt and closes the listener. It reports refused connections
 // as it goes. It returns when the attempt ends, the listener closes, or
@@ -145,6 +161,11 @@ func acceptPassive(ln *net.TCPListener, claim netip.Addr, check SourceCheck, out
 		}
 	}()
 	claimed, canCheck := usableClaim(claim)
+	// checkOffer refuses such offers under require-match before listening;
+	// should one get here, every connection is refused, never the first
+	// accepted.
+	failClosed := check == SourceCheckRequireMatch && !canCheck
+	lnZone := ln.Addr().(*net.TCPAddr).Zone
 	post := func(d dialResult) bool {
 		select {
 		case out <- d:
@@ -165,7 +186,7 @@ func acceptPassive(ln *net.TCPListener, claim netip.Addr, check SourceCheck, out
 			return
 		}
 		src := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
-		mismatch := canCheck && src.Addr().Unmap() != claimed
+		mismatch := failClosed || canCheck && !sourceMatches(src.Addr(), claimed, lnZone)
 		if mismatch && check == SourceCheckRequireMatch {
 			conn.Close()
 			if !post(dialResult{refused: true, source: src}) {
