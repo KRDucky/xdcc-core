@@ -113,7 +113,7 @@ The Rust crates had `publish = false`; the Go module has no tagged version. Othe
 
 ## Next step
 
-Owner review of M3 (`M3_REPORT.md`, choices M3-1 to M3-6, and the mutation tool the plan expected at M3), then push and PR of `m3-state-machines`. Owner review of GD-3 to GD-10 is still open. M4 and later, E1, and publication remain unauthorized.
+Merge of PR #7 (`m3-state-machines`). M3-1 to M3-6 were delegated by the owner and kept; the mutation tool the plan expected at M3 is still open. Owner review of GD-3 to GD-10 is still open. M4 and later, E1, and publication remain unauthorized.
 
 ## Change log
 

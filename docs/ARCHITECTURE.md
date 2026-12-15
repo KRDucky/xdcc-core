@@ -449,7 +449,7 @@ A queued `Finalize` that loses to `Cancel` does nothing. Claiming inside the job
 |---|---|---|
 | `Claimed` | At claim | Publication committed. Nothing changed on disk yet. |
 | `IntentDurable` | After F1 returns | Recovery would publish |
-| `PublishInFlight` | Before F2 starts | The file may or may not be published. **Only the worker or a probe can know.** |
+| `PublishInFlight` | Before F2 starts | The file may or may not be published. **Only the worker or a probe can know.** If a probe returns `Different` and the conflict policy chooses a new name, the stage returns to `IntentDurable` for that name's F1. This is the ledger's only backward move. |
 | `PublishUnknown` | After a probe returns `Indeterminate` and the record is handed over | F2 has ended, and its effect is not known |
 | `Published` | After F2 returns success, or after a probe returns `Same` | The file is at its final name |
 | `Cleaned` | After F5 returns | Nothing is left to do |
@@ -749,11 +749,11 @@ stateDiagram-v2
 |---|---|---|
 | `AwaitingOffer` | Matching offer, notices, timer, cancel, link lost | ACCEPT, offer from another nick |
 | `Queued` | As above | ACCEPT |
-| `OfferReceived` | Internal policy result | Second offer is held, identical offers are dropped |
+| `OfferReceived` | Internal policy result | Identical offers are dropped. A different offer fails the attempt with `OfferChanged` at once. |
 | `ResumeRequested` | ACCEPT, identical re-offer, timer, cancel | Mismatched ACCEPT is terminal for this attempt. New offer with different size fails the attempt. |
 | `Connecting`, `Listening` | Socket result, timer, cancel | Offers |
 
-An identical duplicate offer is a no-op in every state, since iroffer can retransmit [I1]. A duplicate with changed size, address, or port fails the attempt with `OfferChanged`, because resume state would otherwise be ambiguous.
+An identical duplicate offer is a no-op in every state, since iroffer can retransmit [I1]. A duplicate that differs in any field (size, address, port, name, or passive token) fails the attempt with `OfferChanged`, because resume state would otherwise be ambiguous. Offers in `Connecting`, `Listening`, and Data states are ignored and counted.
 
 ### 7.3 Data machine
 
@@ -805,7 +805,7 @@ stateDiagram-v2
 | `Failed`, with `Kind` and `Retry` | Attempts exhausted, or non-retryable | Kept |
 | `Cancelled` | The gate closed before claim, so nothing was published | Kept, or discarded on request |
 
-`AllowUnknownSize` adds a fourth outcome, `EndedUnverified`, which is deliberately not `Completed`. The file stays at its partial name.
+`AllowUnknownSize` adds a fourth outcome, `EndedUnverified`, which is deliberately not `Completed`. The file stays at its partial name. The M3 machine does not model it: every offer it handles has a size. It arrives with the option, in M7.
 
 `PublicationUnknown` is not a terminal state and has no entry here (§6).
 
@@ -1681,6 +1681,13 @@ const (
 	KindLinkStalled
 	KindMailboxOverflow
 	KindResumeDecisionTimeout
+	KindQueueFull         // §7.8 AfterDelay
+	KindQueueTimeout      // §7.8 AfterDelay
+	KindQueueRemoved      // §7.8 AfterDelay
+	KindAlreadyRequested  // §7.8 Resumable, after XDCC CANCEL
+	KindClosingConnection // §7.8 Resumable
+	KindSizeChanged       // §7.8 Never: offer size differs from the sidecar
+	KindHeld              // §7.9: the partial is held for a host decision
 )
 
 func (k ErrorKind) String() string

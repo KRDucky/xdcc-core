@@ -127,7 +127,9 @@ The simulation showed these requirements for the engine. They are not visible in
 2. **Queued chunk jobs are dropped when an attempt ends.** After an overlap mismatch, a chunk already queued behind the failing one must not be written.
 3. **The worker evaluates rule CE when the job runs,** with the accounting of the chunks it has processed, not the accounting at the time the job was queued.
 
-## Choices made in M3, for owner review
+## Choices made in M3
+
+The owner delegated these decisions on 2026-12-15. All six are kept as built, and ARCHITECTURE.md §6, §7.2, §7.4 and §8.7 now say the same.
 
 | # | Choice | Reason |
 |---|---|---|
