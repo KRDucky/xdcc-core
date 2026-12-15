@@ -202,6 +202,7 @@ func (w *Worker) release() {
 	if w.part != nil {
 		w.part.Close() // closing the descriptor releases the flock
 		w.part = nil
+		w.s.unref() // the worker's reference goes with its descriptor
 	}
 }
 
@@ -587,7 +588,11 @@ func (w *Worker) publish(final string) (bool, ProbeResult, error) {
 			return true, ProbeAbsent, &Error{Kind: KindUnsupported, Op: "F2", Err: err}
 		}
 	}
-	return linked, w.s.probe(final, partial, w.id), err
+	res := w.s.probe(final, partial, w.id)
+	if res == ProbeSame && !linked && w.s.stillHolds(partial, w.id) {
+		linked = true // N holds this file and P still does: F4 removes P
+	}
+	return linked, res, err
 }
 
 // cleanup is F3 to F6. Once F2 has succeeded the transfer is not reported as
@@ -632,6 +637,8 @@ func (w *Worker) cleanup(r Result, j Job, final string, linked bool) Result {
 // handOff passes the record to the reconciler, keeping the descriptor and
 // lock. Without one, it closes the record and startup recovery owns it.
 func (w *Worker) handOff(final string) {
+	// The record takes the descriptor and, with it, the worker's reference
+	// on the store.
 	rec := &Record{s: w.s, sh: w.sh, part: w.part, id: w.id, base: w.req.base(), final: final}
 	w.part = nil
 	w.ended = true
@@ -702,10 +709,12 @@ func (rec *Record) Probe(afterPanic bool) (ProbeResult, bool) {
 	return res, true
 }
 
-// Close releases the record's descriptor and lock.
+// Close releases the record's descriptor and lock, and its reference on the
+// store.
 func (rec *Record) Close() {
 	if rec.part != nil {
 		rec.part.Close()
 		rec.part = nil
+		rec.s.unref()
 	}
 }

@@ -655,3 +655,151 @@ func TestFinalizeFailureKeepsPartialPrivate(t *testing.T) {
 		})
 	}
 }
+
+// Regression tests for the fourth round of the PR #9 review.
+
+// TestRecoveryLinkPathSyncsBeforeUnlink: row 1 repeats F2 to F5, so on the
+// hard-link path the final name is made durable (F3) before the partial name
+// is removed (F4). If F3 fails, the partial name stays: a power loss could
+// otherwise keep the unlink and lose the link, leaving neither name.
+func TestRecoveryLinkPathSyncsBeforeUnlink(t *testing.T) {
+	data := content(70, 1500)
+	e := newEnv(t)
+	finalizing(t, e, data)
+	e.arm(Failpoint{Step: StepF2Rename, Mode: FailBefore, Err: unix.EINVAL})
+	e.arm(Failpoint{Step: StepF3, Mode: FailBefore, Err: syscall.EIO})
+	en := e.s.Recover().Entries[0]
+	if en.Row != RowRepublish || !en.Published || !en.CleanupPending || !errors.Is(en.Err, syscall.EIO) {
+		t.Fatalf("%+v", en)
+	}
+	if !e.exists("c.bin.xdccpart") || !e.exists("c.bin.xdccmeta") {
+		t.Fatalf("partial name removed before F3: %v", names(e.listing()))
+	}
+	e.reopen()
+	if en := e.s.Recover().Entries[0]; en.Row != RowTwoNames || en.CleanupPending || en.Err != nil {
+		t.Fatalf("second pass %+v", en)
+	}
+	mustEqual(t, e.read("c.bin"), data)
+	if len(e.listing()) != 1 {
+		t.Fatal(names(e.listing()))
+	}
+}
+
+// linkDuringRename blocks the F2 rename until the final name has been made a
+// second link of the partial, so the no-replace rename fails with EEXIST
+// while the final name already holds this file.
+func linkDuringRename(t *testing.T, e *env, partial, final string) {
+	t.Helper()
+	entered, release := make(chan struct{}), make(chan struct{})
+	e.arm(Failpoint{Step: StepF2Rename, Mode: FailBlock, Entered: entered, Release: release, Times: 1})
+	go func() {
+		<-entered
+		os.Link(filepath.Join(e.dir, partial), filepath.Join(e.dir, final))
+		close(release)
+	}()
+}
+
+// TestPublishedByOtherLinkRemovesPartial: when F2's rename fails but the
+// probe finds this file at the final name with the partial name still
+// holding it, F4 removes the partial name, in recovery and in the worker,
+// instead of leaving a second name that later scans hold as an orphan.
+func TestPublishedByOtherLinkRemovesPartial(t *testing.T) {
+	data := content(71, 1500)
+	t.Run("recovery", func(t *testing.T) {
+		e := newEnv(t)
+		finalizing(t, e, data)
+		linkDuringRename(t, e, "c.bin.xdccpart", "c.bin")
+		en := e.s.Recover().Entries[0]
+		if en.Row != RowRepublish || !en.Published || en.CleanupPending || en.Err != nil {
+			t.Fatalf("%+v", en)
+		}
+		mustEqual(t, e.read("c.bin"), data)
+		if len(e.listing()) != 1 {
+			t.Fatal(names(e.listing()))
+		}
+	})
+	t.Run("worker", func(t *testing.T) {
+		e := newEnv(t)
+		w, _, sh := e.begin(e.req("w.bin", uint64(len(data))))
+		noErr(t, feed(w, data, 0, 500))
+		linkDuringRename(t, e, "w.bin.xdccpart", "w.bin")
+		res := w.Do(Job{Kind: JobFinalize})
+		close(w.Jobs())
+		<-w.Exited()
+		if res.Err != nil || res.Path != "w.bin" {
+			t.Fatalf("%+v", res)
+		}
+		if o, _ := sh.Outcome.Load(); o.Kind != machine.TerminalCompleted || o.CleanupPending {
+			t.Fatalf("outcome %+v", o)
+		}
+		mustEqual(t, e.read("w.bin"), data)
+		if len(e.listing()) != 1 {
+			t.Fatal(names(e.listing()))
+		}
+	})
+}
+
+// TestCloseWaitsForWorkers: closing the store while a worker runs leaves the
+// directory descriptor open until the worker exits, so its checkpoints and
+// publication still work; new work is refused at once.
+func TestCloseWaitsForWorkers(t *testing.T) {
+	e := newEnv(t)
+	data := content(72, 1500)
+	w, _, _ := e.begin(e.req("cl.bin", uint64(len(data))))
+	noErr(t, feed(w, data[:700], 0, 100))
+	noErr(t, e.s.Close())
+	if _, _, err := e.s.Begin(e.req("other.bin", 10), &Shared{}); KindOf(err) != KindClosed {
+		t.Fatalf("begin after close: %v", err)
+	}
+	if rep := e.s.Recover(); KindOf(rep.ScanErr) != KindClosed {
+		t.Fatalf("recover after close: %+v", rep)
+	}
+	if _, err := e.s.Partials(); KindOf(err) != KindClosed {
+		t.Fatalf("partials after close: %v", err)
+	}
+	if r := w.Do(Job{Kind: JobCheckpoint, Trigger: machine.TriggerTimer}); r.Err != nil || !r.Recorded {
+		t.Fatalf("checkpoint after close: %+v", r)
+	}
+	noErr(t, feed(w, data, 700, 100))
+	if r := w.Do(Job{Kind: JobFinalize}); r.Err != nil || r.Path != "cl.bin" {
+		t.Fatalf("finalize after close: %+v", r)
+	}
+	close(w.Jobs())
+	<-w.Exited()
+	mustEqual(t, e.read("cl.bin"), data)
+	if len(e.listing()) != 1 {
+		t.Fatal(names(e.listing()))
+	}
+	if e.s.fs.dir.Fd() != ^uintptr(0) {
+		t.Fatal("directory descriptor still open after the last worker exited")
+	}
+	if err := e.s.Close(); KindOf(err) != KindClosed {
+		t.Fatalf("second close: %v", err)
+	}
+}
+
+// TestIntentFailedAtCP6IsPersisted: a failed directory sync at F1 comes after
+// the rename, so the finalizing sidecar may be on disk. The worker's record
+// of the sidecar follows the rename and the outcome reports the intent as
+// persisted, so recovery row 1 may publish; D does not advance (§7.9).
+func TestIntentFailedAtCP6IsPersisted(t *testing.T) {
+	e := newEnv(t)
+	data := content(73, 1000)
+	w, _, sh := e.begin(e.req("i.bin", 1000))
+	noErr(t, feed(w, data, 0, 100))
+	e.arm(Failpoint{Step: StepCP6, Mode: FailBefore, Err: syscall.EIO})
+	res := w.Do(Job{Kind: JobFinalize})
+	close(w.Jobs())
+	<-w.Exited()
+	if KindOf(res.Err) != KindDurability || res.Durable != 0 {
+		t.Fatalf("%+v", res)
+	}
+	if o, _ := sh.Outcome.Load(); o.Kind != machine.TerminalFailed || !o.IntentPersisted {
+		t.Fatalf("outcome %+v", o)
+	}
+	e.reopen()
+	if en := e.s.Recover().Entries[0]; en.Row != RowRepublish || !en.Published || en.Err != nil {
+		t.Fatalf("recovery %+v", en)
+	}
+	mustEqual(t, e.read("i.bin"), data)
+}

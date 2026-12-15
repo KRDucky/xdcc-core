@@ -62,6 +62,10 @@ type RecoveryReport struct {
 // no network and is idempotent: a crash during it is resolved by running it
 // again.
 func (s *Store) Recover() RecoveryReport {
+	if err := s.ref("recover"); err != nil {
+		return RecoveryReport{ScanErr: err}
+	}
+	defer s.unref()
 	bases, err := s.sidecars()
 	if err != nil {
 		return RecoveryReport{ScanErr: err}
@@ -244,7 +248,13 @@ func (s *Store) republish(e *RecoveryEntry, sc Sidecar, id identity, haveID bool
 	switch res {
 	case ProbeSame:
 		e.Published = true
-		if linked {
+		if linked || (err != nil && s.stillHolds(partial, id)) {
+			// Two names: F3 makes N durable before F4 removes P, so a
+			// power loss cannot keep the unlink and lose the link.
+			if _, err := s.fs.syncDir(StepF3); err != nil {
+				e.CleanupPending, e.Err = true, err
+				return
+			}
 			s.removePartialName(e, partial)
 			return
 		}
@@ -323,6 +333,10 @@ type Partial struct {
 // Partials lists every partial and sidecar in the directory with its status.
 // It changes nothing.
 func (s *Store) Partials() ([]Partial, error) {
+	if err := s.ref("partials"); err != nil {
+		return nil, err
+	}
+	defer s.unref()
 	d, err := s.fs.open(stepCount, ".", os.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, ioError("partials", err)

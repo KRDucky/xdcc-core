@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KRDucky/xdcc-core/internal/machine"
@@ -44,6 +45,14 @@ type Store struct {
 	now  func() time.Time
 	uid  uint32
 	path string
+
+	// mu guards refs and closed. Every user of the directory descriptor
+	// holds a reference: a running Store call, and each worker or record
+	// for as long as it holds its partial's descriptor. Close only marks
+	// the store closed while references remain; the last one closes it.
+	mu     sync.Mutex
+	refs   int
+	closed bool
 }
 
 // Open opens the download directory. This is the only lookup by absolute path
@@ -78,8 +87,47 @@ func open(path string, opts Options, fp *failpoints) (*Store, error) {
 	}, nil
 }
 
-// Close closes the directory descriptor. Workers keep their own descriptors.
-func (s *Store) Close() error { return s.fs.dir.Close() }
+// errStoreClosed refuses work on a closed store.
+var errStoreClosed = errors.New("the store is closed")
+
+// Close refuses new work at once and closes the directory descriptor when
+// the last running call, worker and record that uses it has finished, so a
+// worker still running can checkpoint and publish (§6 "Shutdown").
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return &Error{Kind: KindClosed, Op: "close", Err: errStoreClosed}
+	}
+	s.closed = true
+	if s.refs == 0 {
+		return s.fs.dir.Close()
+	}
+	return nil
+}
+
+// ref takes a reference on the directory descriptor, failing once the store
+// is closed.
+func (s *Store) ref(op string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return &Error{Kind: KindClosed, Op: op, Err: errStoreClosed}
+	}
+	s.refs++
+	return nil
+}
+
+// unref drops a reference, closing the descriptor after Close and the last
+// reference.
+func (s *Store) unref() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refs--
+	if s.closed && s.refs == 0 {
+		s.fs.dir.Close()
+	}
+}
 
 // Path is the directory's path, as given to Open.
 func (s *Store) Path() string { return s.path }
@@ -184,6 +232,14 @@ func (s *Store) probe(final, partial string, id identity) ProbeResult {
 	return ProbeDifferent
 }
 
+// stillHolds reports whether partial still names the file id. After a failed
+// F2 whose probe found the file at N, a P that still holds it is a second
+// name for F4 to remove, as on the hard-link path.
+func (s *Store) stillHolds(partial string, id identity) bool {
+	p := s.fs.stat(StepLookupPartial, partial)
+	return p.present && id.is(p.info)
+}
+
 // isSafeName reports whether the name policy maps n to itself: n is then one
 // path component, with no separator, NUL, "." or "..", and no reserved suffix.
 func isSafeName(n string) bool {
@@ -243,7 +299,21 @@ func itoa(n int) string {
 // Begin opens or creates the partial for req and starts its worker. A new
 // request runs finalisation recovery for this partial first (§7.10). The
 // returned accounting is the attempt's starting point (§7.6).
+//
+// The worker holds a reference on the store until it releases its
+// descriptor, or hands it to a Record, which then holds it until Close.
 func (s *Store) Begin(req Request, sh *Shared) (*Worker, machine.Accounting, error) {
+	if err := s.ref("begin"); err != nil {
+		return nil, machine.Accounting{}, err
+	}
+	w, acc, err := s.begin(req, sh)
+	if w == nil {
+		s.unref()
+	}
+	return w, acc, err
+}
+
+func (s *Store) begin(req Request, sh *Shared) (*Worker, machine.Accounting, error) {
 	if req.Name.IsZero() {
 		return nil, machine.Accounting{}, &Error{Kind: KindInvalid, Op: "begin", Err: errors.New("zero name")}
 	}
@@ -329,7 +399,7 @@ func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, er
 		if !errors.Is(err, errCrash) { // a killed process cleans nothing up
 			s.abandonCreate(base, info)
 		}
-		w.release()
+		part.Close() // not w.release(): the worker never started, and Begin drops the reference
 		return nil, machine.Accounting{}, ioError("create", err)
 	}
 	w.start()
