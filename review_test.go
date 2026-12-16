@@ -136,25 +136,36 @@ func waitSession(t *testing.T, c *Client, want error) {
 	t.Errorf("the session never answered %v", want)
 }
 
-// resumeSendRig is a transfer reset on its first attempt, so the second attempt
-// sends DCC RESUME. hook runs in the task just before that send.
+// resumeSendRig is a transfer that resumes a partial seeded by an earlier,
+// cancelled transfer, so its first attempt sends DCC RESUME whatever the
+// machine's speed. hook runs in the task just before that send, and the
+// test fails if it never does. (A rig that reset the first attempt instead
+// depended on a checkpoint landing before the reset: on a slow runner the
+// retry had nothing durable to resume and requested afresh.)
 func resumeSendRig(t *testing.T, hook func(*rig, *Transfer)) (*rig, *Transfer) {
-	content := sim.Seeded(20, 2_000_000)
-	var r *rig
+	t.Helper()
+	var r atomic.Pointer[rig]
 	var tr atomic.Pointer[Transfer]
+	var fired atomic.Bool
 	var once sync.Once
-	r = newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "r.bin", Content: content}},
-		Faults: []sim.Fault{{Kind: sim.FaultResetAt, Offset: 700_000, Attempt: 1}}},
-		func(c *Config) {
-			c.Timeouts.Checkpoint = 10 * time.Millisecond
-			c.taskHook = func(k machine.ActionKind) {
-				if k == machine.ActSendResume {
-					once.Do(func() { hook(r, tr.Load()) })
-				}
+	rr, _ := resumeRigWith(t, sim.Seeded(20, 2_000_000), 700_000, nil, func(c *Config) {
+		c.taskHook = func(k machine.ActionKind) {
+			if k == machine.ActSendResume {
+				once.Do(func() {
+					fired.Store(true)
+					hook(r.Load(), tr.Load())
+				})
 			}
-		})
-	tr.Store(r.request(1))
-	return r, tr.Load()
+		}
+	})
+	r.Store(rr)
+	tr.Store(rr.request(1))
+	t.Cleanup(func() {
+		if !fired.Load() && !t.Failed() {
+			t.Error("the transfer never sent DCC RESUME")
+		}
+	})
+	return rr, tr.Load()
 }
 
 // A send failure of DCC RESUME is classified like one of XDCC SEND: a
@@ -173,7 +184,7 @@ func TestResumeSendFailures(t *testing.T) {
 			t.Fatalf("%v %v", o.Kind, o.Err())
 		}
 		for _, it := range <-items {
-			if it.Kind == ItemEvent && it.Event.Kind == EventRetrying && it.Event.Attempt > 2 {
+			if it.Kind == ItemEvent && it.Event.Kind == EventRetrying && it.Event.Attempt > 1 {
 				t.Fatalf("retried on a closed link, cause %v", it.Event.Cause)
 			}
 		}
@@ -190,7 +201,7 @@ func TestResumeSendFailures(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		for it := range tr.Events(ctx) {
-			if it.Kind == ItemEvent && it.Event.Kind == EventRetrying && it.Event.Attempt == 3 {
+			if it.Kind == ItemEvent && it.Event.Kind == EventRetrying && it.Event.Attempt == 2 {
 				if it.Event.Cause != KindLinkLost {
 					t.Fatalf("retry cause %v, want %v", it.Event.Cause, KindLinkLost)
 				}

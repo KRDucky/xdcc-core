@@ -47,6 +47,7 @@ func (t *Transfer) run() {
 
 	var retry machine.RetryState
 	restartNext := false // the bot did not answer RESUME: start from zero
+	answered := false    // the bot answered a RESUME of this transfer
 	var furthest uint64  // the furthest position any attempt reached
 	for attempt := uint32(1); ; attempt++ {
 		t.mu.Lock()
@@ -57,6 +58,7 @@ func (t *Transfer) run() {
 		a := newAttempt(t, attempt)
 		a.fromZero = restartNext
 		end := a.run()
+		answered = answered || a.accepted
 		if end.handedOff || end.final {
 			return
 		}
@@ -85,8 +87,10 @@ func (t *Transfer) run() {
 		// partial can never be resumed from it: the next attempt deletes
 		// it and downloads from the start. Nothing unverified is kept.
 		// Kept for the rest of the transfer, so later attempts do not each
-		// wait for an ACCEPT that will not come.
-		restartNext = restartNext || o.Failure == machine.KindAcceptTimeout
+		// wait for an ACCEPT that will not come. A sender that has answered
+		// a RESUME of this transfer has one: its late ACCEPT is a delay,
+		// and the next attempt resumes again.
+		restartNext = restartNext || (o.Failure == machine.KindAcceptTimeout && !answered)
 		t.status.update(func(s *Status) { s.State = StateRetryWait })
 		t.emit(Event{Kind: EventRetrying, Attempt: attempt + 1, After: delay, Cause: o.Failure})
 		timer := time.NewTimer(delay)
@@ -182,6 +186,7 @@ type attempt struct {
 
 	choice   *pendingChoice // a resume decision the attempt waits for
 	fromZero bool           // delete the partial and start from zero
+	accepted bool           // an ACCEPT reached this attempt
 
 	linkClosed bool
 	cancelCh   <-chan struct{} // the transfer's ctx.Done, nil once the gate is claimed
@@ -661,6 +666,7 @@ func (a *attempt) mail(m mail) {
 			in.Token = 1
 		}
 		a.t.emit(Event{Kind: EventResumeAccepted, Position: m.accept.Position})
+		a.accepted = true
 		a.step(in)
 	case mailNotice:
 		hint, pos, hasPos := classifyNotice(m.text)

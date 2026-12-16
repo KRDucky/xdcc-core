@@ -898,3 +898,98 @@ func TestFailpointsCountEveryHit(t *testing.T) {
 		}
 	}
 }
+
+// Regression tests for the third review of PR #9.
+
+// TestRecoveryActsOnlyOnLockedFile: recovery locks whatever file P names
+// when it opens it, then looks P up again. If the name now holds another
+// file, the lock does not cover it, so recovery must leave it: here a
+// sidecar with no file_id and no digest, which cannot tell the files apart,
+// would otherwise publish the replacement.
+func TestRecoveryActsOnlyOnLockedFile(t *testing.T) {
+	data := content(50, 2000)
+	e := newEnv(t)
+	finalizing(t, e, data)
+	sc, present, err := e.s.fs.readSidecar("c.bin.xdccmeta")
+	if err != nil || !present {
+		t.Fatalf("sidecar %v %v", present, err)
+	}
+	sc.FileID, sc.FileBirth, sc.SHA256 = nil, nil, nil
+	e.write("c.bin.xdccmeta", sc.encode())
+	holdInode(t, e, "c.bin.xdccpart")
+	other := content(51, 2000)
+
+	release, entered := make(chan struct{}), make(chan struct{})
+	e.arm(Failpoint{Step: StepLock, Mode: FailBlock, Times: 1, Release: release, Entered: entered})
+	done := make(chan RecoveryReport, 1)
+	go func() { done <- e.s.Recover() }()
+	<-entered
+	e.write("other", other)
+	noErr(t, os.Rename(filepath.Join(e.dir, "other"), filepath.Join(e.dir, "c.bin.xdccpart")))
+	close(release)
+	rep := <-done
+	if len(rep.Entries) != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	if en := rep.Entries[0]; en.Held != HeldBusy || en.Published {
+		t.Fatalf("%+v", en)
+	}
+	if e.exists("c.bin") || !e.exists("c.bin.xdccmeta") {
+		t.Fatalf("acted on a file it had not locked: %v", names(e.listing()))
+	}
+	mustEqual(t, e.read("c.bin.xdccpart"), other)
+}
+
+// TestRecoveryRepeatedF2Conflict: when the repeated F2 finds another file at
+// N, the entry is row 4, as the §7.10 table directs, not row 1 with row 4's
+// hold.
+func TestRecoveryRepeatedF2Conflict(t *testing.T) {
+	data := content(52, 2000)
+	e := newEnv(t)
+	finalizing(t, e, data)
+	release, entered := make(chan struct{}), make(chan struct{})
+	e.arm(Failpoint{Step: StepF2Rename, Mode: FailBlock, Times: 1, Release: release, Entered: entered})
+	done := make(chan RecoveryReport, 1)
+	go func() { done <- e.s.Recover() }()
+	<-entered
+	e.write("c.bin", []byte("someone else's"))
+	close(release)
+	rep := <-done
+	if len(rep.Entries) != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	if en := rep.Entries[0]; en.Row != RowConflict || en.Held != HeldFinalConflict || en.Published {
+		t.Fatalf("%+v", en)
+	}
+	if !e.exists("c.bin.xdccpart") || !e.exists("c.bin.xdccmeta") || string(e.read("c.bin")) != "someone else's" {
+		t.Fatalf("a conflict changed files: %v", names(e.listing()))
+	}
+}
+
+// TestRecoveryLookupAfterRepublishFails: a failed lookup of N after the
+// repeated F2 published it is reported as that failure, with the sidecar
+// kept for a later pass, not as a published file of the wrong kind.
+func TestRecoveryLookupAfterRepublishFails(t *testing.T) {
+	data := content(53, 2000)
+	e := newEnv(t)
+	finalizing(t, e, data)
+	e.arm(Failpoint{Step: StepLookupFinal, Mode: FailBefore, Err: syscall.EIO, Skip: 1, Times: 1})
+	rep := e.s.Recover()
+	if len(rep.Entries) != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	en := rep.Entries[0]
+	if en.Row != RowRepublish || !en.Published || !en.CleanupPending || !errors.Is(en.Err, syscall.EIO) {
+		t.Fatalf("%+v", en)
+	}
+	if !e.exists("c.bin.xdccmeta") {
+		t.Fatal("sidecar removed without a lookup of N")
+	}
+	if en := e.s.Recover().Entries[0]; en.Row != RowPublished || en.Err != nil {
+		t.Fatalf("next pass: %+v", en)
+	}
+	if e.exists("c.bin.xdccmeta") || e.exists("c.bin.xdccpart") {
+		t.Fatalf("not cleaned: %v", names(e.listing()))
+	}
+	mustEqual(t, e.read("c.bin"), data)
+}

@@ -999,7 +999,7 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Queue full, slots full | `AfterDelay` | Long delay |
 | Invalid pack, denied, locked | `Never` | Terminal |
 | ACCEPT position mismatch | `Never` | Terminal for automatic retry |
-| No ACCEPT in time | `Resumable` | New request. The sender is taken not to support RESUME (the 1994 DCC has none), so this and every later attempt of the transfer deletes its own partial and starts from zero. |
+| No ACCEPT in time | `Resumable` | New request. Unless the sender has answered a RESUME of this transfer, it is taken not to support RESUME (the 1994 DCC has none), so this and every later attempt of the transfer deletes its own partial and starts from zero. A sender that has answered one supports RESUME, so a late ACCEPT from it is a delay and the next attempt resumes. A first RESUME answered too late still restarts: one timeout cannot tell a slow sender from one without RESUME. |
 | Overlap mismatch, hash mismatch | `Never` | Terminal, keep partial for inspection |
 | Link stalled, mailbox overflow | `Resumable` | New request |
 | Sync failure (`DurabilityFailed`) | `Never` | Terminal. See §7.9. |
@@ -1188,12 +1188,12 @@ The F2 that row 1 repeats classifies its results as in the worker, but recovery 
 
 | Probe result after a repeated F2 | Action in recovery |
 |---|---|
-| `Same` | Continue as row 1 directs |
+| `Same` | Continue as row 1 directs. If `N` cannot then be looked up, report the lookup error with `CleanupPending` and keep the sidecar; the next recovery sees row 2. |
 | `Absent` | Stop. Sidecar kept, and the next recovery sees row 1. |
-| `Different` | `Held(FinalConflict)`, as row 4 |
-| `Indeterminate` | `Held(PublicationUnknown)`, as row 6. Stop, with no cleanup. |
+| `Different` | `Held(FinalConflict)`, reported as row 4 |
+| `Indeterminate` | `Held(PublicationUnknown)`, reported as row 6, so the reconciler retries it. Stop, with no cleanup. |
 
-**Where recovery runs.** One table and one evidence rule, with three triggers. Each pass holds the partial's lock while it acts, so two passes on one partial cannot overlap, and the second sees `Held(Busy)`.
+**Where recovery runs.** One table and one evidence rule, with three triggers. Each pass holds the partial's lock while it acts, so two passes on one partial cannot overlap, and the second sees `Held(Busy)`. The lock is on the file the name held when the pass opened it. If the name the row acts on, `P`, or `N` when `P` is absent, holds another file by the time the pass looks it up again, the lock does not cover that file, and the pass leaves it as `Held(Busy)` too.
 
 | Pass | Runs on | Trigger | Bound |
 |---|---|---|---|
@@ -1536,7 +1536,7 @@ The policy applies to a partial that existed before the transfer started. A tran
 
 **Held partials.** Under `ResumeAsk`, a held partial (§7.9) also goes to the host, with `PartialInfo.Held` set, if restarting it is safe: `Orphan`, `CorruptSidecar`, `ShorterThanCheckpoint`, `LongerThanSize`, `IdentityMismatch` or `PartialMissing`. The host may restart or abort; `DecideResume` fails the transfer with `Held` and leaves the partial unchanged. A busy, foreign, non-regular, multiply linked, unknown-version or publishing partial is never offered. Under `ResumeAuto` and `ResumeNever` a held partial stays held. This is how a host recovers from a process kill during creation, which leaves `Held(Orphan)` (§7.9). The hold reasons are exported as `HeldNone` to `HeldForeignOwner`.
 
-**Restart.** `DecideRestartFromZero` deletes the partial, its sidecar and any temporary sidecar, through `Store.Restart`, which refuses the same cases. It also refuses, as a storage error, a sidecar it cannot read, since that sidecar may record a finalisation. It reads the sidecar while it holds the partial's lock, so a finalisation recorded before the lock is seen. It unlinks the partial only if the name still holds the locked file. That check and the unlink are separate calls by name, because Linux has no unlink by descriptor, so a local actor that renames another file onto the name between them gets that file deleted. This residual race needs write access to the directory, which already allows deleting the file (SECURITY.md T14). `CancelAndDiscard` deletes the same way. If the sidecar's removal fails after the partial's, what is left is a sidecar alone, held as `PartialMissing`, which a later restart removes.
+**Restart.** `DecideRestartFromZero` deletes the partial, its sidecar and any temporary sidecar, through `Store.Restart`, which refuses the same cases. It also refuses, as a storage error, a sidecar it cannot read, since that sidecar may record a finalisation. It reads the sidecar while it holds the partial's lock, so a finalisation recorded before the lock is seen. It unlinks the partial only if the name still holds the locked file. That check and the unlink are separate calls by name, because Linux has no unlink by descriptor, so a local actor that renames another file onto the name between them gets that file deleted. This residual race needs write access to the directory, which already allows deleting the file (SECURITY.md T14). `CancelAndDiscard` deletes the same way. If the sidecar's removal fails after the partial's, what is left is a sidecar alone, held as `PartialMissing`, which a later restart removes. With no partial, a sidecar alone or nothing, Restart first claims the name as a create does: it creates an empty partial exclusively and locks it, then checks and removes the sidecar and removes the claim last. A create writes its first sidecar while it holds its partial's lock, so without the claim Restart could remove a sidecar a concurrent request had just written; with it, that request is held `Busy`. A crash leaves at worst the empty claim, held as `Orphan` or resumed from zero like a crash during creation.
 
 ### 8.6 Events
 

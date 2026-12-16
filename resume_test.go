@@ -257,3 +257,22 @@ func TestHeldPartialDecision(t *testing.T) {
 		r.mustComplete(tr, content)
 	})
 }
+
+// A sender that has answered RESUME in this transfer supports it, so one
+// ACCEPT that comes too late later is not taken for a 1994 sender: the next
+// attempt resumes, keeping the partial, rather than starting from zero.
+func TestLateAcceptAfterResumeKeepsPartial(t *testing.T) {
+	r, content := resumeRigWith(t, sim.Seeded(97, 400_000), 100_000, []sim.Fault{
+		{Kind: sim.FaultCloseAt, Offset: 200_000, Attempt: 2}, // resumed, then FIN early
+		{Kind: sim.FaultIgnoreResume, Attempt: 3},             // no ACCEPT in time
+	}, func(c *Config) { c.Timeouts.Accept = 300 * time.Millisecond })
+	tr := r.request(1)
+	items := collect(tr)
+	o := r.mustComplete(tr, content)
+	if o.Completed.Attempts != 3 {
+		t.Fatalf("%d attempts, want 3", o.Completed.Attempts)
+	}
+	if n := count(<-items, EventResumeRequested); n != 3 {
+		t.Fatalf("%d RESUMEs, want 3: the attempt after the late ACCEPT restarted from zero", n)
+	}
+}
