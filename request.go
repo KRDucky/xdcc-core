@@ -42,7 +42,8 @@ func (r PackRequest) WithExpectedSHA256(digest [32]byte) PackRequest {
 	return r
 }
 
-// WithExpectedSize refuses an offer of any other size.
+// WithExpectedSize refuses an offer of any other size, or without one,
+// with KindSizeChanged.
 func (r PackRequest) WithExpectedSize(size uint64) PackRequest {
 	r.size, r.hasSize = size, true
 	return r

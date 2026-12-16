@@ -99,7 +99,7 @@ func (k OutboundErrorKind) String() string {
 // truncated to fit. Use errors.As with a *OutboundError target. Errors of
 // kinds other than OutboundTooLong are shared values and must not be modified.
 type OutboundError struct {
-	Kind OutboundErrorKind
+	Kind OutboundErrorKind // why the value was refused
 	// Len is the line's length, for OutboundTooLong.
 	Len int
 	// Limit is the budget's limit, for OutboundTooLong.

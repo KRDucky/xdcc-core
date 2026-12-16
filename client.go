@@ -18,7 +18,9 @@ import (
 	"github.com/KRDucky/xdcc-core/proto"
 )
 
-// Client downloads packs over one IRC link into one directory.
+// Client downloads packs over one IRC link into one directory. It is safe
+// for concurrent use. Shutdown stops it; Request and Shutdown called
+// afterwards return ErrClientClosed.
 type Client struct {
 	cfg    Config
 	params machine.Params

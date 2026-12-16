@@ -74,7 +74,7 @@ func (k CtcpErrorKind) String() string {
 // a *CtcpError target. Returned errors are shared values and must not be
 // modified.
 type CtcpError struct {
-	Kind CtcpErrorKind
+	Kind CtcpErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
@@ -184,7 +184,7 @@ func (k CtcpEncodeErrorKind) String() string {
 // a *CtcpEncodeError target. Returned errors are shared values and must not
 // be modified.
 type CtcpEncodeError struct {
-	Kind CtcpEncodeErrorKind
+	Kind CtcpEncodeErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.

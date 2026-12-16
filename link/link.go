@@ -59,6 +59,7 @@ const (
 
 var linkEventKindNames = [...]string{"Ready", "Line", "NickChanged", "Down"}
 
+// String returns the kind's name, for logs and diagnostics.
 func (k EventKind) String() string {
 	if k < linkEventKindCount {
 		return linkEventKindNames[k]
@@ -81,6 +82,7 @@ const (
 
 var linkDownReasonNames = [...]string{"ConnectionLost", "ServerClosed", "HostRequest"}
 
+// String returns the reason's name, for logs and diagnostics.
 func (r DownReason) String() string {
 	if r < linkDownReasonCount {
 		return linkDownReasonNames[r]
@@ -97,16 +99,16 @@ type InboundLine struct {
 
 // InboundLineError is returned by [NewInboundLine].
 type InboundLineError struct {
-	Kind InboundLineErrorKind
+	Kind InboundLineErrorKind // why the line was refused
 }
 
 // InboundLineErrorKind is the reason a line was refused.
 type InboundLineErrorKind uint8
 
 const (
-	InboundLineEmpty InboundLineErrorKind = iota
-	InboundLineTooLong
-	InboundLineForbiddenByte
+	InboundLineEmpty         InboundLineErrorKind = iota // the line has no bytes
+	InboundLineTooLong                                   // the line is over MaxInboundLineLen
+	InboundLineForbiddenByte                             // the line holds CR, LF or NUL
 	inboundLineErrorKindCount
 )
 
@@ -116,6 +118,7 @@ var inboundLineErrorText = [...]string{
 	"inbound line contains CR, LF or NUL",
 }
 
+// String returns the reason as text, which is also the error's text.
 func (k InboundLineErrorKind) String() string {
 	if k < inboundLineErrorKindCount {
 		return inboundLineErrorText[k]
@@ -123,6 +126,7 @@ func (k InboundLineErrorKind) String() string {
 	return "unknown inbound line error"
 }
 
+// Error returns the kind's text.
 func (e *InboundLineError) Error() string { return e.Kind.String() }
 
 // NewInboundLine copies raw, so the host may reuse its buffer.
@@ -151,8 +155,8 @@ func (l InboundLine) IsZero() bool { return len(l.line) == 0 }
 // Deliver and TryDeliver copy OwnNick and Nick, so the host may reuse those
 // buffers once the call returns, as with [NewInboundLine].
 type Event struct {
-	Kind        EventKind
-	Epoch       Epoch
+	Kind        EventKind         // which fields are set
+	Epoch       Epoch             // the connection the event belongs to
 	OwnNick     []byte            // LinkReady
 	CaseMapping proto.CaseMapping // LinkReady
 	Line        InboundLine       // LinkLine
@@ -186,6 +190,7 @@ const (
 
 var lineClassNames = [...]string{"Request", "Reply", "BestEffort"}
 
+// String returns the class's name, for logs and diagnostics.
 func (c LineClass) String() string {
 	if c < lineClassCount {
 		return lineClassNames[c]
@@ -196,15 +201,15 @@ func (c LineClass) String() string {
 // OutboundItem is one line for the host to send. The host discards it unless
 // Epoch is the current connection's.
 type OutboundItem struct {
-	Epoch Epoch
-	Line  proto.OutboundLine
-	Class LineClass
+	Epoch Epoch              // the connection the line was written for
+	Line  proto.OutboundLine // the line, without CRLF
+	Class LineClass          // how the host may treat it under pressure
 }
 
 // Config sets the channel capacities. Zero means the default.
 type Config struct {
-	InboundCapacity  int
-	OutboundCapacity int
+	InboundCapacity  int // events, default DefaultInboundCapacity
+	OutboundCapacity int // lines, default DefaultOutboundCapacity
 }
 
 // IrcLink is the library end. A Client consumes it; hosts only pass it on.
@@ -224,8 +229,8 @@ type IrcLink struct {
 // HostLink is the host end. Its two halves can be used from different
 // goroutines.
 type HostLink struct {
-	Inbound  *InboundTx
-	Outbound *OutboundRx
+	Inbound  *InboundTx  // where the host delivers events
+	Outbound *OutboundRx // where the host reads lines to send
 }
 
 // InboundTx is the host's sending half. It is safe for concurrent use.

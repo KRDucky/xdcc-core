@@ -39,6 +39,7 @@ var eventKindNames = [...]string{
 	"resume decision required", "listening", "source mismatch", "finished",
 }
 
+// String returns the kind's name, for logs and diagnostics.
 func (k EventKind) String() string {
 	if k < eventKindCount {
 		return eventKindNames[k]
@@ -60,24 +61,25 @@ func noticeText(b []byte) NoticeText {
 	return NoticeText(out)
 }
 
-// Event is one observation. Kind says which fields are set.
+// Event is one observation. Kind says which fields are set; the comment
+// on each EventKind constant lists them, and the others are zero.
 type Event struct {
-	Kind             EventKind
-	Attempt          uint32
-	QueuePosition    uint32
-	HasQueuePosition bool
-	Notice           NoticeText
-	Name             policy.SafeName
-	Size             uint64
-	SizeUnknown      bool // OfferAccepted: the offer had no size, and Size is 0
-	Position         uint64
-	Peer             netip.AddrPort
-	Refused          bool // SourceMismatch: the connection was closed (SourceRequireMatch)
-	After            time.Duration
-	Cause            ErrorKind
-	Unresolved       UnresolvedTransfer
-	Partial          PartialInfo // ResumeDecisionRequired
-	Outcome          TerminalState
+	Kind             EventKind          // which observation this is
+	Attempt          uint32             // Requested, Retrying: the attempt number, from 1
+	QueuePosition    uint32             // Queued: the bot's queue position, if HasQueuePosition
+	HasQueuePosition bool               // Queued: the bot named a position
+	Notice           NoticeText         // Queued, BotNotice: the bot's notice
+	Name             policy.SafeName    // OfferAccepted: the offered name, sanitised
+	Size             uint64             // OfferAccepted: the offered size
+	SizeUnknown      bool               // OfferAccepted: the offer had no size, and Size is 0
+	Position         uint64             // ResumeRequested, ResumeAccepted: the resume position
+	Peer             netip.AddrPort     // Connected, Listening, SourceMismatch: see the kind
+	Refused          bool               // SourceMismatch: the connection was closed (SourceCheckRequireMatch)
+	After            time.Duration      // Retrying: the delay before the next attempt
+	Cause            ErrorKind          // OfferRejected, Retrying: why
+	Unresolved       UnresolvedTransfer // PublicationUnresolved: what is unknown
+	Partial          PartialInfo        // ResumeDecisionRequired: the partial to decide about
+	Outcome          TerminalState      // Finished: the committed outcome
 }
 
 // EventItemKind says which field of an EventItem is set.
@@ -85,16 +87,16 @@ type EventItemKind uint8
 
 const (
 	ItemSnapshot EventItemKind = iota // first item of every stream
-	ItemEvent
-	ItemLagged // events were dropped for this subscriber
+	ItemEvent                         // one event
+	ItemLagged                        // events were dropped for this subscriber
 )
 
 // EventItem is one item of an event stream.
 type EventItem struct {
-	Kind     EventItemKind
-	Snapshot Status // ItemSnapshot
-	Event    Event  // ItemEvent
-	Missed   uint64 // ItemLagged
+	Kind     EventItemKind // which field is set
+	Snapshot Status        // ItemSnapshot
+	Event    Event         // ItemEvent
+	Missed   uint64        // ItemLagged
 }
 
 // subscriberCapacity is each subscriber's channel capacity (§6).

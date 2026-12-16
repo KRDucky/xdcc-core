@@ -93,7 +93,7 @@ func (k DccParseErrorKind) String() string {
 // *DccParseError target. Returned errors are shared values and must not be
 // modified.
 type DccParseError struct {
-	Kind DccParseErrorKind
+	Kind DccParseErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
@@ -448,7 +448,7 @@ func (k DccEncodeErrorKind) String() string {
 // *DccEncodeError target. Returned errors are shared values and must not be
 // modified.
 type DccEncodeError struct {
-	Kind DccEncodeErrorKind
+	Kind DccEncodeErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.

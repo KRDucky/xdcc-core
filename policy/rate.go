@@ -244,7 +244,7 @@ func (d RateDecision) String() string {
 // window. Use [NewOfferRateLimiter], which keys maphash with a caller seed,
 // unless a test needs a fixed function.
 type Fingerprinter interface {
-	Fingerprint(folded []byte) uint64
+	Fingerprint(folded []byte) uint64 // the fingerprint of one folded nick
 }
 
 type maphashFingerprinter struct{ seed maphash.Seed }

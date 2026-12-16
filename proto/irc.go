@@ -46,7 +46,7 @@ func (k IrcErrorKind) String() string {
 // *IrcError target. Returned errors are shared values and must not be
 // modified.
 type IrcError struct {
-	Kind IrcErrorKind
+	Kind IrcErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.

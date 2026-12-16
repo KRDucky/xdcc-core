@@ -44,7 +44,7 @@ func (s SourceCheck) String() string {
 // PortRange is an inclusive range of TCP ports. The zero value means any
 // free port the system picks.
 type PortRange struct {
-	First, Last uint16
+	First, Last uint16 // the lowest and highest port, both included
 }
 
 // PassivePolicy configures passive (reverse) DCC, in which the bot offers

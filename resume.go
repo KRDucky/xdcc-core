@@ -52,6 +52,8 @@ func (p ResumePolicy) overlapOr(def uint64) uint64 {
 	return def
 }
 
+// String returns the policy's mode, "auto", "ask" or "never", for logs and
+// diagnostics.
 func (p ResumePolicy) String() string {
 	switch p.mode {
 	case resumeNever:
@@ -74,6 +76,7 @@ const (
 
 var resumeDecisionNames = [resumeDecisionCount]string{"resume", "restart from zero", "abort"}
 
+// String returns the decision's name, for logs and diagnostics.
 func (d ResumeDecision) String() string {
 	if d < resumeDecisionCount {
 		return resumeDecisionNames[d]

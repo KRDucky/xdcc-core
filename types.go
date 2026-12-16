@@ -12,43 +12,47 @@ import (
 
 // ErrorKind says why a transfer failed (ARCHITECTURE.md §8.7). It is the same
 // type the state machine uses, so every kind it can produce is listed here.
+// Its String method returns a short description. Kinds may be added in a
+// minor release, so a switch over them needs a default case.
 type ErrorKind = machine.ErrorKind
 
+// The failure kinds. TransferError.Retry says whether each is retried.
+
 const (
-	KindInternal              = machine.KindInternal
-	KindBotDenied             = machine.KindBotDenied
-	KindInvalidPack           = machine.KindInvalidPack
-	KindOfferTimeout          = machine.KindOfferTimeout
-	KindOfferChanged          = machine.KindOfferChanged
-	KindPolicyRefused         = machine.KindPolicyRefused
-	KindResumeMismatch        = machine.KindResumeMismatch
-	KindAcceptMismatch        = machine.KindAcceptMismatch
-	KindAcceptTimeout         = machine.KindAcceptTimeout
-	KindConnectFailed         = machine.KindConnectFailed
-	KindListenTimeout         = machine.KindListenTimeout
-	KindListenFailed          = machine.KindListenFailed
-	KindTooSlow               = machine.KindTooSlow // below Config.MinRate
-	KindStalled               = machine.KindStalled
-	KindEarlyEOF              = machine.KindEarlyEOF
-	KindOverrun               = machine.KindOverrun
-	KindSizeMismatch          = machine.KindSizeMismatch
-	KindHashMismatch          = machine.KindHashMismatch
-	KindDiskFull              = machine.KindDiskFull
-	KindStorage               = machine.KindStorage
-	KindDurabilityFailed      = machine.KindDurabilityFailed
-	KindFinalExists           = machine.KindFinalExists
-	KindLinkLost              = machine.KindLinkLost
-	KindLinkClosed            = machine.KindLinkClosed
-	KindLinkStalled           = machine.KindLinkStalled
-	KindMailboxOverflow       = machine.KindMailboxOverflow
-	KindResumeDecisionTimeout = machine.KindResumeDecisionTimeout
-	KindQueueFull             = machine.KindQueueFull
-	KindQueueTimeout          = machine.KindQueueTimeout
-	KindQueueRemoved          = machine.KindQueueRemoved
-	KindAlreadyRequested      = machine.KindAlreadyRequested
-	KindClosingConnection     = machine.KindClosingConnection
-	KindSizeChanged           = machine.KindSizeChanged
-	KindHeld                  = machine.KindHeld
+	KindInternal              = machine.KindInternal              // a library bug or an unexpected state
+	KindBotDenied             = machine.KindBotDenied             // the bot refused the request
+	KindInvalidPack           = machine.KindInvalidPack           // the bot reports the pack does not exist
+	KindOfferTimeout          = machine.KindOfferTimeout          // no offer within Timeouts.Offer
+	KindOfferChanged          = machine.KindOfferChanged          // the bot sent a different offer after the first
+	KindPolicyRefused         = machine.KindPolicyRefused         // SecurityPolicy, NetPolicy or a request limit refused the offer
+	KindResumeMismatch        = machine.KindResumeMismatch        // the resumed overlap bytes differ from the partial
+	KindAcceptMismatch        = machine.KindAcceptMismatch        // the ACCEPT does not match the RESUME sent
+	KindAcceptTimeout         = machine.KindAcceptTimeout         // no ACCEPT within Timeouts.Accept
+	KindConnectFailed         = machine.KindConnectFailed         // the DCC connection could not be opened
+	KindListenTimeout         = machine.KindListenTimeout         // no connection to a passive listener within Timeouts.Listen
+	KindListenFailed          = machine.KindListenFailed          // no passive listener could be opened, as when every port is taken
+	KindTooSlow               = machine.KindTooSlow               // below Config.MinRate
+	KindStalled               = machine.KindStalled               // no data within Timeouts.Stall
+	KindEarlyEOF              = machine.KindEarlyEOF              // the sender closed before the offered size
+	KindOverrun               = machine.KindOverrun               // the sender sent more than the offered size or limit
+	KindSizeMismatch          = machine.KindSizeMismatch          // the file's length on disk differs from the bytes received
+	KindHashMismatch          = machine.KindHashMismatch          // the file does not match its expected digest
+	KindDiskFull              = machine.KindDiskFull              // no space left in the download directory
+	KindStorage               = machine.KindStorage               // another storage error; see TransferError.Unwrap
+	KindDurabilityFailed      = machine.KindDurabilityFailed      // a sync failed, so the data is not known to be durable
+	KindFinalExists           = machine.KindFinalExists           // the final name exists, under ConflictFail
+	KindLinkLost              = machine.KindLinkLost              // the IRC connection went down during the transfer
+	KindLinkClosed            = machine.KindLinkClosed            // the host closed the link for good (InboundTx.Close or OutboundRx.Close)
+	KindLinkStalled           = machine.KindLinkStalled           // a line could not be handed to the link within Config.LineSendTimeout
+	KindMailboxOverflow       = machine.KindMailboxOverflow       // the transfer's inbound mailbox filled up
+	KindResumeDecisionTimeout = machine.KindResumeDecisionTimeout // no Transfer.DecideResume within Timeouts.Decision
+	KindQueueFull             = machine.KindQueueFull             // the bot's queue or slots are full
+	KindQueueTimeout          = machine.KindQueueTimeout          // still queued after Timeouts.Queue
+	KindQueueRemoved          = machine.KindQueueRemoved          // the bot removed the request from its queue
+	KindAlreadyRequested      = machine.KindAlreadyRequested      // the bot reports a request already pending
+	KindClosingConnection     = machine.KindClosingConnection     // the bot announced it is closing the connection
+	KindSizeChanged           = machine.KindSizeChanged           // the offered size differs from the partial's sidecar or from PackRequest.WithExpectedSize
+	KindHeld                  = machine.KindHeld                  // the partial is held for a host decision; see HeldReason
 )
 
 // RetryClass says whether a failure may be retried (§7.8). The zero value is
@@ -56,9 +60,9 @@ const (
 type RetryClass = machine.RetryClass
 
 const (
-	RetryNever      = machine.RetryNever
-	RetryResumable  = machine.RetryResumable
-	RetryAfterDelay = machine.RetryAfterDelay
+	RetryNever      = machine.RetryNever      // final: retrying cannot help
+	RetryResumable  = machine.RetryResumable  // retried at once, resuming the partial
+	RetryAfterDelay = machine.RetryAfterDelay // retried after RetryPolicy.AfterDelayBase, as for a full queue
 )
 
 // IntegrityLevel is how a completed file was checked. The zero value is the
@@ -66,10 +70,10 @@ const (
 type IntegrityLevel = machine.IntegrityLevel
 
 const (
-	IntegritySizeOnly           = machine.IntegritySizeOnly
-	IntegrityCRC32Filename      = machine.IntegrityCrc32Filename
-	IntegrityMD5BotSupplied     = machine.IntegrityMd5BotSupplied
-	IntegritySHA256HostSupplied = machine.IntegritySha256HostSupplied
+	IntegritySizeOnly           = machine.IntegritySizeOnly           // the size matched; same-length corruption goes undetected
+	IntegrityCRC32Filename      = machine.IntegrityCrc32Filename      // a CRC32 in the bot's filename matched: accidental corruption only
+	IntegrityMD5BotSupplied     = machine.IntegrityMd5BotSupplied     // an MD5 the bot sent matched: accidental corruption only
+	IntegritySHA256HostSupplied = machine.IntegritySha256HostSupplied // the host's trusted SHA-256 matched
 )
 
 // Publication is how far the final name is known to be durable. The zero
@@ -77,9 +81,9 @@ const (
 type Publication = machine.Publication
 
 const (
-	PublicationNameUnconfirmed       = machine.PublicationNameUnconfirmed
-	PublicationNameDurabilityUnknown = machine.PublicationNameDurabilityUnknown
-	PublicationDurable               = machine.PublicationDurable
+	PublicationNameUnconfirmed       = machine.PublicationNameUnconfirmed       // the directory sync failed or had not finished; recovery retries it
+	PublicationNameDurabilityUnknown = machine.PublicationNameDurabilityUnknown // the filesystem does not support directory sync
+	PublicationDurable               = machine.PublicationDurable               // the directory sync succeeded
 )
 
 // TerminalKind is the kind of a committed outcome. TerminalNone is the zero
@@ -87,21 +91,24 @@ const (
 type TerminalKind = machine.TerminalKind
 
 const (
-	TerminalNone      = machine.TerminalNone
-	TerminalCompleted = machine.TerminalCompleted
-	TerminalFailed    = machine.TerminalFailed
-	TerminalCancelled = machine.TerminalCancelled
+	TerminalNone      = machine.TerminalNone      // no outcome; never committed
+	TerminalCompleted = machine.TerminalCompleted // the file is published: TerminalState.Completed
+	TerminalFailed    = machine.TerminalFailed    // TerminalState.Failure says why
+	TerminalCancelled = machine.TerminalCancelled // TerminalState.Partial says what became of the partial
 	// TerminalEndedUnverified: an offer without a size ended when the
 	// sender closed (Security.AllowUnknownSize). Never a completion.
 	TerminalEndedUnverified = machine.TerminalEndedUnverified
 )
 
-// PublicationStage is the publication ledger's stage (§6).
+// PublicationStage is the publication ledger's stage (§6): how far
+// publication went before it became unknown. It is diagnostic; its String
+// method names the stage.
 type PublicationStage = machine.LedgerStage
 
 // TransferID names a transfer within one Client.
 type TransferID uint64
 
+// String returns the ID as "transfer-N", for logs and diagnostics.
 func (id TransferID) String() string { return "transfer-" + strconv.FormatUint(uint64(id), 10) }
 
 // PartialID names a partial file: its final name in the download directory.
@@ -130,13 +137,13 @@ const (
 
 // PartialInfo describes a partial file.
 type PartialInfo struct {
-	ID            PartialID
-	Length        uint64 // bytes in the partial
-	Size          uint64 // the offered size, from the sidecar
-	Unsized       bool   // the offer had no size, and Size is 0
-	DurableOffset uint64 // D
-	Finalizing    bool
-	Held          HeldReason
+	ID            PartialID  // the partial's name
+	Length        uint64     // bytes in the partial
+	Size          uint64     // the offered size, from the sidecar
+	Unsized       bool       // the offer had no size, and Size is 0
+	DurableOffset uint64     // bytes known to be synced, from the last checkpoint (D)
+	Finalizing    bool       // publication had begun; recovery owns it
+	Held          HeldReason // why it is held for the host, or HeldNone
 }
 
 func partialInfo(p store.Partial) PartialInfo {
@@ -147,14 +154,16 @@ func partialInfo(p store.Partial) PartialInfo {
 // TransferError is a failed transfer's error. It is shared and immutable once
 // committed: do not modify it.
 type TransferError struct {
-	Kind            ErrorKind
-	Retry           RetryClass
-	Partial         *PartialInfo // nil when none
+	Kind            ErrorKind    // why it failed
+	Retry           RetryClass   // whether the kind is retryable; it is final now either way
+	Partial         *PartialInfo // the partial kept, nil when none
 	IntentPersisted bool         // recovery may still publish
 	op              string
 	err             error
 }
 
+// Error returns "xdcc: " and the kind's description, then the operation and
+// cause when there are any.
 func (e *TransferError) Error() string {
 	s := "xdcc: " + e.Kind.String()
 	if e.op != "" {
@@ -173,14 +182,15 @@ func (e *TransferError) Unwrap() error { return e.err }
 type PartialDisposition uint8
 
 const (
-	PartialKept PartialDisposition = iota
-	PartialDiscarded
-	PartialDiscardPending
+	PartialKept           PartialDisposition = iota // the partial stays, for a later resume
+	PartialDiscarded                                // the partial and its sidecar were deleted
+	PartialDiscardPending                           // CancelAndDiscard could not delete it, so it still exists for the host
 	partialDispositionCount
 )
 
 var partialDispositionNames = [...]string{"kept", "discarded", "discard pending"}
 
+// String returns the disposition's name, for logs and diagnostics.
 func (d PartialDisposition) String() string {
 	if d < partialDispositionCount {
 		return partialDispositionNames[d]
@@ -190,12 +200,12 @@ func (d PartialDisposition) String() string {
 
 // Completed describes a published file.
 type Completed struct {
-	Path           string // relative to the download directory
-	Size           uint64
-	Integrity      IntegrityLevel
-	Publication    Publication
-	CleanupPending bool
-	Attempts       uint32
+	Path           string         // relative to the download directory
+	Size           uint64         // the file's size in bytes
+	Integrity      IntegrityLevel // how the content was checked
+	Publication    Publication    // how durable the final name is known to be
+	CleanupPending bool           // the sidecar or partial name remain to be removed
+	Attempts       uint32         // the attempts used, from 1
 }
 
 // Unverified describes the end of an offer without a size
@@ -210,7 +220,7 @@ type Unverified struct {
 
 // TerminalState is a committed outcome. Kind says which field is set.
 type TerminalState struct {
-	Kind       TerminalKind
+	Kind       TerminalKind       // which field is set
 	Completed  Completed          // TerminalCompleted
 	Failure    *TransferError     // TerminalFailed
 	Partial    PartialDisposition // TerminalCancelled
@@ -242,38 +252,40 @@ var ErrCancelled = errors.New("xdcc: transfer cancelled")
 // ended unverified: not a failure, and not a completion either.
 var ErrEndedUnverified = errors.New("xdcc: transfer ended unverified: the offer had no size")
 
-// ErrClientClosed is returned by methods called after Shutdown.
+// ErrClientClosed is returned by Request and Shutdown called after Shutdown.
 var ErrClientClosed = errors.New("xdcc: client closed")
 
 // CancelDisposition is Cancel's result (§6, "Cancellation").
 type CancelDisposition = machine.CancelDisposition
 
 const (
-	CancelAccepted        = machine.CancelAccepted
-	CancelTooLate         = machine.CancelTooLate
-	CancelAlreadyFinished = machine.CancelAlreadyFinished
+	CancelAccepted        = machine.CancelAccepted        // the transfer will end as cancelled
+	CancelTooLate         = machine.CancelTooLate         // publication had begun; the transfer will complete or fail
+	CancelAlreadyFinished = machine.CancelAlreadyFinished // an outcome was already committed
 )
 
-// ConflictPolicy is what Finalize does when the final name exists.
+// ConflictPolicy is what publication does when the final name exists. The
+// zero value is ConflictFail.
 type ConflictPolicy = store.ConflictPolicy
 
 const (
-	ConflictFail   = store.ConflictFail
-	ConflictRename = store.ConflictRename
+	ConflictFail   = store.ConflictFail   // fail with KindFinalExists; the existing file is untouched
+	ConflictRename = store.ConflictRename // publish under a free name, "name (1).ext" and so on
 )
 
 // ResolutionOwner is who may still resolve an unknown publication.
 type ResolutionOwner uint8
 
 const (
-	OwnerWorker ResolutionOwner = iota
-	OwnerReconciler
-	OwnerNextStartup
+	OwnerWorker      ResolutionOwner = iota // the storage worker, which is still running
+	OwnerReconciler                         // the reconciler, which probes again
+	OwnerNextStartup                        // recovery at the next NewClient
 	resolutionOwnerCount
 )
 
 var ownerNames = [...]string{"worker", "reconciler", "next startup"}
 
+// String returns the owner's name, for logs and diagnostics.
 func (o ResolutionOwner) String() string {
 	if o < resolutionOwnerCount {
 		return ownerNames[o]
@@ -295,6 +307,7 @@ const (
 
 var causeNames = [...]string{"operation running", "lookup failed", "identity unavailable", "file at neither name", "worker panicked"}
 
+// String returns the cause's name, for logs and diagnostics.
 func (c UnresolvedCause) String() string {
 	if c < unresolvedCauseCount {
 		return causeNames[c]
@@ -304,12 +317,12 @@ func (c UnresolvedCause) String() string {
 
 // UnresolvedTransfer is a claimed transfer with no outcome (§6, OE-14).
 type UnresolvedTransfer struct {
-	ID        TransferID
-	Stage     PublicationStage
-	FinalName string
-	Owner     ResolutionOwner
-	Cause     UnresolvedCause
-	Attempts  uint32
+	ID        TransferID       // the transfer
+	Stage     PublicationStage // how far publication went
+	FinalName string           // the name it was being published under
+	Owner     ResolutionOwner  // who may still resolve it
+	Cause     UnresolvedCause  // why it is unknown
+	Attempts  uint32           // the attempts used
 }
 
 // ShutdownMode selects how Shutdown treats running transfers.
@@ -323,7 +336,7 @@ const (
 
 // ShutdownReport is Shutdown's result (§6, "Shutdown").
 type ShutdownReport struct {
-	Finished     int
+	Finished     int                  // transfers with a committed outcome
 	Unresolved   []UnresolvedTransfer // no outcome committed
 	StorageBusy  []TransferID         // Cancelled, but a job is still running
 	RecoveryBusy []PartialID          // a recovery job has not reached a stop check
