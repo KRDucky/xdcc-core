@@ -157,6 +157,10 @@ func (p *pump) lines() []string {
 	return append([]string(nil), p.sent...)
 }
 
+// closeInbound closes the host's inbound side: the library sees a
+// permanent EventDown.
+func (p *pump) closeInbound() { p.host.Inbound.Close() }
+
 func (p *pump) close() {
 	p.mu.Lock()
 	conn := p.conn
@@ -168,12 +172,51 @@ func (p *pump) close() {
 	p.host.Inbound.Close()
 }
 
-// rig is a simulated network, a bot, a pump and a client.
+// rigHost is what the shared link tests (DEVELOPMENT_PLAN.md §3.6) need
+// from the host: the test pump or the built-in IRC client.
+type rigHost interface {
+	// pause stops writing outbound lines: a connection that is not
+	// draining. resume undoes it.
+	pause()
+	resume()
+	// reconnect drops the IRC connection; a new one, a new epoch, follows.
+	reconnect()
+	// lines returns the lines written to the server so far.
+	lines() []string
+	// closeInbound ends the host's inbound side for good.
+	closeInbound()
+}
+
+// hostKind selects the rig's host.
+type hostKind uint8
+
+const (
+	hostPump    hostKind = iota // the minimal test pump below
+	hostBuiltin                 // package link/ircclient
+)
+
+func (k hostKind) String() string {
+	if k == hostBuiltin {
+		return "builtin"
+	}
+	return "pump"
+}
+
+// forEachHost runs a link test against the test pump and against the
+// built-in client.
+func forEachHost(t *testing.T, test func(*testing.T, hostKind)) {
+	for _, k := range []hostKind{hostPump, hostBuiltin} {
+		t.Run(k.String(), func(t *testing.T) { test(t, k) })
+	}
+}
+
+// rig is a simulated network, a bot, a host and a client.
 type rig struct {
 	t   *testing.T
 	srv *sim.Server
 	bot *sim.Bot
-	p   *pump
+	p   *pump   // the pump, if the host is hostPump
+	h   rigHost // the host
 	c   *Client
 	dir string
 	cfg Config
@@ -210,6 +253,12 @@ func testDir(t *testing.T) string {
 }
 
 func newRig(t *testing.T, bc sim.BotConfig, opts ...rigOpt) *rig {
+	t.Helper()
+	return newRigOn(t, hostPump, bc, opts...)
+}
+
+// newRigOn is newRig with a chosen host.
+func newRigOn(t *testing.T, kind hostKind, bc sim.BotConfig, opts ...rigOpt) *rig {
 	t.Helper()
 	srv, err := sim.NewServer(sim.ServerConfig{})
 	if err != nil {
@@ -255,7 +304,12 @@ func newRig(t *testing.T, bc sim.BotConfig, opts ...rigOpt) *rig {
 	}
 	r.c = c
 	t.Cleanup(func() { c.Shutdown(context.Background(), ShutdownGraceful) })
-	r.p = newPump(t, srv.Addr(), "me", host)
+	if kind == hostBuiltin {
+		r.h = startBuiltin(t, srv.Addr(), "me", host)
+	} else {
+		r.p = newPump(t, srv.Addr(), "me", host)
+		r.h = r.p
+	}
 	return r
 }
 

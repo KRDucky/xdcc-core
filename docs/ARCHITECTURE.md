@@ -132,7 +132,8 @@ Go has no build features. The split that features gave is enforced by import rul
 | `internal/store` | All filesystem access, through a directory descriptor and `openat2` lookups beneath it (§5) | Interpret network input as paths |
 | DCC net layer (`dcc.go` in `xdcc`) | Sockets, ACK framing, listener lifetime | Decide policy. It receives an approved address type. |
 | Engine (`session.go`, `task.go`, `reconciler.go`, `client.go` in `xdcc`) | Goroutines, channels, timers, retry | Contain protocol parsing |
-| `link` | IRC channel pair, epochs, built-in pump | Understand DCC |
+| `link` | IRC channel pair, epochs | Understand DCC |
+| `link/ircclient` | The built-in IRC client (M10): TLS, SASL, registration, joins, STS, reconnect, flood control. A host of `link` like any other. | Understand DCC or XDCC, track channel state beyond its configured channels, or answer CTCP |
 
 `policy.ApprovedAddr` has unexported fields, and only `NetPolicy.Check` builds a non-zero one. The engine's connect takes that type and refuses its zero value. So the type system requires a decision, though more weakly than a compile-time proof, because any package can write the zero value (GO_PORT.md GD-2). Connect still checks again immediately before dialling (SEC-2); both are in `attempt.connect` since M6. `policy.SafeName` works the same way for SEC-4. It lives in `policy`, not `store`, because sanitising needs no filesystem and later layers share it.
 
@@ -174,6 +175,11 @@ What each earlier runtime dependency became:
 |---|---|---|---|
 | `crypto/tls` | standard library | BSD-3-Clause | TLS to the IRC server (M10). Imported only by `link/ircclient`. |
 | `crypto/x509` | standard library | BSD-3-Clause | OS trust store. On Linux, `x509.SystemCertPool` reads the system certificate files. |
+| `crypto/sha256`, `crypto/hmac`, `crypto/pbkdf2`, `crypto/subtle` | standard library | BSD-3-Clause | Pinned public keys, and SASL SCRAM-SHA-256 (RFC 7677) |
+| `crypto/rand`, `encoding/base64` | standard library | BSD-3-Clause | SCRAM nonce, SASL `AUTHENTICATE` payloads |
+| `math/rand/v2` | standard library | BSD-3-Clause | Reconnect jitter |
+
+No third-party IRC library is used (see Rejected, below). The client was written against the IRCv3 specifications for capability negotiation, SASL 3.1 and STS, and checked against Ergo 2.19.1 in an env-gated test (`M10_REPORT.md`).
 
 ### Test only
 
@@ -384,7 +390,7 @@ func (rx *OutboundRx) Close()
 | **Transfer line requests** | A transfer sends its line request to the session in a `select` with `ctx.Done()` and a `LineSendTimeout` timer (default 30 s). Timeout fails the attempt with `LinkStalled`, class `Resumable`. A request that waits for `EventReady` is held by the session, at most 1,024 of them, the size of the outbound queue that `EventReady` moves them to (SEC-7). At the bound, requests the transfer already abandoned are dropped first; if it is still full, the new request fails as a full queue does, and the attempt fails with `LinkStalled`. |
 | **Best-effort lines** | `XDCC CANCEL` and `XDCC REMOVE` use a non-blocking send, and are dropped and counted if full. Cancellation never waits for the link. |
 | **Closing** | The library never closes the inbound channel, since several host goroutines may send on it and a send on a closed Go channel panics. Closure is a separate `done` channel that `Deliver` also selects on. The outbound channel has one sender, the session, so the session closes it. |
-| **Pacing** | Flood control belongs to the pump. The built-in pump paces lines. An embedding host applies its own. |
+| **Pacing** | Flood control belongs to the pump. The built-in client paces lines with a token bucket, its own control lines first, the library's in order, and drops a `ClassBestEffort` item that finds no token. An embedding host applies its own. |
 | **Keepalive** | The pump answers PING. It is IRC transport, and the library does not depend on it. |
 
 **Cancellation safety.** In Go, when a `select` chooses one case, the communications of the other cases do not happen (Go specification, "Select statements"). A send or receive that is a `select` case therefore either completes or has no effect. Every row relies on that.
@@ -408,6 +414,24 @@ func (rx *OutboundRx) Close()
 | `InboundTx.Close` | Treated as a permanent `EventDown`. New requests fail with `LinkClosed`. Active `Data` transfers finish. Go has no destructor, so a host that abandons `InboundTx` without closing it looks like a quiet link. |
 | `OutboundRx.Close` | The session treats it as permanent `EventDown`. |
 | `Client` shut down | The session closes the outbound channel after its queued items, so a `range` over `C()` ends after them. `Deliver` returns `ErrClosed`. |
+
+### Built-in IRC client
+
+Package `link/ircclient` (M10) is a host of the pair above for applications with no IRC connection of their own. `ircclient.New(cfg, host)` takes the `Host` of a `link.New` pair whose `Link` an `xdcc.Client` consumes, and `Client.Run(ctx)` connects and reconnects until ctx ends, the library shuts down, or a fatal error occurs. When Run returns it closes both host halves, which the library treats as a permanent `EventDown`.
+
+| Concern | Behaviour |
+|---|---|
+| Connection | TLS by default: system roots or `TLSConfig.RootCAs`, `ServerName`, client certificates, or `PinnedKeys` (SHA-256 of the leaf's SubjectPublicKeyInfo) instead of chain verification. There is no switch that disables verification. Plaintext only with `Config.Plaintext`. |
+| Registration | `CAP LS 302`, `PASS`, `NICK`, `USER`. Capabilities are read for `sasl` and `sts` only; message tags are tolerated on every line and passed to the library unchanged. |
+| SASL | PLAIN (TLS only), EXTERNAL, SCRAM-SHA-256, with 400-byte `AUTHENTICATE` chunks. A configured mechanism that is missing or fails is fatal: the client never registers without its account. |
+| Nicks | `Nick`, then `AltNicks`, then `Nick_`, `Nick_2` and so on, on 432, 433, 436 and 437 during registration. All refused is fatal. |
+| Ready | `EventReady` with a new epoch, the nick and `CASEMAPPING` once 001, the end of the MOTD, and every configured join have been answered, each wait bounded by `Timeouts.Join`. Lines are delivered from then on, except PING, which the client answers. |
+| Liveness | After `PingInterval` of silence the client sends PING; with nothing within `PingTimeout` the connection is lost. |
+| Rejoin | Configured channels are joined on every connection, and after a KICK if `RejoinOnKick`. |
+| STS | An upgrade advertised on plaintext ends the connection at once, for TLS on the advertised port for the rest of the run. A duration from a TLS connection is stored in an `STSStore` (in memory by default, host-provided to persist) and rescheduled at close; while it lasts the host is reached only by TLS, on the stored port. `duration=0` deletes it. |
+| Reconnect | Exponential backoff from `Backoff.Base` to `Max`, each delay drawn between half and all of it, reset after a registration. Refused certificates, passwords, bans, nicks and SASL are fatal instead. |
+| Flood control | Token bucket, default 5 lines then one per 2 s, after registration. Order: QUIT, then the client's control lines, then library items in queue order. A best-effort item with no token is dropped and counted. |
+| Shutdown | QUIT, then up to `Timeouts.Quit` for the server to close; `EventDown` with `DownHostRequest`. |
 
 ### Storage worker and publication
 

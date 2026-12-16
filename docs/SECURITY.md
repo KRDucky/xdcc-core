@@ -249,8 +249,9 @@ DCC is plaintext unless using SDCC, which itself does not verify certificates [S
 | Refuse malformed or shifted offers | Senders with unusual numeric formats fail (Q9) | None |
 | Size limit 64 GiB | Very large files fail | `max_file_size` |
 | Passive off | Passive-only bots fail | `PassivePolicy::Enabled { .. }` |
-| IRC TLS required | Plaintext-only networks fail | `allow_plaintext_irc` |
-| IRC TLS verified | Self-signed networks fail | `CertPolicy::Pin(fingerprint)`. Disabling verification is explicit. |
+| IRC TLS required | Plaintext-only networks fail | `ircclient.Config.Plaintext`. SASL PLAIN is still refused on plaintext. |
+| IRC TLS verified | Self-signed networks fail | `ircclient.TLSConfig.PinnedKeys` (SHA-256 of the server's public key). No option disables verification. |
+| IRC SASL required when configured | Networks without SASL, or without the configured mechanism, fail | None: the built-in client never registers without the configured account |
 | Honour STS [S9] | None | None |
 | TSEND, SSEND refused | Rare | Later milestones |
 | Auto-retry limited | Slower recovery | `RetryPolicy` |

@@ -322,31 +322,33 @@ func TestCancelAndDiscard(t *testing.T) {
 // LT-8: EventDown during negotiation fails the attempt with LinkLost and the
 // retry succeeds; EventDown during Data lets the transfer finish. LT-7: no
 // XDCC SEND crosses a reconnect.
-func TestLinkDown(t *testing.T) {
+func TestLinkDown(t *testing.T) { forEachHost(t, testLinkDown) }
+
+func testLinkDown(t *testing.T, host hostKind) {
 	content := sim.Seeded(1, 300_000)
-	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike})
+	r := newRigOn(t, host, sim.BotConfig{Profile: sim.IrofferLike})
 	bot, _ := proto.ParseBotNick([]byte("Nobody"))
 	stuck, _ := r.c.Request(context.Background(), NewPackRequest(bot, proto.PackRef{Kind: proto.PackNumber, Value: 1}))
 	waitState(t, stuck, StateAwaitingOffer)
 	retried := retryCause(stuck)
-	r.p.reconnect()
+	r.h.reconnect()
 	if cause := <-retried; cause != KindLinkLost {
 		t.Fatalf("retry cause %v", cause)
 	}
 	stuck.Cancel()
 
 	slow := sim.Seeded(30, 3_000_000)
-	r2 := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "s.bin", Content: slow}},
+	r2 := newRigOn(t, host, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "s.bin", Content: slow}},
 		Faults: []sim.Fault{{Kind: sim.FaultSlow, N: 64 << 10, Delay: 2 * time.Millisecond}}})
 	tr := r2.request(1)
 	waitState(t, tr, StateReceiving)
-	r2.p.reconnect()
+	r2.h.reconnect()
 	o := r2.mustComplete(tr, slow)
 	if o.Completed.Attempts != 1 {
 		t.Fatalf("data phase restarted: %d attempts", o.Completed.Attempts)
 	}
 	sends := 0
-	for _, l := range r2.p.lines() {
+	for _, l := range r2.h.lines() {
 		if strings.Contains(strings.ToUpper(l), "XDCC SEND") {
 			sends++
 		}
@@ -383,13 +385,15 @@ func retryCause(tr *Transfer) <-chan ErrorKind {
 
 // LT-9: the host closes its inbound side: new requests fail with
 // LinkClosed, an active transfer finishes.
-func TestHostClosesLink(t *testing.T) {
+func TestHostClosesLink(t *testing.T) { forEachHost(t, testHostClosesLink) }
+
+func testHostClosesLink(t *testing.T, host hostKind) {
 	slow := sim.Seeded(31, 2_000_000)
-	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "s.bin", Content: slow}},
+	r := newRigOn(t, host, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "s.bin", Content: slow}},
 		Faults: []sim.Fault{{Kind: sim.FaultSlow, N: 64 << 10, Delay: 2 * time.Millisecond}}})
 	tr := r.request(1)
 	waitState(t, tr, StateReceiving)
-	r.p.host.Inbound.Close()
+	r.h.closeInbound()
 	o := wait(t, r.request(2), 10*time.Second)
 	if o.Kind != TerminalFailed || o.Failure.Kind != KindLinkClosed {
 		t.Fatalf("%v %v", o.Kind, o.Err())

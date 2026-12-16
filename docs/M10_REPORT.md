@@ -339,3 +339,116 @@ clean on the final commit, Go 1.27.5, Linux.
 - `v0.1.0-rc.1` is the owner's to tag, after both M10 parts merge.
 - `PROJECT_MEMORY.md` is left to the merge of both parts, to avoid conflicts
   between the two branches.
+
+## Built-in IRC client
+
+**Branch:** `m10-ircclient`, from `main` at `31f4648`, rebased onto `m10-api` at `f108e82` with its renames applied.
+**Scope:** `DEVELOPMENT_PLAN.md` M10: TLS, SASL, registration, nick collision, PING, join, rejoin, STS, reconnect. Required tests: a fake server for each registration path, link loss during a transfer, certificate failure, and the §3.6 link tests against the built-in client.
+
+### What was built
+
+Package `link/ircclient`, standard library only. It is a host of package `link`: it drives a `link.Host` exactly as an embedding host does, with a new epoch per connection, `EventReady` once registered and joined, every later line as `EventLine`, `EventNickChanged`, `EventDown` with a reason, and outbound items of an old epoch discarded. `ARCHITECTURE.md` §6, "Built-in IRC client", has the behaviour table.
+
+| File | Contents |
+|---|---|
+| `config.go` | `Config`, `TLSConfig`, `Channel`, `Timeouts`, `Backoff`, `FloodControl`, defaults, validation; `Secret`, which prints as `[redacted]` through fmt and slog |
+| `client.go` | `Client`, `New`, `Run` (connect, backoff with jitter, STS target), `Stats`, TLS configuration with pinned keys |
+| `conn.go` | One connection: the reader (framing with `proto.LineFramer`, parsing with `proto.ParseIRCMessage`, registration, CAP, SASL, nicks, joins, liveness, STS) and the writer (QUIT, control lines, library items, token bucket) |
+| `sasl.go` | PLAIN, EXTERNAL, SCRAM-SHA-256, `AUTHENTICATE` chunking |
+| `sts.go` | `STSPolicy`, `STSStore`, `MemorySTSStore`, the `sts` value parser |
+| `flood.go` | The token bucket |
+| `errors.go` | `ClientError{Kind, Detail, Err}`, `ErrorKind` with `Fatal()` |
+
+Exported API:
+
+| Identifier | One line |
+|---|---|
+| `New(Config, link.Host) (*Client, error)` | Validates the configuration and returns a client for the host end of a link |
+| `(*Client).Run(ctx) error` | Connects and reconnects until ctx ends, the library shuts down, or a fatal error; closes both host halves on return |
+| `(*Client).Stats() Stats` | Counters: connections, registrations, lines, stale, best-effort and control drops |
+| `Config` | Server, `Plaintext` opt-in, TLS, password, nicks, user, SASL, channels, `RejoinOnKick`, STS store, flood control, timeouts, backoff, `Dial` hook, logger, quit message |
+| `TLSConfig` | `RootCAs`, `ServerName`, client `Certificates`, `PinnedKeys`, `MinVersion` (default TLS 1.2) |
+| `SASLConfig`, `SASLMechanism` | `SASLNone`, `SASLPlain`, `SASLExternal`, `SASLSCRAMSHA256` |
+| `Channel` | Name and key |
+| `Timeouts`, `Backoff`, `FloodControl` | Phase bounds, reconnect delays, the token bucket |
+| `Default*` constants | The defaults of the zero values |
+| `Secret`, `NewSecret` | A password or key that never prints |
+| `STSPolicy`, `STSStore`, `MemorySTSStore`, `NewMemorySTSStore` | STS persistence, host-replaceable |
+| `ClientError`, `ErrorKind` | Errors, with `Fatal()` saying whether Run stops |
+
+The names follow the API review: initialisms in one case (`SASLSCRAMSHA256`, `STSPolicy`, `TLSConfig`), `uint8` enums with `String`, a `XxxError{Kind}` error, and a doc comment on every exported identifier and field, which `TestExportedIdentifiersDocumented` checks. The baseline is `docs/api/link_ircclient.export`, written with the pinned `apidiff` as `CONTRIBUTING.md` says; the CI `api` job finds packages itself, so it compares this one with no change to the workflow. All five baselines were regenerated with `GOFLAGS=-trimpath`, which keeps the checkout's path out of the export data; `apidiff` reports no change between the old and new files.
+
+### Decisions
+
+| Decision | Reason |
+|---|---|
+| Standard library only | `ARCHITECTURE.md` §5 rejects third-party IRC libraries: `proto` already frames and parses IRC byte-exactly, bounded and fuzzed. SCRAM needs only `crypto/pbkdf2` and `crypto/hmac`. No dependency was added. |
+| Fatal errors end `Run` | A refused certificate, password, ban, nick sequence or SASL exchange would be refused again on retry. The host must change something, so `Run` returns the error instead of reconnecting forever. Network failures, ERROR, ping and registration timeouts are retried with backoff. |
+| SASL is required once configured | Registering without the account a host configured would silently change who downloads. Missing capability, missing mechanism, a server without CAP, and a wrong SCRAM server signature all fail closed. |
+| PLAIN only over TLS | Otherwise the password crosses the network in the clear. SCRAM and EXTERNAL do not have that problem. |
+| Pinned keys, no "insecure" switch | `SECURITY.md` §9 offers pinning for self-signed networks; a switch that turns verification off would be the easy wrong choice. |
+| Unsupported `CASEMAPPING` becomes `ascii` | `ascii` folds least, so a mapping the library cannot perform (such as `rfc7613`) can make it miss a match but never attribute a message to the wrong nick. |
+| `EventReady` waits for the joins | `ARCHITECTURE.md` §6 makes channel membership the pump's job before `EventReady`. Each wait (end of MOTD, joins) is bounded by `Timeouts.Join`, so a server that never answers still gets a ready link. |
+| Flood control keeps library order | The link contract forbids reordering by class. The class acts only on what happens without a token: a best-effort line (`XDCC CANCEL`, `XDCC REMOVE`) is dropped rather than delayed, as the session already does when its queue is full. The client's own control lines (PONG, JOIN) go first. Registration is not paced. |
+| STS upgrade is sticky for the run | The specification requires a policy only from a TLS connection, but once a plaintext connection advertised an upgrade, going back to plaintext for the rest of the run would only help a downgrade attacker. |
+| Liveness by read deadlines | The reader's deadline is the next timer (liveness, registration, MOTD, joins, rejoin, QUIT). A read timeout on `crypto/tls` connections is recoverable (`conn.go` in the standard library keeps temporary errors out of its sticky error). No extra goroutine or ticker. |
+
+### Tests
+
+All tests wait on conditions with deadlines; none sleeps a fixed time to stand in for one. Certificates are made at test time with `crypto/x509`; no private key is committed.
+
+The client uses only the host half of the link (`Deliver`, `C`, `Close`). In its own tests that half is a small unexported interface over a fake library end, so they need nothing from the library side, which `internal/linkside` keeps from hosts; the real link is exercised by the root package's tests below, through `xdcc.Client`.
+
+| Test | Covers |
+|---|---|
+| `TestRegisterPlain` | Plaintext path: `CAP LS 302` (multi-line, tagged), `PASS`, `NICK`, `USER`, `CAP END`, 001, 005 `CASEMAPPING`, 422, two joins (one with a key, one answered in a different case), `EventReady` with epoch, nick and mapping, PING answered with any 0x01 removed and not delivered, a tagged line delivered byte-exact, an outbound item written |
+| `TestRegisterTLS` | TLS path verified against configured roots and the server name |
+| `TestPlaintextIsOptIn` | Without `Plaintext`, the first byte on the wire is a TLS handshake record |
+| `TestCertificateRefused` | Unknown authority, wrong name, expired, and an unpinned key: `KindCertificate`, nothing sent, no reconnect |
+| `TestPinnedKey` | A pinned key accepts a certificate whose chain and name would fail |
+| `TestSASLPlain`, `TestSASLPlainFailure` | PLAIN success (exact payload, 900, 903, `CAP END`); 904 ends Run with `KindSASLFailed`, no `CAP END`, no reconnect |
+| `TestSASLPlainNeedsTLS` | PLAIN on plaintext: `KindSASLInsecure`, no `AUTHENTICATE` |
+| `TestSASLUnavailable` | No `sasl` capability, mechanism not offered, server without CAP: `KindSASLUnavailable` |
+| `TestSASLExternal` | EXTERNAL with a client certificate the server requires and verifies |
+| `TestSASLScram`, `TestScramVector` | SCRAM-SHA-256 against a server that recomputes the proof; a forged server signature fails; the RFC 7677 §3 vector; malformed server-first messages refused |
+| `TestAuthenticateChunks` | 400-byte chunks and the trailing `+` |
+| `TestNickCollision`, `TestNickExhausted` | 433, 437, 436 walk `AltNicks` then `me_`, `me_2`; a later NICK gives `EventNickChanged`; 432 with no alternatives is fatal |
+| `TestRegistrationErrors` | 464, 465, 463 are fatal; ERROR and a registration timeout are retried |
+| `TestSTSUpgrade` | Plaintext `sts=port=` drops the connection before `CAP END` and upgrades; a plaintext duration is not stored; the TLS duration is; a new client with the same store goes straight to TLS; `duration=0` deletes |
+| `TestSTSNoFallback` | With a policy and a refused certificate, no plaintext connection is made |
+| `TestLivenessTimeout` | Client PING after silence; an answer keeps the connection; no answer gives `EventDown` and a new connection with epoch 2 |
+| `TestFloodControlOrdering`, `TestBucket` | With the bucket empty: PONG before the waiting library line, library lines in order, the best-effort line dropped, about one line per interval |
+| `TestJoinAndRejoin`, `TestJoinTimeout` | Ready only after every join is answered (a refusal counts); KICK delivered and rejoined; unanswered MOTD and joins bounded |
+| `TestEpochsAndStaleItems` | ERROR gives `EventDown` `ServerClosed`; items of epoch 1 never reach the epoch 2 connection (LT-7) |
+| `TestShutdown`, `TestShutdownQuitTimeout`, `TestLibraryCloses` | QUIT, `EventDown` `HostRequest`, both halves closed, Run returns nil; a server ignoring QUIT; the library shutting down first |
+| `TestFIFOBothWays`, `TestInboundWhileWritesHeld` | LT-1 and LT-5 through the client; LT-2 with writes held in a connection wrapper (socket buffers are not shrunk) |
+| `TestConfigErrors`, `TestSecretRedacted`, `TestRunOnce` | Validation; secrets never print through fmt verbs or slog |
+
+In the root package, the §3.6 link tests that need a host now run against both the test pump and the built-in client, as subtests `pump` and `builtin`: LT-4 (`TestLineSendCancelled`), LT-7 and LT-8 (`TestLinkDown`), LT-9 (`TestHostClosesLink`) and LT-10 (`TestCancelWithOutboundFull`). The rig's host is an interface with the pump's operations; the built-in client gets them through its `Dial` hook, with a connection wrapper that records writes and holds them. LT-3 and LT-6 test the channel pair itself and stay in `link`. Two more root tests use the built-in client against the simulator: `TestBuiltinDownload`, and `TestBuiltinLinkLossResume`, where the IRC connection drops while data flows, the DCC connection is then reset, and the retry waits for the next `EventReady` and resumes with one `DCC RESUME`, completing in two attempts.
+
+### Against a real server
+
+`TestErgo` (env-gated, `XDCC_ERGO=1`) starts Ergo 2.19.1 (`ghcr.io/ergochat/ergo`, pinned by digest) with `docker --context default`, bound to 127.0.0.1 only, with STS enabled through Ergo's environment overrides. It pins the container's self-signed key, registers an account over a connection with a client certificate, and checks the STS upgrade from the plaintext port (policy stored with Ergo's port and duration, two connections), SASL PLAIN, SCRAM-SHA-256 and EXTERNAL each logged in (NickServ STATUS names the account), a wrong password failing with `KindSASLFailed`, and a nick collision resolved to `dup_`. Docker chooses the host ports (`-p 127.0.0.1::6697`), which stay bound while the container runs; the client is configured with the container's ports, which are also what STS advertises, and its `Dial` hook maps them to the published ones and refuses any other address. It passed on 2026-12-16. It proves only that Ergo version and configuration; no public network was used.
+
+```sh
+XDCC_ERGO=1 go test -count=1 -run TestErgo -v ./link/ircclient
+```
+
+### References
+
+Behaviour was taken from the specifications: IRCv3 capability negotiation (`CAP LS 302`, multi-line LS, `cap-notify`), SASL 3.1 (chunking, numerics 900 to 908), STS (upgrade, persistence, rescheduling, `duration=0`, no fallback), RFC 4616 (PLAIN), RFC 4422 appendix A (EXTERNAL), RFC 5802 and RFC 7677 (SCRAM, the test vector), and Modern IRC for numerics and `CASEMAPPING`. Ergo 2.19.1 served as the real server. The SASL numerics were compared with `ircevent/irc_sasl.go` of `github.com/ergochat/irc-go` (MIT), which also treats 907 as success and 902 as failure; no code was copied from it or from any other IRC library, and no dependency was added.
+
+No test dials a port number it has let go. A test that reconnects every 10 to 50 ms to a freed port could land on a listener of a test running in parallel in another package, such as a simulated bot's DCC listener, and take its connection. Every fake server's listener is closed by a cleanup registered before the client's, so only after `Run` has returned, and the Ergo test lets Docker choose its ports instead of freeing a listener's port for Docker to bind.
+
+### Checks
+
+`gofmt -l .` empty, `go vet ./...`, `staticcheck ./...`, `go test -count=1 -timeout 30m ./...`, and `CGO_ENABLED=1 go test -race -short -count=1 ./...` clean. The new tests passed `-count=10`, with the race detector for `link/ircclient` and for the shared root link tests.
+
+### Open
+
+- **Owner review of the API** above, with the rest of M10's API review.
+- **SASLprep** is not applied to SCRAM names and passwords; they are used as given, so non-ASCII credentials may not match a server that normalises.
+- **No nick regain**: after registering with an alternative, the client does not try to take its preferred nick back.
+- **Fatal errors stop `Run`.** A host that wants to retry them, for example after a transient certificate problem, calls `New` and `Run` again.
+- **STS for IP-address servers** is stored like any host; the specification only says servers should not advertise a policy without SNI.
+- The shared link tests use the built-in client as a second host; the other root tests still use the pump, which keeps their run time.
