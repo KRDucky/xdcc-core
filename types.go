@@ -10,100 +10,112 @@ import (
 	"github.com/KRDucky/xdcc-core/internal/store"
 )
 
-// ErrorKind says why a transfer failed (ARCHITECTURE.md §8.7). It is the same
-// type the state machine uses, so every kind it can produce is listed here.
-// Its String method returns a short description. Kinds may be added in a
-// minor release, so a switch over them needs a default case.
-type ErrorKind = machine.ErrorKind
+// ErrorKind says why a transfer failed (ARCHITECTURE.md §8.7). Every kind
+// the library produces is listed here. Its String method returns a short
+// description. Kinds may be added in a minor release, so a switch over them
+// needs a default case.
+type ErrorKind uint8
 
 // The failure kinds. TransferError.Retry says whether each is retried.
 
 const (
-	KindInternal              = machine.KindInternal              // a library bug or an unexpected state
-	KindBotDenied             = machine.KindBotDenied             // the bot refused the request
-	KindInvalidPack           = machine.KindInvalidPack           // the bot reports the pack does not exist
-	KindOfferTimeout          = machine.KindOfferTimeout          // no offer within Timeouts.Offer
-	KindOfferChanged          = machine.KindOfferChanged          // the bot sent a different offer after the first
-	KindPolicyRefused         = machine.KindPolicyRefused         // SecurityPolicy, NetPolicy or a request limit refused the offer
-	KindResumeMismatch        = machine.KindResumeMismatch        // the resumed overlap bytes differ from the partial
-	KindAcceptMismatch        = machine.KindAcceptMismatch        // the ACCEPT does not match the RESUME sent
-	KindAcceptTimeout         = machine.KindAcceptTimeout         // no ACCEPT within Timeouts.Accept
-	KindConnectFailed         = machine.KindConnectFailed         // the DCC connection could not be opened
-	KindListenTimeout         = machine.KindListenTimeout         // no connection to a passive listener within Timeouts.Listen
-	KindListenFailed          = machine.KindListenFailed          // no passive listener could be opened, as when every port is taken
-	KindTooSlow               = machine.KindTooSlow               // below Config.MinRate
-	KindStalled               = machine.KindStalled               // no data within Timeouts.Stall
-	KindEarlyEOF              = machine.KindEarlyEOF              // the sender closed before the offered size
-	KindOverrun               = machine.KindOverrun               // the sender sent more than the offered size or limit
-	KindSizeMismatch          = machine.KindSizeMismatch          // the file's length on disk differs from the bytes received
-	KindHashMismatch          = machine.KindHashMismatch          // the file does not match its expected digest
-	KindDiskFull              = machine.KindDiskFull              // no space left in the download directory
-	KindStorage               = machine.KindStorage               // another storage error; see TransferError.Unwrap
-	KindDurabilityFailed      = machine.KindDurabilityFailed      // a sync failed, so the data is not known to be durable
-	KindFinalExists           = machine.KindFinalExists           // the final name exists, under ConflictFail
-	KindLinkLost              = machine.KindLinkLost              // the IRC connection went down during the transfer
-	KindLinkClosed            = machine.KindLinkClosed            // the host closed the link for good (InboundTx.Close or OutboundRx.Close)
-	KindLinkStalled           = machine.KindLinkStalled           // a line could not be handed to the link within Config.LineSendTimeout
-	KindMailboxOverflow       = machine.KindMailboxOverflow       // the transfer's inbound mailbox filled up
-	KindResumeDecisionTimeout = machine.KindResumeDecisionTimeout // no Transfer.DecideResume within Timeouts.Decision
-	KindQueueFull             = machine.KindQueueFull             // the bot's queue or slots are full
-	KindQueueTimeout          = machine.KindQueueTimeout          // still queued after Timeouts.Queue
-	KindQueueRemoved          = machine.KindQueueRemoved          // the bot removed the request from its queue
-	KindAlreadyRequested      = machine.KindAlreadyRequested      // the bot reports a request already pending
-	KindClosingConnection     = machine.KindClosingConnection     // the bot announced it is closing the connection
-	KindSizeChanged           = machine.KindSizeChanged           // the offered size differs from the partial's sidecar or from PackRequest.WithExpectedSize
-	KindHeld                  = machine.KindHeld                  // the partial is held for a host decision; see HeldReason
+	KindInternal              ErrorKind = iota // a library bug or an unexpected state
+	KindBotDenied                              // the bot refused the request
+	KindInvalidPack                            // the bot reports the pack does not exist
+	KindOfferTimeout                           // no offer within Timeouts.Offer
+	KindOfferChanged                           // the bot sent a different offer after the first
+	KindPolicyRefused                          // SecurityPolicy, NetPolicy or a request limit refused the offer
+	KindResumeMismatch                         // the resumed overlap bytes differ from the partial
+	KindAcceptMismatch                         // the ACCEPT does not match the RESUME sent
+	KindAcceptTimeout                          // no ACCEPT within Timeouts.Accept
+	KindConnectFailed                          // the DCC connection could not be opened
+	KindListenTimeout                          // no connection to a passive listener within Timeouts.Listen
+	KindStalled                                // no data within Timeouts.Stall
+	KindEarlyEOF                               // the sender closed before the offered size
+	KindOverrun                                // the sender sent more than the offered size or limit
+	KindSizeMismatch                           // the file's length on disk differs from the bytes received
+	KindHashMismatch                           // the file does not match its expected digest
+	KindDiskFull                               // no space left in the download directory
+	KindStorage                                // another storage error; see TransferError.Unwrap
+	KindDurabilityFailed                       // a sync failed, so the data is not known to be durable
+	KindFinalExists                            // the final name exists, under ConflictFail
+	KindLinkLost                               // the IRC connection went down during the transfer
+	KindLinkClosed                             // the host closed the link for good (InboundTx.Close or OutboundRx.Close)
+	KindLinkStalled                            // a line could not be handed to the link within Config.LineSendTimeout
+	KindMailboxOverflow                        // the transfer's inbound mailbox filled up
+	KindResumeDecisionTimeout                  // no Transfer.DecideResume within Timeouts.Decision
+	KindQueueFull                              // the bot's queue or slots are full
+	KindQueueTimeout                           // still queued after Timeouts.Queue
+	KindQueueRemoved                           // the bot removed the request from its queue
+	KindAlreadyRequested                       // the bot reports a request already pending
+	KindClosingConnection                      // the bot announced it is closing the connection
+	KindSizeChanged                            // the offered size differs from the partial's sidecar or from PackRequest.WithExpectedSize
+	KindHeld                                   // the partial is held for a host decision; see HeldReason
+	KindListenFailed                           // no passive listener could be opened, as when every port is taken
+	KindTooSlow                                // below Config.MinRate
 )
 
 // RetryClass says whether a failure may be retried (§7.8). The zero value is
 // RetryNever.
-type RetryClass = machine.RetryClass
+type RetryClass uint8
 
 const (
-	RetryNever      = machine.RetryNever      // final: retrying cannot help
-	RetryResumable  = machine.RetryResumable  // retried at once, resuming the partial
-	RetryAfterDelay = machine.RetryAfterDelay // retried after RetryPolicy.AfterDelayBase, as for a full queue
+	RetryNever      RetryClass = iota // final: retrying cannot help
+	RetryResumable                    // retried at once, resuming the partial
+	RetryAfterDelay                   // retried after RetryPolicy.AfterDelayBase, as for a full queue
 )
 
 // IntegrityLevel is how a completed file was checked. The zero value is the
 // weakest, IntegritySizeOnly.
-type IntegrityLevel = machine.IntegrityLevel
+type IntegrityLevel uint8
 
 const (
-	IntegritySizeOnly           = machine.IntegritySizeOnly           // the size matched; same-length corruption goes undetected
-	IntegrityCRC32Filename      = machine.IntegrityCRC32Filename      // a CRC32 in the bot's filename matched: accidental corruption only
-	IntegrityMD5BotSupplied     = machine.IntegrityMD5BotSupplied     // an MD5 the bot sent matched: accidental corruption only
-	IntegritySHA256HostSupplied = machine.IntegritySHA256HostSupplied // the host's trusted SHA-256 matched
+	IntegritySizeOnly           IntegrityLevel = iota // the size matched; same-length corruption goes undetected
+	IntegrityCRC32Filename                            // a CRC32 in the bot's filename matched: accidental corruption only
+	IntegrityMD5BotSupplied                           // an MD5 the bot sent matched: accidental corruption only
+	IntegritySHA256HostSupplied                       // the host's trusted SHA-256 matched
 )
 
 // Publication is how far the final name is known to be durable. The zero
 // value is the weakest, PublicationNameUnconfirmed.
-type Publication = machine.Publication
+type Publication uint8
 
 const (
-	PublicationNameUnconfirmed       = machine.PublicationNameUnconfirmed       // the directory sync failed or had not finished; recovery retries it
-	PublicationNameDurabilityUnknown = machine.PublicationNameDurabilityUnknown // the filesystem does not support directory sync
-	PublicationDurable               = machine.PublicationDurable               // the directory sync succeeded
+	PublicationNameUnconfirmed       Publication = iota // the directory sync failed or had not finished; recovery retries it
+	PublicationNameDurabilityUnknown                    // the filesystem does not support directory sync
+	PublicationDurable                                  // the directory sync succeeded
 )
 
 // TerminalKind is the kind of a committed outcome. TerminalNone is the zero
 // value and is never committed.
-type TerminalKind = machine.TerminalKind
+type TerminalKind uint8
 
 const (
-	TerminalNone      = machine.TerminalNone      // no outcome; never committed
-	TerminalCompleted = machine.TerminalCompleted // the file is published: TerminalState.Completed
-	TerminalFailed    = machine.TerminalFailed    // TerminalState.Failure says why
-	TerminalCancelled = machine.TerminalCancelled // TerminalState.Partial says what became of the partial
+	TerminalNone      TerminalKind = iota // no outcome; never committed
+	TerminalCompleted                     // the file is published: TerminalState.Completed
+	TerminalFailed                        // TerminalState.Failure says why
+	TerminalCancelled                     // TerminalState.Partial says what became of the partial
 	// TerminalEndedUnverified: an offer without a size ended when the
 	// sender closed (Security.AllowUnknownSize). Never a completion.
-	TerminalEndedUnverified = machine.TerminalEndedUnverified
+	TerminalEndedUnverified
 )
 
 // PublicationStage is the publication ledger's stage (§6): how far
 // publication went before it became unknown. It is diagnostic; its String
-// method names the stage.
-type PublicationStage = machine.LedgerStage
+// method names the stage. The stages are ordered, so a later stage compares
+// greater.
+type PublicationStage uint8
+
+// The publication stages, in order.
+const (
+	StageNone            PublicationStage = iota // the gate was not claimed
+	StageClaimed                                 // claimed; nothing changed on disk yet
+	StageIntentDurable                           // the intent to publish is durable; recovery would publish
+	StagePublishInFlight                         // the rename had begun; only the worker or a probe can know the result
+	StagePublishUnknown                          // a probe could not tell, and the record was handed over
+	StagePublished                               // the file is at its final name
+	StageCleaned                                 // the sidecar and partial name were removed
+)
 
 // TransferID names a transfer within one Client.
 type TransferID uint64
@@ -115,24 +127,24 @@ func (id TransferID) String() string { return "transfer-" + strconv.FormatUint(u
 type PartialID string
 
 // HeldReason is why a partial is held for a host decision (§7.9).
-type HeldReason = store.HeldReason
+type HeldReason uint8
 
 // The reasons a partial is held (§7.9).
 const (
-	HeldNone                  = store.HeldNone
-	HeldOrphan                = store.HeldOrphan                // no sidecar
-	HeldCorruptSidecar        = store.HeldCorruptSidecar        // empty, or a bad crc32
-	HeldUnknownVersion        = store.HeldUnknownVersion        // a sidecar of a newer version
-	HeldShorterThanCheckpoint = store.HeldShorterThanCheckpoint // synced data has gone missing
-	HeldLongerThanSize        = store.HeldLongerThanSize
-	HeldIdentityMismatch      = store.HeldIdentityMismatch // bot, pack, name or size differs
-	HeldBusy                  = store.HeldBusy             // locked, for example by a running transfer
-	HeldUnexpectedLinks       = store.HeldUnexpectedLinks
-	HeldPublicationUnknown    = store.HeldPublicationUnknown // only recovery may settle it
-	HeldFinalConflict         = store.HeldFinalConflict
-	HeldPartialMissing        = store.HeldPartialMissing // a sidecar alone
-	HeldNotRegular            = store.HeldNotRegular     // the partial name is not a regular file
-	HeldForeignOwner          = store.HeldForeignOwner   // another user's file (SECURITY.md §6)
+	HeldNone                  HeldReason = iota
+	HeldOrphan                           // no sidecar
+	HeldCorruptSidecar                   // empty, or a bad crc32
+	HeldUnknownVersion                   // a sidecar of a newer version
+	HeldShorterThanCheckpoint            // synced data has gone missing
+	HeldLongerThanSize
+	HeldIdentityMismatch // bot, pack, name or size differs
+	HeldBusy             // locked, for example by a running transfer
+	HeldUnexpectedLinks
+	HeldPublicationUnknown // only recovery may settle it
+	HeldFinalConflict
+	HeldPartialMissing // a sidecar alone
+	HeldNotRegular     // the partial name is not a regular file
+	HeldForeignOwner   // another user's file (SECURITY.md §6)
 )
 
 // PartialInfo describes a partial file.
@@ -148,7 +160,7 @@ type PartialInfo struct {
 
 func partialInfo(p store.Partial) PartialInfo {
 	return PartialInfo{ID: PartialID(p.Name), Length: p.Length, Size: p.Size, SizeUnknown: p.Unsized,
-		DurableOffset: p.DurableOffset, Finalizing: p.Phase == store.PhaseFinalizing, Held: p.Held}
+		DurableOffset: p.DurableOffset, Finalizing: p.Phase == store.PhaseFinalizing, Held: HeldReason(p.Held)}
 }
 
 // TransferError is a failed transfer's error. It is shared and immutable once
@@ -256,21 +268,21 @@ var ErrEndedUnverified = errors.New("xdcc: transfer ended unverified: the offer 
 var ErrClientClosed = errors.New("xdcc: client closed")
 
 // CancelDisposition is Cancel's result (§6, "Cancellation").
-type CancelDisposition = machine.CancelDisposition
+type CancelDisposition uint8
 
 const (
-	CancelAccepted        = machine.CancelAccepted        // the transfer will end as cancelled
-	CancelTooLate         = machine.CancelTooLate         // publication had begun; the transfer will complete or fail
-	CancelAlreadyFinished = machine.CancelAlreadyFinished // an outcome was already committed
+	CancelAccepted        CancelDisposition = iota // the transfer will end as cancelled
+	CancelTooLate                                  // publication had begun; the transfer will complete or fail
+	CancelAlreadyFinished                          // an outcome was already committed
 )
 
 // ConflictPolicy is what publication does when the final name exists. The
 // zero value is ConflictFail.
-type ConflictPolicy = store.ConflictPolicy
+type ConflictPolicy uint8
 
 const (
-	ConflictFail   = store.ConflictFail   // fail with KindFinalExists; the existing file is untouched
-	ConflictRename = store.ConflictRename // publish under a free name, "name (1).ext" and so on
+	ConflictFail   ConflictPolicy = iota // fail with KindFinalExists; the existing file is untouched
+	ConflictRename                       // publish under a free name, "name (1).ext" and so on
 )
 
 // ResolutionOwner is who may still resolve an unknown publication.
@@ -372,8 +384,35 @@ func recoveryReport(r store.RecoveryReport) RecoveryReport {
 		out.Entries = make([]RecoveryEntry, len(r.Entries))
 	}
 	for i, e := range r.Entries {
-		out.Entries[i] = RecoveryEntry{ID: PartialID(e.Name), FinalName: e.Final, Held: e.Held,
+		out.Entries[i] = RecoveryEntry{ID: PartialID(e.Name), FinalName: e.Final, Held: HeldReason(e.Held),
 			Published: e.Published, CleanupPending: e.CleanupPending, Err: e.Err}
 	}
 	return out
 }
+
+// String returns the error kind's description, for logs and diagnostics.
+func (v ErrorKind) String() string { return machine.ErrorKind(v).String() }
+
+// String returns the retry class's description, for logs and diagnostics.
+func (v RetryClass) String() string { return machine.RetryClass(v).String() }
+
+// String returns the integrity level's description, for logs and diagnostics.
+func (v IntegrityLevel) String() string { return machine.IntegrityLevel(v).String() }
+
+// String returns the publication's description, for logs and diagnostics.
+func (v Publication) String() string { return machine.Publication(v).String() }
+
+// String returns the terminal kind's description, for logs and diagnostics.
+func (v TerminalKind) String() string { return machine.TerminalKind(v).String() }
+
+// String returns the held reason's description, for logs and diagnostics.
+func (v HeldReason) String() string { return store.HeldReason(v).String() }
+
+// String returns the cancel disposition's description, for logs and diagnostics.
+func (v CancelDisposition) String() string { return machine.CancelDisposition(v).String() }
+
+// String returns the conflict policy's description, for logs and diagnostics.
+func (v ConflictPolicy) String() string { return store.ConflictPolicy(v).String() }
+
+// String returns the stage's name, for logs and diagnostics.
+func (v PublicationStage) String() string { return machine.LedgerStage(v).String() }

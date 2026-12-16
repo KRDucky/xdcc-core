@@ -209,7 +209,7 @@ func TestPartialSizes(t *testing.T) {
 		if o.Kind != TerminalFailed || o.Failure.Kind != KindHeld {
 			t.Fatalf("%v %v", o.Kind, o.Err())
 		}
-		if p, _ := r.c.Partials(context.Background()); len(p) != 1 || p[0].Held != store.HeldLongerThanSize {
+		if p, _ := r.c.Partials(context.Background()); len(p) != 1 || p[0].Held != HeldLongerThanSize {
 			t.Fatalf("%+v", p)
 		}
 	})

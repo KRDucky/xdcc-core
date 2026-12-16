@@ -42,11 +42,32 @@ type MinRate struct {
 	Window      time.Duration // the averaging window, default 60 s
 }
 
-// RetryPolicy is the §7.8 retry engine's configuration.
-type RetryPolicy = machine.RetryPolicy
+// RetryPolicy is how failed attempts are retried (ARCHITECTURE.md §7.8).
+// Delays use full jitter: each is a random duration up to the computed one.
+// The zero value means DefaultRetryPolicy; to turn retries off, set
+// Config.NoRetry.
+type RetryPolicy struct {
+	Base        time.Duration // first delay before jitter, doubled for each failure
+	Cap         time.Duration // largest delay before jitter
+	MaxAttempts uint32        // failed attempts allowed before the failure is final
+	// ProgressReset is the number of new bytes an attempt must write for the
+	// failure count to start again. Resumed overlap bytes never count, so a
+	// sender that delivers only the overlap makes no progress.
+	ProgressReset uint64
+	// AfterDelayBase is the first delay for RetryAfterDelay failures, such as
+	// a full queue.
+	AfterDelayBase time.Duration
+	// BotBudget bounds the automatic retries of all transfers from one bot
+	// within BotWindow (SECURITY.md T19). Once it is spent, a retryable
+	// failure is final. 0 turns the budget off.
+	BotBudget uint32
+	// BotWindow is the budget's window; 0 means 1 h.
+	BotWindow time.Duration
+}
 
-// DefaultRetryPolicy is 30 s doubling to 10 min with full jitter, 5 attempts.
-func DefaultRetryPolicy() RetryPolicy { return machine.DefaultRetryPolicy() }
+// DefaultRetryPolicy is 30 s doubling to 10 min with full jitter, 5 attempts,
+// 10 min after a full queue, and 20 retries per bot per hour.
+func DefaultRetryPolicy() RetryPolicy { return RetryPolicy(machine.DefaultRetryPolicy()) }
 
 // SecurityPolicy is what offers the client accepts (SECURITY.md).
 type SecurityPolicy struct {

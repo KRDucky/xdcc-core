@@ -78,7 +78,7 @@ func (t *Transfer) run() {
 			gain, furthest = pos-furthest, pos
 		}
 		if !t.c.cfg.NoRetry && o.Retry != machine.RetryNever && t.sh.Gate.Load() == machine.GateOpen && !end.linkClosed {
-			retry, delay, ok = t.c.cfg.Retry.NextRetry(retry, o.Failure, min(end.w, gain), rand.Uint32())
+			retry, delay, ok = machine.RetryPolicy(t.c.cfg.Retry).NextRetry(retry, o.Failure, min(end.w, gain), rand.Uint32())
 			// The per-bot budget bounds what every transfer from this
 			// bot retries together; spent, the failure is final.
 			ok = ok && t.c.budget.take(t.req.bot.Bytes(), time.Now())
@@ -96,7 +96,7 @@ func (t *Transfer) run() {
 		// and the next attempt resumes again.
 		restartNext = restartNext || (o.Failure == machine.KindAcceptTimeout && !answered)
 		t.status.update(func(s *Status) { s.State = StateRetryWait })
-		t.emit(Event{Kind: EventRetrying, Attempt: attempt + 1, After: delay, Cause: o.Failure})
+		t.emit(Event{Kind: EventRetrying, Attempt: attempt + 1, After: delay, Cause: ErrorKind(o.Failure)})
 		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
@@ -456,7 +456,7 @@ func (a *attempt) act(act machine.Action) {
 		a.job(store.Job{Kind: store.JobVerify})
 	case machine.ActFinalize:
 		a.job(store.Job{Kind: store.JobFinalize, Final: string(a.name.Bytes()),
-			Conflict: a.t.req.conflict, Integrity: a.integrity, SHA256: a.t.req.sha256})
+			Conflict: store.ConflictPolicy(a.t.req.conflict), Integrity: a.integrity, SHA256: a.t.req.sha256})
 	case machine.ActCommit:
 		a.commit(act.Outcome)
 	}
@@ -788,7 +788,7 @@ func (a *attempt) restart(p store.Partial) {
 // the storage begin under the offered size.
 func (a *attempt) checkOffer() {
 	refuse := func(k machine.ErrorKind) {
-		a.t.emit(Event{Kind: EventOfferRejected, Cause: k})
+		a.t.emit(Event{Kind: EventOfferRejected, Cause: ErrorKind(k)})
 		a.step(machine.Input{Kind: machine.InVerdict, OK: false, Err: k})
 	}
 	o, sec := a.offer, a.c.cfg.Security
