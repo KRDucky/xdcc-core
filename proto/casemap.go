@@ -2,6 +2,8 @@
 
 package proto
 
+import "errors"
+
 // CaseMapping is how a server compares case-insensitive names.
 //
 // The values and their definitions come from the CASEMAPPING section of Modern
@@ -28,11 +30,7 @@ const (
 //
 // Callers should fail closed rather than compare under a guessed mapping, since
 // a false match would attribute a message to the wrong nick.
-var ErrUnsupportedCaseMapping = errUnsupportedCaseMapping{}
-
-type errUnsupportedCaseMapping struct{}
-
-func (errUnsupportedCaseMapping) Error() string { return "unsupported CASEMAPPING value" }
+var ErrUnsupportedCaseMapping = errors.New("unsupported CASEMAPPING value")
 
 // CaseMappingFromISupport reads the value of an ISUPPORT CASEMAPPING= token.
 // Values are exact.

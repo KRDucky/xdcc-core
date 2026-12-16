@@ -46,7 +46,7 @@ func TestDisplayTexts(t *testing.T) {
 	checkTexts(t, "FrameKind", 2, FrameKind.String)
 	checkTexts(t, "PackRefKind", 2, PackRefKind.String)
 	checkTexts(t, "XdccCase", 2, XdccCase.String)
-	if (errUnsupportedCaseMapping{}).Error() == "" {
+	if ErrUnsupportedCaseMapping.Error() != "unsupported CASEMAPPING value" {
 		t.Error("empty CASEMAPPING error")
 	}
 }
