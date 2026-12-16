@@ -200,8 +200,27 @@ func checkStaleCost(t *testing.T, tr *Transfer, got []EventItem, stale int) {
 // CANCEL, which closed the bot's live transfer #2; attempt 3 then took #2's
 // offer (closed) or its repeat, failed and cancelled #3, and so on until
 // MaxAttempts was spent. Now the repeat is dropped on its failed connection.
+//
+// Whether the repeat lands inside attempt 2 depends on scheduling: under
+// load it can arrive after attempt 2 already has the bot's real offer, and
+// then nothing is dropped. Every run must keep the cost at one failed
+// connection; the scenario repeats until one run has really dropped a stale
+// repeat, so the test cannot pass without exercising the drop.
 func TestM11StaleReOfferCascade(t *testing.T) {
-	content := sim.Seeded(65, 200_000)
+	const tries = 5
+	for i := range tries {
+		if staleCascadeRun(t, i) > 0 {
+			return
+		}
+	}
+	t.Fatalf("no run of %d dropped a stale repeat: the drop path was never exercised", tries)
+}
+
+// staleCascadeRun runs the cascade scenario once and returns the stale
+// offers dropped; it fails the test if a stale repeat cost an attempt.
+func staleCascadeRun(t *testing.T, i int) int {
+	t.Helper()
+	content := sim.Seeded(65+uint64(i), 200_000)
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, OutputLag: time.Second, ReOfferAfter: 500 * time.Millisecond,
 		Packs:  []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
 		Faults: []sim.Fault{{Kind: sim.FaultUnreachable, Attempt: 1}}},
@@ -211,7 +230,15 @@ func TestM11StaleReOfferCascade(t *testing.T) {
 	tr := r.request(1)
 	items := collect(tr)
 	r.mustComplete(tr, content)
-	checkStaleCost(t, tr, <-items, 1)
+	got := <-items
+	checkStaleCost(t, tr, got, -1)
+	dropped := 0
+	for _, it := range got {
+		if it.Event.Kind == EventOfferRejected && it.Event.Cause == KindConnectFailed {
+			dropped++
+		}
+	}
+	return dropped
 }
 
 // A bot whose every offer is dead cannot hold the transfer: the stale drops
