@@ -1,0 +1,29 @@
+client,cell,run,outcome,sha256_ok,bytes,mbytes_per_s,ack_width,sender_exit,end_kind,close_after_full_ms,offer_via,offer_to,ip_form,port,token,accept,note
+hexchat,active,1,ok,True,67108864,8.7,4,0,FIN,41.9,PRIVMSG,nick,integer,40000,,,
+hexchat,active,2,ok,True,67108864,143.1,4,0,FIN,40.4,PRIVMSG,nick,integer,40000,,,
+hexchat,active,3,ok,True,67108864,157.5,4,0,FIN,40.8,PRIVMSG,nick,integer,40000,,,
+hexchat,active-w8,1,ok,True,67108864,137.5,8,0,FIN,40.6,PRIVMSG,nick,integer,40000,,,
+hexchat,active-w8,2,ok,True,67108864,128.6,8,0,FIN,41.7,PRIVMSG,nick,integer,40000,,,
+hexchat,active-w8,3,ok,True,67108864,111.6,8,0,FIN,40.9,PRIVMSG,nick,integer,40000,,,
+hexchat,passive,1,ok,True,67108864,192.6,4,0,FIN,0.2,PRIVMSG,nick,integer,0,191,,
+hexchat,passive,2,ok,True,67108864,155.8,4,0,FIN,41.7,PRIVMSG,nick,integer,0,105,,
+hexchat,passive,3,ok,True,67108864,166.5,4,0,FIN,41.7,PRIVMSG,nick,integer,0,72,,
+hexchat,resume,1,ok,True,67108864,193.2,4,0,CUT_BY_RECEIVER / FIN,0.3,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 25165824,
+hexchat,resume,2,ok,True,67108864,151.5,4,0,CUT_BY_RECEIVER / FIN,41.5,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 25165824,
+hexchat,resume,3,ok,True,67108864,155.6,4,0,CUT_BY_RECEIVER / FIN,0.0,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 25165824,
+hexchat,resume-overlap,1,ok,True,67108864,139.9,4,0,CUT_BY_RECEIVER / FIN,41.7,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 16777216,
+hexchat,resume-overlap,2,ok,True,67108864,152.9,4,0,CUT_BY_RECEIVER / FIN,41.8,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 16777216,
+hexchat,resume-overlap,3,ok,True,67108864,170.4,4,0,CUT_BY_RECEIVER / FIN,0.2,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 16777216,
+hexchat,passive-resume,1,ok,True,67108864,179.6,4,0,CUT_BY_RECEIVER / FIN,0.0,PRIVMSG,nick,integer,0,217,ACCEPT small.bin 0 25165824 218,
+hexchat,passive-resume,2,ok,True,67108864,163.9,4,0,CUT_BY_RECEIVER / FIN,0.0,PRIVMSG,nick,integer,0,189,ACCEPT small.bin 0 25165824 190,
+hexchat,passive-resume,3,ok,True,67108864,157.4,4,0,CUT_BY_RECEIVER / FIN,41.9,PRIVMSG,nick,integer,0,140,ACCEPT small.bin 0 25165824 141,
+hexchat,ipv6,1,unsupported,,,,4,3,,,,,,,,,ipv6: HexChat 2.16 DCC is IPv4-only (the offer carries a 32-bit address). Given an IPv6 dcc_ip it falls back to the IRC connection's local IPv4 address.
+hexchat,ipv6,2,unsupported,,,,4,3,,,,,,,,,ipv6: HexChat 2.16 DCC is IPv4-only (the offer carries a 32-bit address). Given an IPv6 dcc_ip it falls back to the IRC connection's local IPv4 address.
+hexchat,ipv6,3,unsupported,,,,4,3,,,,,,,,,ipv6: HexChat 2.16 DCC is IPv4-only (the offer carries a 32-bit address). Given an IPv6 dcc_ip it falls back to the IRC connection's local IPv4 address.
+hexchat,passive-ipv6,1,unsupported,,,,4,3,,,,,,,,,ipv6: HexChat 2.16 DCC is IPv4-only (the offer carries a 32-bit address). Given an IPv6 dcc_ip it falls back to the IRC connection's local IPv4 address.
+hexchat,passive-ipv6,2,unsupported,,,,4,3,,,,,,,,,ipv6: HexChat 2.16 DCC is IPv4-only (the offer carries a 32-bit address). Given an IPv6 dcc_ip it falls back to the IRC connection's local IPv4 address.
+hexchat,passive-ipv6,3,unsupported,,,,4,3,,,,,,,,,ipv6: HexChat 2.16 DCC is IPv4-only (the offer carries a 32-bit address). Given an IPv6 dcc_ip it falls back to the IRC connection's local IPv4 address.
+hexchat,big-w4,1,ok,True,5368709120,106.9,4,0,FIN,41.9,PRIVMSG,nick,integer,40000,,,
+hexchat,big-w8,1,ok,True,5368709120,127.6,8,0,FIN,0.0,PRIVMSG,nick,integer,40000,,,
+hexchat,big-w4-nofast,1,ok,True,5368709120,62.3,4,0,FIN,0.0,PRIVMSG,nick,integer,40000,,,
+hexchat,big-w8-nofast,1,ok,True,5368709120,62.3,8,0,FIN,0.0,PRIVMSG,nick,integer,40000,,,

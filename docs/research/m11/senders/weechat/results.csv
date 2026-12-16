@@ -1,0 +1,29 @@
+client,cell,run,outcome,sha256_ok,bytes,mbytes_per_s,ack_width,sender_exit,end_kind,close_after_full_ms,offer_via,offer_to,ip_form,port,token,accept,note
+weechat,active,1,ok,True,67108864,3706.9,4,0,FIN,0.6,PRIVMSG,nick,integer,40000,,,
+weechat,active,2,ok,True,67108864,3621.6,4,0,FIN,0.9,PRIVMSG,nick,integer,40000,,,
+weechat,active,3,ok,True,67108864,3941.1,4,0,FIN,1.6,PRIVMSG,nick,integer,40000,,,
+weechat,active-w8,1,ok,True,67108864,4084.3,8,0,FIN,0.6,PRIVMSG,nick,integer,40000,,,
+weechat,active-w8,2,ok,True,67108864,3862.0,8,0,FIN,0.6,PRIVMSG,nick,integer,40000,,,
+weechat,active-w8,3,ok,True,67108864,1176.3,8,0,FIN,41.7,PRIVMSG,nick,integer,40000,,,
+weechat,passive,1,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,passive,2,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,passive,3,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,resume,1,ok,True,67108864,798.1,4,0,CUT_BY_RECEIVER / FIN,42.8,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 25213912,
+weechat,resume,2,ok,True,67108864,807.6,4,0,CUT_BY_RECEIVER / FIN,41.6,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 25309784,
+weechat,resume,3,ok,True,67108864,821.8,4,0,CUT_BY_RECEIVER / FIN,41.7,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 25185192,
+weechat,resume-overlap,1,ok,True,67108864,3267.7,4,0,CUT_BY_RECEIVER / FIN,1.6,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 16777216,
+weechat,resume-overlap,2,ok,True,67108864,882.5,4,0,CUT_BY_RECEIVER / FIN,41.5,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 16777216,
+weechat,resume-overlap,3,ok,True,67108864,2862.2,4,0,CUT_BY_RECEIVER / FIN,0.8,PRIVMSG,nick,integer,40000,,ACCEPT small.bin 40000 16777216,
+weechat,passive-resume,1,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,passive-resume,2,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,passive-resume,3,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,ipv6,1,ok,True,67108864,3897.5,4,0,FIN,1.7,PRIVMSG,nick,ipv6-literal,40000,,,
+weechat,ipv6,2,ok,True,67108864,4469.1,4,0,FIN,0.5,PRIVMSG,nick,ipv6-literal,40000,,,
+weechat,ipv6,3,ok,True,67108864,3747.1,4,0,FIN,0.7,PRIVMSG,nick,ipv6-literal,40000,,,
+weechat,passive-ipv6,1,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,passive-ipv6,2,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,passive-ipv6,3,unsupported,,,,4,3,,,,,,,,,"passive: WeeChat cannot initiate a passive (reverse, port 0 + token) DCC SEND. /dcc send always listens and offers ip/port; WeeChat only answers passive offers as a receiver."
+weechat,big-w4,1,ok,True,5368709120,178.4,4,0,FIN,2136.5,PRIVMSG,nick,integer,40000,,,
+weechat,big-w8,1,ok,True,5368709120,180.3,8,0,FIN,2984.7,PRIVMSG,nick,integer,40000,,,
+weechat,big-w4-nofast,1,"FAIL: short transfer, 4294967296 of 5368709120 bytes",False,4294967296,32.1,4,0,STALL,,PRIVMSG,nick,integer,40000,,,
+weechat,big-w8-nofast,1,"FAIL: short transfer, 4294967296 of 5368709120 bytes",False,4294967296,31.7,8,0,STALL,,PRIVMSG,nick,integer,40000,,,
