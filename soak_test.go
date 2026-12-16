@@ -359,7 +359,14 @@ func (s *soak) scenario(rng *rand.Rand) (soakScenario, sim.Content) {
 			f := sim.Fault{Kind: kinds[rng.IntN(len(kinds))], Offset: rng.Uint64N(size), N: 1 + rng.Uint64N(4096),
 				Attempt: rng.IntN(3), Text: "Mallory"}
 			if f.Kind == sim.FaultSlow {
+				// A trickle of N bytes per millisecond. Bound N so one pass
+				// over the file takes at most about 5 s: with a fault that
+				// forces a full re-download (corruption, a reset with no
+				// resume), a 4 MiB file at a few bytes per millisecond
+				// needs minutes, and the run would outlast its own 2-minute
+				// deadline however the client behaved.
 				f.Delay = time.Millisecond
+				f.N = max(f.N, size/5000+1)
 			}
 			sc.bc.Faults = append(sc.bc.Faults, f)
 		}
