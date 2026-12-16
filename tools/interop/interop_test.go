@@ -204,12 +204,14 @@ func TestPcapRejectsOtherFormats(t *testing.T) {
 func TestRelayRequestRewrite(t *testing.T) {
 	r := &relay{bot: []byte("m11bot")}
 	for line, want := range map[string]bool{
-		"PRIVMSG m11bot :XDCC SEND #1": true,
-		"privmsg M11BOT :xdcc send #1": true,
-		"PRIVMSG m11bot :XDCC GET 1":   true,
-		"PRIVMSG other :XDCC SEND #1":  false,
-		"PRIVMSG m11bot :hello":        false,
-		"NOTICE m11bot :XDCC SEND #1":  false,
+		"PRIVMSG m11bot :XDCC SEND #1":  true,
+		"privmsg M11BOT :xdcc send #1":  true,
+		"PRIVMSG m11bot :XDCC GET 1":    true,
+		"PRIVMSG other :XDCC SEND #1":   false,
+		"PRIVMSG m11bot :hello":         false,
+		"NOTICE m11bot :XDCC SEND #1":   false,
+		"PRIVMSG m11bot :XDCC CANCEL":   false,
+		"PRIVMSG m11bot :XDCC REMOVE 2": false,
 	} {
 		if got := r.isRequest([]byte(line)); got != want {
 			t.Errorf("isRequest(%q) = %v", line, got)

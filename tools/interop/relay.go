@@ -175,14 +175,18 @@ func (r *relay) waitNick(ctx context.Context, nick string) error {
 // requestCount is the number of request lines passed so far.
 func (r *relay) requestCount() int { return int(r.requests.Load()) }
 
-// isRequest reports whether line is "PRIVMSG <bot> :XDCC ..." in any case.
+// isRequest reports whether line is "PRIVMSG <bot> :XDCC SEND ..." or
+// "XDCC GET ...", in any case. XDCC CANCEL and REMOVE are not requests: a
+// cancel counted as one made the resend trigger fire before the library's
+// new request, so the re-offer arrived with no request to answer.
 func (r *relay) isRequest(line []byte) bool {
 	f := bytes.SplitN(line, []byte(" "), 3)
 	if len(f) < 3 || !bytes.EqualFold(f[0], []byte("PRIVMSG")) || !bytes.EqualFold(f[1], r.bot) {
 		return false
 	}
-	text := bytes.TrimPrefix(f[2], []byte(":"))
-	return len(text) >= 5 && bytes.EqualFold(text[:5], []byte("XDCC "))
+	w := bytes.Fields(bytes.TrimPrefix(f[2], []byte(":")))
+	return len(w) >= 2 && bytes.EqualFold(w[0], []byte("XDCC")) &&
+		(bytes.EqualFold(w[1], []byte("SEND")) || bytes.EqualFold(w[1], []byte("GET")))
 }
 
 // toCTCP wraps the request text in CTCP markers: "PRIVMSG bot :\x01XDCC
