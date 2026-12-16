@@ -1,0 +1,39 @@
+cell,run,desc,mode,size,rx_result,hash_ok,sha256,tx_exit,tx_result,seconds
+A1,1,"active, full",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.0
+A1,2,"active, full",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.0
+A1,3,"active, full",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.1
+P1,1,"passive, full",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.1
+P1,2,"passive, full",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.1
+P1,3,"passive, full",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.1
+A2,1,"active, cancel at 12 MiB, resume at 12 MiB",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.3
+A2,2,"active, cancel at 12 MiB, resume at 12 MiB",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.4
+A2,3,"active, cancel at 12 MiB, resume at 12 MiB",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.2
+P2,1,"passive, cancel at 12 MiB, resume at 12 MiB",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.1
+P2,2,"passive, cancel at 12 MiB, resume at 12 MiB",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.2
+P2,3,"passive, cancel at 12 MiB, resume at 12 MiB",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.1
+A3,1,"active, overlap resume: hold 12 MiB, resume 8192 lower (Q7)",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.2
+A3,2,"active, overlap resume: hold 12 MiB, resume 8192 lower (Q7)",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.3
+A3b,1,"active, overlap resume: hold 12 MiB, resume 4 MiB lower (Q7)",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,24.6
+P3,1,"passive, overlap resume 8192 lower (Q7)",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.3
+A4,1,"active, RESUME names file.ext, not the offered name (Q8)",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.1
+A4,2,"active, RESUME names file.ext, not the offered name (Q8)",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.2
+P4,1,"passive, RESUME names file.ext (Q8)",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.5
+E1,1,"active, RESUME at exactly the size (Q12)",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,12.1
+E2,1,"active, RESUME past the size (Q12)",active,33554432,short,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,12.1
+E3,1,"active, receiver sends no ACKs (Q12)",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,53.2
+E4,1,"active, receiver sends an initial ACK of 0 (Q12)",active,33554432,hash-mismatch,False,f33b387d679dfa24e5beeaada3df510812688e8282db450330c37d7a70953821,0,quit,12.0
+E4,2,"active, receiver sends an initial ACK of 0 (Q12)",active,33554432,hash-mismatch,False,f33b387d679dfa24e5beeaada3df510812688e8282db450330c37d7a70953821,0,quit,12.0
+E4,3,"active, receiver sends an initial ACK of 0 (Q12)",active,33554432,hash-mismatch,False,f33b387d679dfa24e5beeaada3df510812688e8282db450330c37d7a70953821,0,quit,12.0
+E5,1,"active, file name with spaces",active,5242880,complete,True,f10eaba47991039b5a672ad3b765410cf2cb0e0bca767b376199f7c634597297,0,quit,13.9
+E6,1,"active, resume at 0 (whole file as a resume)",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.0
+T1,1,contract: TIMEOUT_S ends the run with exit 0,active,3000000,ignored,,,0,timeout,33.6
+V1,1,"IPv6 active, IRC over IPv6",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,24.0
+V1,2,"IPv6 active, IRC over IPv6",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.9
+V1,3,"IPv6 active, IRC over IPv6",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,24.0
+V2,1,"IPv6 active, IRC over IPv4",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.0
+V3,1,"IPv6 passive, IRC over IPv6",passive,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,23.8
+V4,1,"IPv6 active resume, IRC over IPv6",active,33554432,complete,True,f5a10389e68f156761bba589b829b789781e0e4e0d7897724ba22220caf785cb,0,quit,24.1
+G1,1,"5 GiB active, 8-byte ACKs (auto)",active,5368709120,complete,True,bc790fa394584cebce711fb02db92158f2edb7d00c591c857ae262518678d69b,0,quit,149.1
+G2,1,"5 GiB active, 4-byte ACKs",active,5368709120,hash-mismatch,False,ac0f7100813f3621ff0239f36413aaf19c0bcbfba4a5dfa9e9a18b5a7b66b4ea,0,quit,12.0
+G3,1,"5 GiB active, cancel at 4.5 GiB, resume above 4 GiB, 8-byte ACKs",active,5368709120,complete,True,bc790fa394584cebce711fb02db92158f2edb7d00c591c857ae262518678d69b,0,quit,135.2
+G4,1,"5 GiB passive, 8-byte ACKs (auto)",passive,5368709120,complete,True,bc790fa394584cebce711fb02db92158f2edb7d00c591c857ae262518678d69b,0,quit,135.5
