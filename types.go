@@ -140,14 +140,14 @@ type PartialInfo struct {
 	ID            PartialID  // the partial's name
 	Length        uint64     // bytes in the partial
 	Size          uint64     // the offered size, from the sidecar
-	Unsized       bool       // the offer had no size, and Size is 0
+	SizeUnknown   bool       // the offer had no size, and Size is 0
 	DurableOffset uint64     // bytes known to be synced, from the last checkpoint (D)
 	Finalizing    bool       // publication had begun; recovery owns it
 	Held          HeldReason // why it is held for the host, or HeldNone
 }
 
 func partialInfo(p store.Partial) PartialInfo {
-	return PartialInfo{ID: PartialID(p.Name), Length: p.Length, Size: p.Size, Unsized: p.Unsized,
+	return PartialInfo{ID: PartialID(p.Name), Length: p.Length, Size: p.Size, SizeUnknown: p.Unsized,
 		DurableOffset: p.DurableOffset, Finalizing: p.Phase == store.PhaseFinalizing, Held: p.Held}
 }
 
