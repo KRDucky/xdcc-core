@@ -81,6 +81,126 @@ A21's limit is 64 MiB for a 5 GiB transfer: 18.4 MiB. The 17 GiB peak is higher,
 - These results are against the model of iroffer-dinoex in the simulator, not against any real sender. E1 is the real-sender evidence; Q1 stays open for M11.
 
 
+## Hardening and soak
+
+Branch `m9-hardening`. Every hostile scenario of DEVELOPMENT_PLAN.md §3.3 has a
+test that ends in a bounded, specific local outcome: no hang, bounded memory,
+and the right terminal kind.
+
+### Hostile scenarios
+
+| Scenario | Test | Outcome |
+|---|---|---|
+| Traversal names | `TestContainment`, `policy.TestTraversalKeepsOnlyTheLastComponent` | Only the last component is kept; nothing is written outside the download directory |
+| SSRF offers | `TestSSRFDestinations` | `PolicyRefused` before any connection, for private, loopback, multicast, low-port and mapped addresses |
+| Offer flood from others | `TestHostileServer`, `TestOfferFloodFromTheBot` | Unrequested offers are dropped before any transfer (A8); the transfer completes |
+| Offer flood from the requested bot | `TestOfferFloodFromTheBot` (new) | Completes in one attempt; repeat offers past the burst are dropped by the per-nick limiter. Before M9 the flood overflowed the mailbox and failed the attempt (`MailboxOverflow`). |
+| Notice flood | `TestOfferFloodFromTheBot` (new) | Notices past the mailbox are dropped; the transfer completes in one attempt |
+| Queue/slot notice toggling | `machine.TestQueueWaitSurvivesToggling` (new) | `QueueTimeout` at the first queue notice's deadline. Before M9 each queue notice restarted the full wait, so a bot could hold a transfer for ever. |
+| Unsolicited offer | `TestUnsolicited` | Ignored; no connection |
+| 1 MB line | `TestHostileServer` | Refused by `link.NewInboundLine`; the longest accepted line is harmless |
+| Malformed CTCP, DCC, NULs, binary | `TestHostileServer`, `proto` fuzzers | No panic; the transfer completes or fails with a specific kind, and the client stays usable |
+| Connection refused | `TestFailures/refused_connection`, `TestRetryBudgetPerBot` | `ConnectFailed` |
+| Stall mid-stream | `TestSilentSenders/stall`, `TestFailures/stall` | `Stalled` (resumable) after the stall timer, partial kept at the stall offset |
+| Half-open (host gone, no FIN or RST) | `TestSilentSenders/half-open` (new sim fault `FaultHalfOpen`) | `Stalled`, partial kept |
+| Black hole | `TestSilentSenders/black-hole` | `Stalled` |
+| Slowloris (trickling sender) | `TestTrickleSender` (new) | Without a minimum rate the stall timer never fires (shown); with `Config.MinRate`, `TooSlow` (resumable) within one window |
+| ACK never read | `TestAckNeverRead` (new sim fault `FaultNoAckRead`) | The ACK writes block on full socket buffers (measured), the read path goes on, and the transfer completes in one attempt |
+| Offer without a size | `TestUnknownSize` (new sim fault `FaultNoSize`) | Default: `PolicyRefused`, no connection. With `AllowUnknownSize`: `EndedUnverified` (see below) |
+| Retry storm against one bot | `TestRetryBudgetPerBot` (new) | Budget 3: the first transfer makes 4 attempts, the second only 1 |
+
+### Defences added
+
+- **Minimum rate** (`Config.MinRate{BytesPerSec, Window}`, SECURITY.md T8).
+  Off by default; window 60 s when unset. A machine timer (`TimerRate`) runs in
+  `VerifyingOverlap` and `Receiving`; a window that brings fewer than
+  `BytesPerSec × Window` bytes fails the attempt with the new `KindTooSlow`
+  (resumable).
+- **Per-bot retry budget** (`RetryPolicy.BotBudget`, `BotWindow`, ARCHITECTURE.md
+  §7.8, SECURITY.md T19). Default 20 retries per bot per hour across transfers,
+  bots folded under RFC 1459, fixed windows, at most 1,024 bots tracked. A
+  retry the budget refuses ends the transfer with the failure that asked for it.
+- **Offer rate limit wired** (`Config.OfferRate`, default
+  `policy.DefaultRateConfig()`, SECURITY.md T9 and §10). The session consults
+  `policy.OfferRateLimiter` only for offers that match a request and are not its
+  first, so a flood cannot delay a retry or a later request.
+- **Queue wait per attempt.** It runs from the first queue notice of the attempt.
+- **ACK writer.** No change needed: the ACK writer runs in its own goroutine with
+  a 30 s write timeout, and the read path never waits for it. The new test proves
+  it with writes that really block.
+
+### AllowUnknownSize
+
+Implemented; `NewClient` no longer refuses it. Decisions (ARCHITECTURE.md §7.4):
+
+- The machine takes `Z` as a limit (`MaxFileSize`, or the policy default of
+  64 GiB); more is `Overrun`.
+- Only a clean EOF ends it, after at least one byte of the attempt and the whole
+  overlap. A reset, read error or stall resumes as usual.
+- The partial is synced (the verify job checkpoints first) and checked: length
+  equals `A`, an expected SHA-256 must match. It then ends with the new
+  `TerminalEndedUnverified`, `Unverified{Path: "<name>.xdccpart", Bytes}`,
+  `Err() == ErrEndedUnverified`, public state `StateEndedUnverified`. It is never
+  `Completed` and never published.
+- The sidecar records `size: 0, unsized: true`; a later unsized request resumes
+  it, a sized offer for the same name is `Held(IdentityMismatch)`, and an
+  expected size refuses an offer without one (`SizeChanged`).
+- A reset met first by an ACK write leaves the next read a plain EOF on Linux.
+  The engine sends the final ACK and waits for it before taking an EOF as clean,
+  and an ACK write that met `ECONNRESET` or `EPIPE` makes it a reset.
+  `TestUnknownSize/reset_resumes` failed 32 of 60 runs without this, 0 of 60 with.
+- Limit, documented: a clean early close is indistinguishable from the end, so
+  it ends `EndedUnverified` with fewer bytes (`TestUnknownSize/early_FIN`).
+
+### Simulator
+
+New faults, each with a source citation (`TestFaultCitations`):
+`FaultNoSize` (offer without the size field), `FaultNoAckRead` (iroffer-like
+sender that never reads ACKs, 1-byte receive buffer), `FaultHalfOpen` (silence
+at an offset with the connection kept, ended only by `XDCC CANCEL`).
+
+### Soak
+
+`TestSoak`, gated by `XDCC_SOAK=<duration>`. Workers (default 4) run transfers
+continuously, each against a fresh simulated network, bot and client: clean
+downloads, the A4a fault sweep plus the new faults, resumes, trickles under a
+minimum rate, offer floods, and offers without a size. Every outcome is checked
+as `TestFaultSweep` checks it. At each sample the workers pause, garbage is
+collected and heap in use, goroutines and open file descriptors are read; the
+first sample after the warm-up is the baseline, and growth past the slack
+(heap 32 MiB or half the baseline, 16 goroutines, 16 descriptors) fails.
+
+**One-hour run** (commit `9222fe7`, a fixed test binary, 4 workers, seed 1,
+Go 1.27.5 linux/amd64, 2026-12-16, on a host shared with other test runs):
+**PASS**, 32,906 transfers in 3,600 s, no broken invariant, no hang.
+
+| | Baseline (6 min) | Peak | End |
+|---|---|---|---|
+| Heap in use after GC | 2.1 MiB | 2.2 MiB | 2.1 MiB |
+| Runtime `Sys` | 37.8 MiB | 37.8 MiB | 37.8 MiB |
+| Goroutines (sampler idle) | 6 | 6 | 2 |
+| Open file descriptors | 7 | 7 | 7 |
+
+| Scenario | Outcomes |
+|---|---|
+| clean | 6,506 completed |
+| faults | 10,815 completed; failed: 806 stalled, 462 closed early, 452 overrun, 249 connect failed, 243 hash mismatch, 31 ACCEPT mismatch, 28 offer changed, 5 already requested, 3 overlap mismatch |
+| flood | 3,462 completed |
+| resume | 3,296 completed |
+| trickle (minimum rate) | 3,193 `TooSlow` |
+| unsized | 3,355 `EndedUnverified` |
+
+Every failure named a specific kind; no `Completed` had the wrong length or
+was unpublished, none for an unsized offer, and no `EndedUnverified` was
+published. Heap, goroutines and descriptors were flat over the hour.
+
+**24-hour run:** started 2026-12-16T04:12:41Z from the same binary, expected to
+end about 2026-12-17T04:13Z. Its log is kept with the evidence; the result is
+not part of this report.
+
+Reproduce: `XDCC_SOAK=1h go test -run '^TestSoak$' -v -timeout 0 .`
+
+
 ## L3 power-loss replay
 
 **Date:** 2026-12-16
