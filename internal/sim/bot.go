@@ -520,6 +520,9 @@ func (b *Bot) offerBody(t *transfer, host netip.Addr, size uint64) string {
 	if t.passive {
 		return fmt.Sprintf("%s %s %s 0 %d %s", tag, t.name, encodeAddr(host), size, t.token)
 	}
+	if t.has(FaultNoSize) {
+		return fmt.Sprintf("%s %s %s %d", tag, t.name, encodeAddr(host), t.port) // [S3]: size optional
+	}
 	return fmt.Sprintf("%s %s %s %d %d", tag, t.name, encodeAddr(host), t.port, size)
 }
 

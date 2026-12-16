@@ -241,8 +241,31 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 	notify := make(chan struct{}, 1)
 	readerDone := make(chan struct{})
 	var readErr error
+	// FaultNoAckRead: the ACKs are not read while data is sent, so the
+	// receiver's ACK writes back up into full socket buffers. Reading
+	// starts once the data is out, so the close stays a FIN: closing with
+	// ACKs unread would make it a reset.
+	readNow := make(chan struct{})
+	noAckRead := iroffer && t.has(FaultNoAckRead)
+	if noAckRead {
+		if tc != nil {
+			tc.SetReadBuffer(1) // the kernel's minimum
+		}
+	} else {
+		close(readNow)
+	}
+	startReading := sync.OnceFunc(func() {
+		if noAckRead {
+			close(readNow)
+		}
+	})
 	go func() {
 		defer close(readerDone)
+		select {
+		case <-readNow:
+		case <-watching:
+			return
+		}
 		buf := make([]byte, 4096)
 		for {
 			n, err := conn.Read(buf)
@@ -275,6 +298,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 	}
 	hard := false // set with SetLinger(0): the close is meant to be a reset
 	finish := func(reason string, sent uint64) transferEvent {
+		startReading()
 		if tc != nil && !hard {
 			// Send FIN, then let the reader drain until the receiver
 			// closes. Closing with unread ACKs queued makes the kernel
@@ -363,7 +387,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 		n := min(chunk, limit-pos)
 		for _, f := range t.faults {
 			switch f.Kind {
-			case FaultResetAt, FaultCloseAt, FaultStallAt, FaultMisleadingCompleted:
+			case FaultResetAt, FaultCloseAt, FaultStallAt, FaultMisleadingCompleted, FaultHalfOpen:
 				if f.Offset > pos && f.Offset < pos+n {
 					n = f.Offset - pos
 				}
@@ -385,6 +409,15 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 					case <-time.After(cfg.IdleTimeout):
 					}
 					return finish("stalled", pos-start)
+				case FaultHalfOpen:
+					// The peer is gone without a word: nothing more is
+					// sent, and nothing is closed until the bot stops.
+					<-t.cancel
+					if tc != nil {
+						tc.SetLinger(0)
+						hard = true
+					}
+					return finish("half-open", pos-start)
 				case FaultMisleadingCompleted:
 					if !misleading {
 						misleading = true
@@ -437,6 +470,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 		}
 		return finish("reset after last byte", pos-start)
 	}
+	startReading()
 	if iroffer {
 		if r := waitAck(t.size); r != "" {
 			return finish(r, pos-start)
