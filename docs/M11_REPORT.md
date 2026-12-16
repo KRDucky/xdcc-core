@@ -95,7 +95,7 @@ DCC connection, from the capture. Raw records:
 | form-bare `XDCC SEND 1` | 3 | completed | 3/3 | 3/3 | 4 | |
 | form-get `XDCC GET #1` | 3 | completed | 3/3 | 3/3 | 4 | |
 | form-ctcp `\x01XDCC SEND #1\x01` | 3 | completed | 3/3 | 3/3 | 4 | |
-| long-name-resume, 255-byte name | 3 | 1 completed, 2 timed out (300 s) | 1/3 | 1/3 | 4 | lag and late offer repeats, see below; 3/5 on rerun with `0261b18` |
+| long-name-resume, 255-byte name | 3 | 1 completed, 2 timed out (300 s) | 1/3 | 1/3 | 4 | lag and late offer repeats, see below; 3/5 on rerun with `0261b18`, 3/5 again with the stale-repeat fix |
 | zero-length | 3 | failed `invalid pack` | 3/3 | n/a | | iroffer never adds a 0-byte file |
 | restrictsend-default, not in a channel | 3 | completed | 3/3 | 3/3 | 4 | `restrictsend` is off by default |
 | restrictsend-on, not in a channel | 3 | failed `bot denied the request` | 3/3 | n/a | | |
@@ -118,6 +118,20 @@ retries (`results/iroffer-3.34-long-name-rerun.jsonl`). In 4 of the 5 the
 resume began again from zero: the ACCEPT came just over the 30 s
 `Timeouts.Accept` after the RESUME, and with no RESUME ever answered the
 next attempt starts from zero (`ARCHITECTURE.md` §7.8). See "Left open".
+
+After the stale-repeat fix (below) the cell was run 5 more times
+(`results/iroffer-3.34-long-name-stale-fix.jsonl`; the binary was built
+from the fix commit before a test-only timing change was folded into it,
+so its recorded commit `5a27229` has the same library code as the pushed
+one): again 3 completed with
+a matching hash (79 to 163 s) and 2 ran out of time. Both failures start
+the same way: iroffer logged `Resumed at 4152404` as soon as the RESUME
+arrived, but its ACCEPT reached the client 57 s later, after the 30 s
+`Timeouts.Accept`. The retries then met offers for transfers already
+cancelled (one on a new port, so not an equal repeat) and `already
+requested`. The stale-repeat drop fired once (run 4) and saved that
+attempt, but the run had already lost its resume. The remaining failure
+is the lag against the accept timeout, not equal repeats.
 
 ### Comparison: iroffer-dinoex 3.35-dev
 
@@ -263,7 +277,7 @@ keep their meaning, with a scenario test in `internal/sim/scenario_test.go`
 | An empty file is never added (`File ... has size of 0 byte!`), so a request for it is `Invalid Pack Number`. | Offers 0-byte packs | `RefuseEmpty`; `TestM11RefuseEmpty` |
 | `restrictsend`: leaving the channels closes the transfer only after `restrictsend_timeout` (default 300 s), checked once a minute; observed 60 s after the PART with a 5 s timeout. No warning notice by default. | Closed at once | `RestrictTimeout`; `TestM11RestrictTimeout` |
 | A transfer it closed no longer counts for "already requested" or for slots. | Counted until its goroutine ended | Fixed in the profile |
-| An offer nobody connected to is sent again about 30 s later; with the lag the repeat can follow a cancel and a new request. | Reminder notices only | `ReOfferAfter` (with the new fault `FaultUnreachable`, a refused port whose transfer keeps waiting); `TestM11ReOffer`, `TestM11StaleReOfferCostsARetry` |
+| An offer nobody connected to is sent again about 30 s later; with the lag the repeat can follow a cancel and a new request. | Reminder notices only | `ReOfferAfter` (with the new fault `FaultUnreachable`, a refused port whose transfer keeps waiting); `TestM11ReOffer`, `TestM11StaleReOfferCostsNoAttempt`, `TestM11StaleReOfferCascade` |
 | (mIRC, not iroffer) every send from one fixed port, so a new transfer's offer equals the old one. | A new port per transfer | `ReusePort`; `TestM11FixedPortReOfferAfterCancel` |
 
 The texts were checked against the library's notice rules
@@ -314,10 +328,31 @@ keeps the close-notice echo window. `TestM11FixedPortReOfferAfterCancel`
 (new simulator option `ReusePort`) fails with the dropping code (six
 attempts, no offer taken) and passes now; `TestM11StaleReOfferCostsARetry`
 (simulator `ReOfferAfter` and `FaultUnreachable`) keeps the iroffer repeat
-as a scenario that must still complete. The library at the end of M11
-behaves as `13d0e53` here, so the long-name cell was run again:
-3 of 5 completed (above). A fix that tells a late repeat apart from a new
-offer is left open.
+as a scenario that must still complete. With `0261b18` the long-name cell
+was run again: 3 of 5 completed (above).
+
+**A stale repeat cost an attempt, and could cascade** (fixed after
+`0261b18`, in "Drop a stale repeat when the connection to it fails").
+Taking a late repeat was not only one failed connection: the failed
+connect sent `XDCC CANCEL`, which cancelled the bot's transfer for the
+new request, whose real offer then also became a late arrival for the
+next attempt. CI caught it as a 1-in-120 failure of the test then named
+`TestM11StaleReOfferCostsARetry`. The library now remembers, per bot, the
+offers abandoned attempts had taken (at most 8, for the 60 s echo
+window). An offer equal to one of them is still taken, so a fixed-port
+sender keeps working; only if the connection to it fails is it treated
+as a stale repeat: the attempt drops it, sends no cancel, does not count
+a retry or use an attempt, emits `EventOfferRejected` (cause
+`connect failed`) and waits on for an offer within the first offer
+deadline. At most 3 such drops per attempt; the next failure is an
+ordinary connect failure. `TestM11StaleReOfferCascade` (repeat timed to
+land in the retry) fails without the change (6 attempts, 3 connect-failed
+retries) and passes with it; `TestM11StaleReOfferCostsNoAttempt` (the
+renamed test) asserts one connect-failed retry at most; and
+`TestM11StaleReOfferBounded` checks that a bot whose every offer is
+unreachable still fails in bounded time. Both stale tests passed 2000
+runs each (1000 at `-cpu 1` and 1000 at `-cpu 4`, 16 shards in
+parallel); `TestM11FixedPortReOfferAfterCancel` still passes.
 
 **File names read as notice hints** (commit `48bd8a1`). Found while
 checking the 3.34 notice texts, not in a run: the classifier matched its
@@ -356,12 +391,12 @@ ignored `RemoveAll` could not delete; one mIRC run resumed from one.
 ### Left open
 
 - **Lagged bot output against the default timeouts** (long-name cell,
-  3/5 with the final library). With 10 to 45 s of lag, iroffer's late
-  offer repeats and ACCEPTs outlive the 30 s accept timeout, and a late
-  repeat cannot be told from a fixed-port sender's new offer by its
-  content. Candidates for M12: take an equal offer but prefer a different
-  one arriving during the connect; honour a late ACCEPT while the retry
-  waits; or advise a longer `Timeouts.Accept` for lagged networks. The
+  3/5 with the final library, before and after the stale-repeat fix).
+  With 10 to 57 s of lag, iroffer's ACCEPTs outlive the 30 s accept
+  timeout, and a late repeat on a new port is not equal to any abandoned
+  offer, so the stale-repeat drop cannot catch it. Candidates for M12:
+  honour a late ACCEPT while the retry waits, or advise a longer
+  `Timeouts.Accept` for lagged networks. The
   other cells, with normal-length lines, never met this.
 - **ACK width per sender** (coordinator decision, likely M12, no default
   or API change made here): mIRC 7.86 needs 8-byte ACKs above 4 GiB; every
