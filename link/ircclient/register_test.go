@@ -88,7 +88,9 @@ func TestPlaintextIsOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	// Closed by a cleanup registered before start's, so only after Run has
+	// returned: the client never redials a port number that was let go.
+	t.Cleanup(func() { ln.Close() })
 	cfg := baseConfig(ln.Addr().String())
 	cfg.Plaintext = false
 	start(t, cfg)

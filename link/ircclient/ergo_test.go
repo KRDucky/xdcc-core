@@ -3,6 +3,7 @@
 package ircclient
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
@@ -27,13 +28,15 @@ func TestErgo(t *testing.T) {
 	if os.Getenv("XDCC_ERGO") != "1" {
 		t.Skip("set XDCC_ERGO=1 to run against Ergo in Docker")
 	}
-	tlsPort, plainPort := freePort(t), freePort(t)
-	// STS advertises the host port, which Docker maps to the container's
-	// 6697. Connection limits are off: every connection arrives from the
-	// Docker gateway.
+	// Docker picks the host ports, and they stay bound while the container
+	// runs, so no dial here can reach a port another test has since taken.
+	// The client is configured with the container's own ports (6697 TLS,
+	// 6667 plaintext), which is also what STS advertises, and its Dial hook
+	// maps them to the host ports and refuses any other. Connection limits
+	// are off: every connection arrives from the Docker gateway.
 	out, err := exec.Command("docker", "--context", "default", "run", "-d", "--rm",
-		"-p", fmt.Sprintf("127.0.0.1:%d:6697", tlsPort), "-p", fmt.Sprintf("127.0.0.1:%d:6667", plainPort),
-		"-e", "ERGO__SERVER__STS__ENABLED=true", "-e", fmt.Sprintf("ERGO__SERVER__STS__PORT=%d", tlsPort),
+		"-p", "127.0.0.1::6697", "-p", "127.0.0.1::6667",
+		"-e", "ERGO__SERVER__STS__ENABLED=true", "-e", "ERGO__SERVER__STS__PORT=6697",
 		"-e", "ERGO__SERVER__STS__DURATION=1h",
 		"-e", "ERGO__SERVER__IP_LIMITS__COUNT=false", "-e", "ERGO__SERVER__IP_LIMITS__THROTTLE=false",
 		ergoImage).CombinedOutput()
@@ -42,14 +45,24 @@ func TestErgo(t *testing.T) {
 	}
 	id := strings.TrimSpace(string(out))
 	t.Cleanup(func() { exec.Command("docker", "--context", "default", "stop", id).Run() })
-	tlsAddr := fmt.Sprintf("127.0.0.1:%d", tlsPort)
-	plainAddr := fmt.Sprintf("127.0.0.1:%d", plainPort)
+	hostAddr := map[string]string{
+		"127.0.0.1:6697": dockerPort(t, id, "6697/tcp"),
+		"127.0.0.1:6667": dockerPort(t, id, "6667/tcp"),
+	}
+	const tlsAddr, plainAddr = "127.0.0.1:6697", "127.0.0.1:6667"
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		a, ok := hostAddr[addr]
+		if !ok {
+			return nil, fmt.Errorf("no Ergo port %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, a)
+	}
 
 	// The container makes a self-signed certificate. The test trusts its
 	// key on first use and pins it, as a host would for such a network.
 	var pin [32]byte
 	eventually(t, "Ergo to accept TLS", func() bool {
-		c, err := tls.Dial("tcp", tlsAddr, &tls.Config{InsecureSkipVerify: true})
+		c, err := tls.Dial("tcp", hostAddr[tlsAddr], &tls.Config{InsecureSkipVerify: true})
 		if err != nil {
 			return false
 		}
@@ -59,7 +72,7 @@ func TestErgo(t *testing.T) {
 	})
 	config := func(nick string) Config {
 		cfg := baseConfig(tlsAddr)
-		cfg.Plaintext, cfg.Nick = false, nick
+		cfg.Plaintext, cfg.Nick, cfg.Dial = false, nick, dial
 		cfg.TLS.PinnedKeys = [][32]byte{pin}
 		cfg.Channels = []Channel{{Name: "#xdcc"}}
 		return cfg
@@ -84,7 +97,7 @@ func TestErgo(t *testing.T) {
 		h := start(t, cfg)
 		h.ready()
 		p, ok := store.Load("127.0.0.1")
-		if !ok || p.Port != tlsPort || p.Duration != time.Hour {
+		if !ok || p.Port != 6697 || p.Duration != time.Hour {
 			t.Fatalf("%+v %v", p, ok)
 		}
 		if s := h.c.Stats(); s.Connections != 2 {
@@ -129,12 +142,19 @@ func waitLine(h *harness, substr string) {
 	}
 }
 
-func freePort(t *testing.T) int {
+// dockerPort returns the loopback address Docker published the
+// container's port on.
+func dockerPort(t *testing.T, id, port string) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	out, err := exec.Command("docker", "--context", "default", "port", id, port).Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("docker port %s: %v", port, err)
 	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port
+	for _, l := range strings.Fields(string(out)) {
+		if strings.HasPrefix(l, "127.0.0.1:") {
+			return l
+		}
+	}
+	t.Fatalf("docker port %s: %q", port, out)
+	return ""
 }
