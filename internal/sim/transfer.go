@@ -39,6 +39,9 @@ type transfer struct {
 	mu      sync.Mutex
 	resume  uint64
 	started bool
+
+	// Owned by the bot's actor.
+	closing bool // CANCEL or restrictsend has closed it
 }
 
 type evKind uint8
@@ -63,6 +66,7 @@ type transferEvent struct {
 	early   bool // lastack >= size came too early (ackView.early)
 	start   uint64
 	md5     [16]byte
+	elapsed time.Duration // connected to end, for Texts34
 }
 
 func (t *transfer) has(k FaultKind) bool {
@@ -216,6 +220,7 @@ func (t *transfer) connect() (net.Conn, string) {
 // with shutdown then close [I1 §10]. spec-1994 sends a packet and waits for
 // its ACK [S4].
 func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
+	began := time.Now()
 	cfg := &t.bot.cfg
 	iroffer := cfg.Profile == IrofferLike
 	end := transferEvent{kind: evEnded}
@@ -316,6 +321,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 		mu.Lock()
 		end.reason, end.sent, end.n, end.guessed = reason, sent, view.highwater, view.guessedWide
 		end.wide, end.early, end.start = view.wide, view.early, start
+		end.elapsed = time.Since(began)
 		values := append([]uint64(nil), view.values...)
 		mu.Unlock()
 		for _, v := range values {

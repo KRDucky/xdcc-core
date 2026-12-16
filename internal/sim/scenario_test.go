@@ -795,3 +795,127 @@ func TestResumeNameEndingInZero(t *testing.T) {
 	c.privmsg("Bot", fmt.Sprintf("\x01DCC RESUME part 0 %d 100\x01", o.port))
 	c.expect(fmt.Sprintf(`DCC ACCEPT "part 0" %d 100`, o.port))
 }
+
+// The scenarios below model what iroffer-dinoex 3.34 did in the M11 Tier 1
+// runs where it differed from the profile (docs/M11_REPORT.md).
+
+func TestM11Texts34(t *testing.T) {
+	content := Seeded(1, 300_000)
+	srv, _ := newWorld(t, BotConfig{Profile: IrofferLike, Texts34: true})
+	c := dialClient(t, srv, "me")
+	c.privmsg("Bot", "XDCC SEND #1")
+	c.expect(`** Sending you pack #1 ("file.bin"), which is 293kB. (resume supported)`)
+	o := c.expectOffer()
+	c.privmsg("Bot", fmt.Sprintf("\x01DCC RESUME file.bin %d %d\x01", o.port, content.Size()))
+	c.expect("You can't resume the transfer at a point greater than the size of the file")
+	if r := c.download(o, 0); r.err != nil || sha(r.data) != content.SHA256() {
+		t.Fatalf("got %d bytes, err %v", len(r.data), r.err)
+	}
+	l := c.expect("** Transfer Completed (292 kB, ")
+	if !strings.HasSuffix(l, " kB/sec)") || strings.Contains(l, "md5sum") {
+		t.Fatalf("completed notice %q", l)
+	}
+	for n, want := range map[uint64]string{0: "0B", 1023: "1023B", 64 << 20: "64MB", 1 << 30: "1.0GB", 5 << 30: "5.0GB", 15 << 30: "15GB"} {
+		if got := sizeStr(n); got != want {
+			t.Errorf("sizeStr(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestM11QueueText34(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{Profile: IrofferLike, Texts34: true, Slots: 1})
+	a := dialClient(t, srv, "alice")
+	bb := dialClient(t, srv, "bob")
+	a.privmsg("Bot", "XDCC SEND 1")
+	o := a.expectOffer()
+	bb.privmsg("Bot", "XDCC SEND 1")
+	bb.expect(`** All Slots Full, Added you to the main queue for pack 1 ("file.bin") in position 1. To Remove yourself at a later time type "/MSG Bot XDCC REMOVE 1".`)
+	a.download(o, 0)
+	bb.expect(`** Sending you queued pack #1 ("file.bin"), which is 293kB. (resume supported)`)
+}
+
+func TestM11CloseNotices(t *testing.T) {
+	srv, b := newWorld(t, BotConfig{Profile: IrofferLike, CloseNotices: true,
+		Packs: []Pack{{Number: 1, Name: "c.bin", Content: Seeded(2, 8<<20)}}})
+	c := dialClient(t, srv, "me")
+	c.privmsg("Bot", "XDCC CANCEL")
+	c.expect("You don't have a transfer running")
+	c.privmsg("Bot", "XDCC SEND 1")
+	c.expectOffer()
+	c.privmsg("Bot", "XDCC CANCEL")
+	c.expect("** Closing Connection: Transfer canceled by user")
+	waitTrace(t, b, "end", "#1 cancelled")
+
+	// A receiver that resets the connection mid-transfer.
+	c.privmsg("Bot", "XDCC SEND 1")
+	o := c.expectOffer()
+	conn, err := net.Dial("tcp", o.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64<<10)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatal(err)
+	}
+	conn.(*net.TCPConn).SetLinger(0)
+	conn.Close()
+	c.expect("** Closing Connection: Unable to transfer data (Connection reset by peer)")
+}
+
+func TestM11OutputLag(t *testing.T) {
+	const lag = 300 * time.Millisecond
+	srv, _ := newWorld(t, BotConfig{Profile: IrofferLike, OutputLag: lag, CloseNotices: true})
+	c := dialClient(t, srv, "me")
+	c.privmsg("Bot", "XDCC SEND 1")
+	c.expectOffer()
+	// The close notice of the cancelled transfer arrives after the new
+	// request was made, and ahead of its offer: order is kept.
+	start := time.Now()
+	c.privmsg("Bot", "XDCC CANCEL")
+	c.privmsg("Bot", "XDCC SEND 1")
+	c.expect("** Closing Connection: Transfer canceled by user")
+	if d := time.Since(start); d < lag {
+		t.Fatalf("close notice after %v, want at least %v", d, lag)
+	}
+	c.expect("** Sending you pack #1")
+	c.expectOffer()
+}
+
+func TestM11RefuseEmpty(t *testing.T) {
+	srv, b := newWorld(t, BotConfig{Profile: IrofferLike, RefuseEmpty: true,
+		Packs: []Pack{{Number: 1, Name: "empty.bin", Content: Seeded(3, 0)}}})
+	c := dialClient(t, srv, "me")
+	c.privmsg("Bot", "XDCC SEND 1")
+	c.expect("** Invalid Pack Number, Try Again")
+	c.quiet("DCC SEND", 200*time.Millisecond)
+	if traceHas(b, "listen", "#1") {
+		t.Fatal("an empty pack was offered")
+	}
+}
+
+func TestM11RestrictTimeout(t *testing.T) {
+	const grace = 400 * time.Millisecond
+	srv, b := newWorld(t, BotConfig{Profile: IrofferLike, RequireChannel: true, RestrictTimeout: grace,
+		CloseNotices: true, ConnectWait: 5 * time.Second})
+	c := dialClient(t, srv, "me")
+	c.send("JOIN #chan")
+	c.expect(" 366 ")
+	c.privmsg("Bot", "XDCC SEND 1")
+	c.expectOffer()
+	left := time.Now()
+	c.send("PART #chan")
+	c.expect("** Closing Connection: You are no longer on a known channel")
+	if d := time.Since(left); d < grace {
+		t.Fatalf("closed %v after leaving, want at least %v", d, grace)
+	}
+	waitTrace(t, b, "end", "#1 cancelled")
+
+	// Back in a channel before the grace ends: the transfer goes on.
+	c.send("JOIN #chan")
+	c.expect(" 366 ")
+	c.privmsg("Bot", "XDCC SEND 1")
+	c.expectOffer()
+	c.send("PART #chan")
+	c.send("JOIN #chan")
+	c.quiet("Closing Connection", 2*grace)
+}

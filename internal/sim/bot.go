@@ -64,6 +64,33 @@ type BotConfig struct {
 	Faults []Fault
 	// TraceAcks records every ACK value the bot decodes.
 	TraceAcks bool
+
+	// The options below model what iroffer-dinoex 3.34 did in the M11
+	// Tier 1 runs where it differs from the profile above
+	// (docs/M11_REPORT.md). They are off by default, so earlier scenarios
+	// keep their meaning.
+
+	// OutputLag delays every line the bot sends, in order. iroffer paces
+	// its output: in M11 its notices reached the receiver seconds after the
+	// event they report, behind replies to requests made since.
+	OutputLag time.Duration
+	// CloseNotices sends "** Closing Connection: <reason>" for every
+	// transfer that ends early, as iroffer's t_closeconn does, and answers
+	// XDCC CANCEL with no transfer "You don't have a transfer running".
+	CloseNotices bool
+	// Texts34 uses iroffer 3.34's notice texts: the size suffix of
+	// "Sending you pack", the "** All Slots Full, " prefix of the queue
+	// notice, "Transfer Completed" with time and rate instead of the
+	// md5sum, and its refusal of a RESUME past the end.
+	Texts34 bool
+	// RefuseEmpty refuses zero-byte packs as unknown pack numbers: iroffer
+	// will not add an empty file, so it is never offered.
+	RefuseEmpty bool
+	// RestrictTimeout, with RequireChannel, closes a transfer whose nick
+	// left the bot channels only once it has been gone this long, as
+	// iroffer's restrictsend_timeout (default 300 s, checked once a
+	// minute). Zero closes at once, as before.
+	RestrictTimeout time.Duration
 }
 
 // AckReport is what the sender believed about a transfer's ACKs when it
@@ -112,6 +139,8 @@ type Bot struct {
 	trace []Event
 	acks  []AckReport
 
+	lagged chan laggedLine // OutputLag's queue, nil without a lag
+
 	// actor state
 	nextID    int
 	transfers []*transfer
@@ -123,6 +152,14 @@ type request struct {
 	nick string
 	pack *Pack
 }
+
+type laggedLine struct {
+	line string
+	at   time.Time
+}
+
+// restrictCheck is posted RestrictTimeout after nick left the channels.
+type restrictCheck struct{ nick string }
 
 // NewBot creates a bot and attaches it to srv.
 func NewBot(srv *Server, cfg BotConfig) (*Bot, error) {
@@ -153,8 +190,32 @@ func NewBot(srv *Server, cfg BotConfig) (*Bot, error) {
 	if err := srv.attach(b); err != nil {
 		return nil, err
 	}
+	if cfg.OutputLag > 0 {
+		b.lagged = make(chan laggedLine, 4096)
+		go b.drainLagged()
+	}
 	go b.run()
 	return b, nil
+}
+
+// drainLagged delivers lagged lines in order, each OutputLag after it was
+// sent.
+func (b *Bot) drainLagged() {
+	for {
+		select {
+		case <-b.done:
+			return
+		case l := <-b.lagged:
+			if d := time.Until(l.at); d > 0 {
+				select {
+				case <-b.done:
+					return
+				case <-time.After(d):
+				}
+			}
+			b.srv.fromBot(b, l.line)
+		}
+	}
 }
 
 // Stop ends the bot and its transfers and waits for the actor to exit.
@@ -201,6 +262,13 @@ func (b *Bot) post(ev any) {
 
 func (b *Bot) send(line string) {
 	b.record("send", line)
+	if b.lagged != nil && !strings.HasPrefix(line, "QUIT ") {
+		select {
+		case b.lagged <- laggedLine{line, time.Now().Add(b.cfg.OutputLag)}:
+		case <-b.done:
+		}
+		return
+	}
 	b.srv.fromBot(b, line)
 }
 
@@ -232,6 +300,8 @@ func (b *Bot) run() {
 				b.handleLine(ev)
 			case transferEvent:
 				b.handleTransfer(ev)
+			case restrictCheck:
+				b.closeAway(ev.nick)
 			}
 		}
 	}
@@ -258,12 +328,33 @@ func (b *Bot) handleLine(line []byte) {
 			gone = m.param(1)
 		}
 		if b.cfg.RequireChannel && b.cfg.Profile == IrofferLike {
-			for _, t := range b.transfers {
-				if fold(t.nick) == fold(gone) && !b.inBotChannel(gone) {
-					b.notice(t.nick, "** Closing Connection: You are no longer on a known channel")
-					t.abort()
-				}
+			if d := b.cfg.RestrictTimeout; d > 0 {
+				time.AfterFunc(d, func() { b.post(restrictCheck{gone}) })
+				return
 			}
+			b.closeAway(gone)
+		}
+	}
+}
+
+// busySlots counts the transfers holding a slot: a closed one is done.
+func (b *Bot) busySlots() int {
+	n := 0
+	for _, t := range b.transfers {
+		if !t.closing {
+			n++
+		}
+	}
+	return n
+}
+
+// closeAway closes the transfers of a nick that is in no bot channel.
+func (b *Bot) closeAway(nick string) {
+	for _, t := range b.transfers {
+		if fold(t.nick) == fold(nick) && !b.inBotChannel(nick) && !t.closing {
+			t.closing = true
+			b.notice(t.nick, "** Closing Connection: You are no longer on a known channel")
+			t.abort()
 		}
 	}
 }
@@ -297,10 +388,20 @@ func (b *Bot) handleCommand(nick, text string) {
 		}
 		b.requestPack(nick, f[2])
 	case "CANCEL":
+		found := false
 		for _, t := range b.transfers {
-			if fold(t.nick) == fold(nick) {
+			if fold(t.nick) == fold(nick) && !t.closing {
+				found = true
+				t.closing = true
+				if b.cfg.CloseNotices {
+					// iroffer's t_closeconn tells the nick at once.
+					b.notice(nick, "** Closing Connection: Transfer canceled by user")
+				}
 				t.abort()
 			}
+		}
+		if !found && b.cfg.CloseNotices {
+			b.notice(nick, "You don't have a transfer running")
 		}
 	case "REMOVE":
 		// XDCC REMOVE [n]: with a pack number, only that pack leaves the
@@ -356,7 +457,7 @@ func (b *Bot) requestPack(nick, arg string) {
 			pack = &b.cfg.Packs[i]
 		}
 	}
-	if pack == nil {
+	if pack == nil || b.cfg.RefuseEmpty && pack.Content.Size() == 0 {
 		b.notice(nick, "** Invalid Pack Number, Try Again")
 		return
 	}
@@ -366,7 +467,9 @@ func (b *Bot) requestPack(nick, arg string) {
 			return
 		}
 		for _, t := range b.transfers {
-			if fold(t.nick) == fold(nick) && t.pack == pack {
+			// A closed transfer is done at once, as t_closeconn marks it,
+			// though its goroutine may still be ending.
+			if fold(t.nick) == fold(nick) && t.pack == pack && !t.closing {
 				b.notice(nick, "** You already requested that pack")
 				return
 			}
@@ -377,9 +480,13 @@ func (b *Bot) requestPack(nick, arg string) {
 				return
 			}
 		}
-		if len(b.transfers) >= b.cfg.Slots {
+		if b.busySlots() >= b.cfg.Slots {
 			b.queue = append(b.queue, &request{nick, pack})
-			b.notice(nick, fmt.Sprintf("Added you to the main queue for pack %d (%q) in position %d. To Remove yourself at a later time type \"/MSG %s XDCC REMOVE %d\".",
+			prefix := ""
+			if b.cfg.Texts34 {
+				prefix = "** All Slots Full, "
+			}
+			b.notice(nick, prefix+fmt.Sprintf("Added you to the main queue for pack %d (%q) in position %d. To Remove yourself at a later time type \"/MSG %s XDCC REMOVE %d\".",
 				pack.Number, pack.Name, len(b.queue), b.cfg.Nick, pack.Number))
 			return
 		}
@@ -480,6 +587,9 @@ func (b *Bot) start(nick string, pack *Pack, queued bool) {
 	starting := fmt.Sprintf("** Sending you pack #%d (%q)", pack.Number, pack.Name)
 	if queued {
 		starting = fmt.Sprintf("** Sending you queued pack #%d (%q)", pack.Number, pack.Name)
+	}
+	if b.cfg.Texts34 {
+		starting += ", which is " + sizeStr(t.size) + ". (resume supported)"
 	}
 	if t.has(FaultUnsolicitedAccept) {
 		b.ctcp(nick, fmt.Sprintf("DCC ACCEPT %s %d %d", t.name, 4000+t.id, 1024))
@@ -584,7 +694,11 @@ func (b *Bot) handleResume(nick, body string) {
 	}
 	if pos >= t.size {
 		// iroffer refuses position >= size with a notice and no ACCEPT [I1 §9].
-		b.notice(nick, "** Resume position is past the end of the file, transfer not resumed")
+		if b.cfg.Texts34 {
+			b.notice(nick, "You can't resume the transfer at a point greater than the size of the file")
+		} else {
+			b.notice(nick, "** Resume position is past the end of the file, transfer not resumed")
+		}
 		return
 	}
 	if !t.setResume(pos) {
@@ -710,9 +824,16 @@ func (b *Bot) handleTransfer(ev transferEvent) {
 			if t.has(FaultWrongMD5) {
 				sum[0] ^= 0xff
 			}
-			b.notice(t.nick, fmt.Sprintf("** Transfer Completed (%d kB, md5sum: %x)", t.size/1024, sum))
+			if b.cfg.Texts34 {
+				b.notice(t.nick, fmt.Sprintf("** Transfer Completed (%d kB, %.3f sec, %.1f kB/sec)", t.size/1024,
+					ev.elapsed.Seconds(), float64(ev.sent)/1024/max(ev.elapsed.Seconds(), 0.001)))
+			} else {
+				b.notice(t.nick, fmt.Sprintf("** Transfer Completed (%d kB, md5sum: %x)", t.size/1024, sum))
+			}
 		} else if ev.reason == "timeout waiting for connection" {
 			b.notice(t.nick, fmt.Sprintf("** Closing Connection: DCC Timeout (%d Sec Timeout)", int(b.cfg.ConnectWait/time.Second)))
+		} else if b.cfg.CloseNotices && !t.closing {
+			b.notice(t.nick, "** Closing Connection: "+closeReason(ev.reason))
 		}
 		for i, x := range b.transfers {
 			if x == t {
@@ -723,7 +844,7 @@ func (b *Bot) handleTransfer(ev transferEvent) {
 		// Fill free slots from the queue. A start that fails (no listener)
 		// adds no transfer, so the loop goes on to the next request rather
 		// than stranding the queue.
-		for len(b.queue) > 0 && len(b.transfers) < b.cfg.Slots {
+		for len(b.queue) > 0 && b.busySlots() < b.cfg.Slots {
 			q := b.queue[0]
 			b.queue = b.queue[1:]
 			if b.cfg.RequireChannel && !b.inBotChannel(q.nick) {
@@ -735,6 +856,33 @@ func (b *Bot) handleTransfer(ev transferEvent) {
 			b.start(q.nick, q.pack, true)
 		}
 	}
+}
+
+// closeReason is iroffer's t_closeconn text for how a transfer ended.
+func closeReason(r string) string {
+	switch r {
+	case "peer closed", "reset", "timeout writing":
+		return "Unable to transfer data (Connection reset by peer)"
+	case "stalled", "half-open", "black hole":
+		return "DCC Timeout (180 Sec Timeout)"
+	default:
+		return "Transfer ended early (" + r + ")"
+	}
+}
+
+// sizeStr formats a size as iroffer's sizestr does for notices: whole
+// units up to 1000, then one decimal [I1 sizestr].
+func sizeStr(n uint64) string {
+	units := []string{"B", "kB", "MB", "GB", "TB"}
+	v, i := float64(n), 0
+	for v >= 1024 && i < len(units)-1 {
+		v /= 1024
+		i++
+	}
+	if i < 2 || v >= 10 {
+		return fmt.Sprintf("%.0f%s", v, units[i])
+	}
+	return fmt.Sprintf("%.1f%s", v, units[i])
 }
 
 func b2i(b bool) int {
