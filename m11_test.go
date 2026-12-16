@@ -3,12 +3,14 @@
 package xdcc
 
 import (
+	"net/netip"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/KRDucky/xdcc-core/internal/machine"
 	"github.com/KRDucky/xdcc-core/internal/sim"
+	"github.com/KRDucky/xdcc-core/proto"
 )
 
 // M11: iroffer-dinoex paces its output, so the "Closing Connection" notice
@@ -150,15 +152,88 @@ func TestM11FixedPortReOfferAfterCancel(t *testing.T) {
 // M11: iroffer repeats an unanswered offer after 30 s, and with its paced
 // output the repeat can arrive after the client gave the transfer up and
 // asked again. The library takes it (it cannot tell it from a fixed-port
-// sender's new offer, above); the attempt fails to connect and the retry
-// gets the bot's real offer. This costs retries, not the transfer.
-func TestM11StaleReOfferCostsARetry(t *testing.T) {
+// sender's new offer, above); when the connection to it fails, it sees the
+// offer equals the one the abandoned attempt took and goes back to waiting
+// for the bot's real offer, with no attempt or retry spent and no XDCC
+// CANCEL to close the bot's live transfer.
+func TestM11StaleReOfferCostsNoAttempt(t *testing.T) {
 	content := sim.Seeded(62, 200_000)
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, OutputLag: time.Second, ReOfferAfter: 200 * time.Millisecond,
 		Packs:  []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
 		Faults: []sim.Fault{{Kind: sim.FaultUnreachable, Attempt: 1}}})
 	tr := r.request(1)
+	items := collect(tr)
 	r.mustComplete(tr, content)
+	checkStaleCost(t, tr, <-items, -1)
+}
+
+// checkStaleCost: only the unreachable offer of attempt 1 failed a
+// connection as an attempt; a later attempt may meet "You already requested
+// that pack" (the bot reads the new request before the CANCEL, R16), so at
+// most 3 attempts. stale, if not -1, is the stale offers dropped.
+func checkStaleCost(t *testing.T, tr *Transfer, got []EventItem, stale int) {
+	t.Helper()
+	failed, dropped := 0, 0
+	for _, it := range got {
+		switch {
+		case it.Event.Kind == EventRetrying && it.Event.Cause == KindConnectFailed:
+			failed++
+		case it.Event.Kind == EventOfferRejected && it.Event.Cause == KindConnectFailed:
+			dropped++
+		}
+	}
+	if failed != 1 {
+		t.Errorf("%d retries after a failed connection, want 1: a stale repeat cost an attempt", failed)
+	}
+	if a := tr.Status().Attempt; a > 3 {
+		t.Errorf("%d attempts", a)
+	}
+	if stale >= 0 && dropped != stale {
+		t.Errorf("%d stale offers dropped, want %d", dropped, stale)
+	}
+}
+
+// The cascade the stale repeat caused (CI, about 1 run in 120 of the test
+// above): with no retry delay the repeat of the dead offer, sent 500 ms
+// after it, lands in attempt 2, half a second clear of attempt 1's end and
+// of the bot's next reply on either side. Taken and failed, it used to cost attempt 2 and send XDCC
+// CANCEL, which closed the bot's live transfer #2; attempt 3 then took #2's
+// offer (closed) or its repeat, failed and cancelled #3, and so on until
+// MaxAttempts was spent. Now the repeat is dropped on its failed connection.
+func TestM11StaleReOfferCascade(t *testing.T) {
+	content := sim.Seeded(65, 200_000)
+	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, OutputLag: time.Second, ReOfferAfter: 500 * time.Millisecond,
+		Packs:  []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
+		Faults: []sim.Fault{{Kind: sim.FaultUnreachable, Attempt: 1}}},
+		func(c *Config) {
+			c.Retry.Base, c.Retry.Cap = time.Millisecond, time.Millisecond
+		})
+	tr := r.request(1)
+	items := collect(tr)
+	r.mustComplete(tr, content)
+	checkStaleCost(t, tr, <-items, 1)
+}
+
+// A bot whose every offer is dead cannot hold the transfer: the stale drops
+// are bounded per attempt, the offer timer keeps its first deadline, and the
+// retries end in a connect failure as before.
+func TestM11StaleReOfferBounded(t *testing.T) {
+	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, ReOfferAfter: 100 * time.Millisecond,
+		Faults: []sim.Fault{{Kind: sim.FaultUnreachable}}},
+		func(c *Config) {
+			c.Timeouts.Offer = time.Second
+			c.Retry.MaxAttempts = 3
+		})
+	start := time.Now()
+	tr := r.request(1)
+	o := wait(t, tr, 30*time.Second)
+	if o.Kind != TerminalFailed {
+		t.Fatalf("%v %v", o.Kind, o.Err())
+	}
+	// 3 attempts, each at most its offer timeout plus a short retry delay.
+	if d := time.Since(start); d > 6*time.Second {
+		t.Fatalf("took %v", d)
+	}
 }
 
 func TestM11EchoWindow(t *testing.T) {
@@ -172,12 +247,37 @@ func TestM11EchoWindow(t *testing.T) {
 	if !e.echo(bot, now.Add(closeEchoWindow-time.Second)) || e.echo(bot, now.Add(closeEchoWindow)) {
 		t.Fatal("window")
 	}
+	o, other := testOffer(4000), testOffer(4001)
+	e.abandoned(bot, o, now)
+	if !e.stale(bot, o, now) || e.stale(bot, other, now) || e.stale([]byte("Other"), o, now) {
+		t.Fatal("stale offer match")
+	}
+	if e.stale(bot, o, now.Add(closeEchoWindow)) {
+		t.Fatal("stale offer outlived the window")
+	}
+	for i := range maxStaleOffers + 2 {
+		e.abandoned(bot, testOffer(5000+i), now)
+	}
+	if n := len(e.offers[string(foldRFC1459(bot))]); n != maxStaleOffers {
+		t.Fatalf("%d offers kept", n)
+	}
+	if e.echo(bot, now.Add(2*closeEchoWindow)); len(e.offers) != 0 {
+		t.Fatal("offers outlived their bot's window")
+	}
 	for i := range maxEchoBots + 10 {
 		e.aborted([]byte("n"+strconv.Itoa(i)), now)
 	}
-	if len(e.bots) > maxEchoBots {
-		t.Fatalf("%d bots", len(e.bots))
+	e.abandoned([]byte("last"), o, now)
+	if len(e.bots) > maxEchoBots || len(e.offers) > len(e.bots) {
+		t.Fatalf("%d bots, %d offer lists", len(e.bots), len(e.offers))
 	}
+}
+
+// testOffer is an active offer of f.bin from 127.0.0.1 on port.
+func testOffer(port int) proto.DCCOffer {
+	name, _ := proto.NewWireName([]byte("f.bin"))
+	return proto.DCCOffer{WireName: name, Size: 100, HasSize: true,
+		Endpoint: proto.OfferEndpoint{Kind: proto.EndpointActive, Addr: netip.AddrFrom4([4]byte{127, 0, 0, 1}), Port: uint16(port)}}
 }
 
 // M11: iroffer quotes the pack's file name in its notices, and mIRC
