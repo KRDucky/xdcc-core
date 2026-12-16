@@ -38,8 +38,8 @@ type Timeouts struct {
 // attempt fails with KindTooSlow, which is retried like a stall. Zero
 // BytesPerSec, the default, disables it; zero Window means 60 s.
 type MinRate struct {
-	BytesPerSec uint64
-	Window      time.Duration
+	BytesPerSec uint64        // the minimum average rate; 0 turns the check off
+	Window      time.Duration // the averaging window, default 60 s
 }
 
 // RetryPolicy is the §7.8 retry engine's configuration.
@@ -73,10 +73,14 @@ type SecurityPolicy struct {
 // DefaultSecurityPolicy is the strict default.
 func DefaultSecurityPolicy() SecurityPolicy { return SecurityPolicy{} }
 
-// Config configures a Client. The built-in IRC client is M10; until then
-// Link is required.
+// Config configures a Client. Link and DownloadDir are required; every
+// other field has a documented default, and its zero value selects it.
+// Write Config literals with field names: fields may be added in a minor
+// release (docs/VERSIONING.md).
 type Config struct {
-	// Link is the library end of an IRC link (package link).
+	// Link is the library end of an IRC link (package link), whose host
+	// end is driven by the host's own IRC connection or by the built-in
+	// client. A link serves one Client.
 	Link *link.IrcLink
 	// Network names the IRC network in sidecars, so a partial is only
 	// resumed from the same network.
@@ -86,9 +90,14 @@ type Config struct {
 	// FileMode is the final file permission, default 0640.
 	FileMode os.FileMode
 
+	// Security is what offers the client accepts, default
+	// DefaultSecurityPolicy.
 	Security SecurityPolicy
+	// Timeouts are the transfer timers. Zero fields take their defaults.
 	Timeouts Timeouts
-	Retry    RetryPolicy // zero value means DefaultRetryPolicy
+	// Retry configures automatic retries. The zero value means
+	// DefaultRetryPolicy.
+	Retry RetryPolicy
 	// NoRetry disables retries: every failure is terminal.
 	NoRetry bool
 	// MinRate is the optional minimum rate, off by default.
@@ -107,7 +116,9 @@ type Config struct {
 	// XdccStyle is how XDCC requests are written, default "XDCC SEND #n".
 	XdccStyle proto.XdccStyle
 
-	// Limits caps concurrency. Zero fields take policy.DefaultLimits.
+	// MaxConcurrentTransfers caps the transfers that hold a slot at once.
+	// Zero means policy.DefaultLimitsConfig().MaxConcurrentTransfers; above
+	// policy.MaxConcurrentTransfers, NewClient fails.
 	MaxConcurrentTransfers int
 
 	// OfferRate limits the repeat offers a requested bot may send for a
@@ -181,7 +192,7 @@ func rateBytes(perSec uint64, window time.Duration) uint64 {
 func (c *Config) withDefaults() (Config, error) {
 	out := *c
 	if out.Link == nil {
-		return out, errors.New("xdcc: Config.Link is required until the built-in client (M10)")
+		return out, errors.New("xdcc: Config.Link is required")
 	}
 	if out.DownloadDir == "" {
 		return out, errors.New("xdcc: Config.DownloadDir is required")

@@ -467,7 +467,7 @@ func (s *soak) run(n *soakNet, sc soakScenario, content sim.Content) (string, er
 		if uint64(len(got)) != content.Size() || o.Completed.Size != content.Size() {
 			return "", fmt.Errorf("completed with %d bytes, offered %d", len(got), content.Size())
 		}
-		if sc.digest && (sha256.Sum256(got) != want || o.Completed.Integrity != IntegritySha256HostSupplied) {
+		if sc.digest && (sha256.Sum256(got) != want || o.Completed.Integrity != IntegritySHA256HostSupplied) {
 			return "", errors.New("completed with the wrong content")
 		}
 		if (sc.name == "clean" || sc.name == "flood" || sc.name == "resume") && sha256.Sum256(got) != want {

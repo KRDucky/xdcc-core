@@ -67,9 +67,9 @@ type IntegrityLevel = machine.IntegrityLevel
 
 const (
 	IntegritySizeOnly           = machine.IntegritySizeOnly
-	IntegrityCrc32Filename      = machine.IntegrityCrc32Filename
-	IntegrityMd5BotSupplied     = machine.IntegrityMd5BotSupplied
-	IntegritySha256HostSupplied = machine.IntegritySha256HostSupplied
+	IntegrityCRC32Filename      = machine.IntegrityCrc32Filename
+	IntegrityMD5BotSupplied     = machine.IntegrityMd5BotSupplied
+	IntegritySHA256HostSupplied = machine.IntegritySha256HostSupplied
 )
 
 // Publication is how far the final name is known to be durable. The zero
@@ -329,5 +329,38 @@ type ShutdownReport struct {
 	RecoveryBusy []PartialID          // a recovery job has not reached a stop check
 }
 
-// RecoveryReport is the latest finalisation recovery result.
-type RecoveryReport = store.RecoveryReport
+// RecoveryReport is the latest finalisation recovery result (§7.10):
+// what NewClient's recovery pass, and each later recovery job, found for
+// partials whose finalisation a crash interrupted.
+type RecoveryReport struct {
+	// Entries has one entry per partial that recovery found finalizing.
+	Entries []RecoveryEntry
+	// ScanErr is set when the download directory could not be scanned;
+	// nothing is concluded about its contents.
+	ScanErr error
+}
+
+// RecoveryEntry reports the recovery of one partial whose finalisation was
+// interrupted.
+type RecoveryEntry struct {
+	ID             PartialID  // the partial
+	FinalName      string     // the final name recorded in its sidecar
+	Held           HeldReason // why it is held for the host, or HeldNone
+	Published      bool       // the file is at FinalName
+	CleanupPending bool       // the partial's names or sidecar remain to be removed
+	Err            error      // why recovery could not finish, if it could not
+}
+
+// recoveryReport converts the store's report for hosts, leaving out the
+// internal recovery table row.
+func recoveryReport(r store.RecoveryReport) RecoveryReport {
+	out := RecoveryReport{ScanErr: r.ScanErr}
+	if r.Entries != nil {
+		out.Entries = make([]RecoveryEntry, len(r.Entries))
+	}
+	for i, e := range r.Entries {
+		out.Entries[i] = RecoveryEntry{ID: PartialID(e.Name), FinalName: e.Final, Held: e.Held,
+			Published: e.Published, CleanupPending: e.CleanupPending, Err: e.Err}
+	}
+	return out
+}

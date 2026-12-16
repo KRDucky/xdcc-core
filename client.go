@@ -39,7 +39,7 @@ type Client struct {
 	doneFIFO []TransferID
 	bots     map[string]*botGate
 	budget   *botBudget // per-bot retries (§7.8)
-	recovery RecoveryReport
+	recovery store.RecoveryReport
 
 	// Storage workers begun and not yet exited, so that a record handed
 	// off after the reconciler stopped is still closed (§6, "Shutdown").
@@ -272,9 +272,14 @@ func (c *Client) Partials(ctx context.Context) ([]PartialInfo, error) {
 func (c *Client) RecoveryReport() RecoveryReport {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	rep := c.recovery
-	rep.Entries = slices.Clone(rep.Entries)
-	return rep
+	return recoveryReport(c.recovery)
+}
+
+// recoveryEntries returns a copy of the store's recovery entries.
+func (c *Client) recoveryEntries() []store.RecoveryEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.recovery.Entries)
 }
 
 // ReconcileUnresolved gives each dormant reconciliation record one more

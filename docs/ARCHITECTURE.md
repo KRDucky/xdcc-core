@@ -858,8 +858,8 @@ These signals never contribute: bot notices, `Transfer Completed` text, EOF, ACK
 | Level | Guarantee | Applies to |
 |---|---|---|
 | **Structural completion** | The published file has exactly `Z` bytes, every byte was received in order on this protocol's accounting, nothing was overwritten, and no partial was published. | Every `Completed` |
-| **Content integrity against a trusted digest** | The file's bytes match a SHA-256 that the host obtained from a source it trusts. | Only `IntegritySha256HostSupplied` |
-| **Corruption check from an untrusted source** | Bot MD5 or a CRC32 in the filename matched. This detects accidental corruption, and a malicious sender can supply a matching value. | `IntegrityMd5BotSupplied`, `IntegrityCrc32Filename` |
+| **Content integrity against a trusted digest** | The file's bytes match a SHA-256 that the host obtained from a source it trusts. | Only `IntegritySHA256HostSupplied` |
+| **Corruption check from an untrusted source** | Bot MD5 or a CRC32 in the filename matched. This detects accidental corruption, and a malicious sender can supply a matching value. | `IntegrityMD5BotSupplied`, `IntegrityCRC32Filename` |
 
 **Undetectable under `SizeOnly`.** Without a digest, these end as `Completed` with `Integrity = SizeOnly`, by design and without any error:
 
@@ -1674,9 +1674,9 @@ type IntegrityLevel uint8
 
 const (
 	IntegritySizeOnly           IntegrityLevel = iota // structural only, same-length corruption is undetectable
-	IntegrityCrc32Filename                            // untrusted source, accidental corruption only
-	IntegrityMd5BotSupplied                           // untrusted source, accidental corruption only
-	IntegritySha256HostSupplied                       // trusted digest
+	IntegrityCRC32Filename                            // untrusted source, accidental corruption only
+	IntegrityMD5BotSupplied                           // untrusted source, accidental corruption only
+	IntegritySHA256HostSupplied                       // trusted digest
 )
 
 type Publication uint8
