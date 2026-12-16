@@ -14,6 +14,7 @@ Every protocol claim carries one of these tags.
 | **[V]** | Vendor documentation or changelog describing that vendor's own behaviour |
 | **[I]** | Observed in implementation source at a pinned commit. Proves that implementation only. |
 | **[M]** | Derived from an independent behavioural model in `docs/research/`. Not run against the real program. |
+| **[E]** | Observed by running the real program in a self-hosted experiment (E1, `E1_REPORT.md`). Proves the tested version and configuration only. |
 | **[?]** | Unverified. Must not be relied on until evidence exists. |
 
 "Documented" means [S] or [V]. "Convention" means [I] across several independent implementations. "Extension" means [I] or [V] in a subset of implementations.
@@ -472,7 +473,7 @@ iroffer's default config is automatic. `verify_acknowlede` in `src/dinoex_transf
 
 The heuristic is sound for a fresh transfer. It misfires when a 4-byte peer's first value is at or below the resume point, which happens in two cases.
 
-Results from the behavioural model `research/ack_behaviour_model.py` [M], for a 6 GiB file. The model encodes the behaviour described above, and its assumptions are listed in `research/README.md`.
+Results from the behavioural model `research/ack_behaviour_model.py` [M], for a 6 GiB file. The model encodes the behaviour described above, and its assumptions are listed in `research/README.md`. Experiment E1 ran every row against iroffer-dinoex 3.35 at the pinned commit, with a 6 GiB file, at least three times each [E]. All eleven rows matched: the bot's "forcing 64bit" log line matched the forced column, its debug log of the final ACK value matched the final-state column, and the time of its close matched the too-early column. One combination the table omits, resume at 5 GiB with 4-byte ACKs and an initial ACK, also behaved as the model predicts (`E1_REPORT.md`).
 
 | Case | Forced 8-byte | Final state correct | `lastack >= size` too early |
 |---|---|---|---|
@@ -493,24 +494,25 @@ These claims have different standing, and must stay separate:
 | Claim | Standing |
 |---|---|
 | iroffer-dinoex contains this first-ACK heuristic | **Source-derived [I]** at the pinned commit |
-| The heuristic misclassifies the rows in bold | **Modelled [M]**, from that source reading. Not observed on a running bot. |
+| The heuristic misclassifies the rows in bold | **Modelled [M]**, and **observed [E]** in every run of every bold row against iroffer-dinoex 3.35 |
 | A falsely high value makes the bot stop waiting for the final ACK | **Source reading [I]**. `t_flushed` runs in `WAITING`, so the send continues, but the bot then closes as soon as everything is queued. It closes with `shutdown(SHUT_RDWR)` then `close`. |
-| This causes real-world reset failures | **Unverified hypothesis [?]**, below |
+| The early close destroys tail data | **Observed [E]** against iroffer-dinoex 3.35, below |
+| This is the cause of the public reports | **Unverified [?]** |
 
-**Hypothesis, unconfirmed [?].** If unread ACK bytes sit in the bot's receive queue at close, the kernel may send RST, which can destroy tail data still in flight. That would fit reports of ">4 GiB fails in the last few bytes with connection reset" [X2], but fitting is not evidence. Nobody has established this cause, and the reports may have another explanation. Experiment E1 tests it on a self-hosted bot (`DEVELOPMENT_PLAN.md` §2).
+**Hypothesis, supported on the tested bot [E].** If unread ACK bytes sit in the bot's receive queue at close, the kernel sends RST, which can destroy tail data still in flight. E1 observed every step against iroffer-dinoex 3.35. In all 100 runs of the misclassified cells the bot closed with 12.6 KB to 4.6 MB of ACKs unread, and the close produced an RST. In 23 of 60 runs with a full-speed receiver, and 30 of 30 with a receiver reading at 200 MB/s, the receiver lost 0.3 to 2.4 MB at the end; in every lossy run the bytes missing equalled the bytes that never reached the wire. The bot logged "Transfer Completed" in every run, lossy or not. This fits reports of ">4 GiB fails in the last few bytes with connection reset" [X2], but it does not show that those reports have this cause; that stays [?].
 
 The sample config for iroffer says `mirc_dcc64` works only with mIRC 6.33+, and that XChat and irssi work only in 32-bit mode, which agrees with the table.
 
-### 11.4 Rule (provisional)
+### 11.4 Rule
 
-**This default is provisional.** It is a working assumption for the simulator and for design. It must not be frozen until experiment E1 has run and the owner has decided D9.
+**Decided (D9, 2026-12-15), from E1's evidence.** With 8-byte ACKs every iroffer cell completed, 120 of 120 runs, hash correct, closed with FIN. With 4-byte ACKs the bot closed early on every resume above 4 GiB, with an initial ACK, and whenever `mirc_dcc64` was set, even on default settings for the resume case, and the loss was silent. WeeChat 4.6.3 as sender, which frames in 4 bytes, completed 12 of 12 with 8-byte ACKs too. The rule is settled for design; compatibility with other senders stays open for M11 (Q1).
 
 | File size | Default ACK | Basis | Standing |
 |---|---|---|---|
 | `<= 0xFFFFFFFF` | 4 bytes | S4, every implementation read | Settled for design |
-| `> 0xFFFFFFFF` | 8 bytes | V2 rule, xdccJS agrees, correct in every modelled iroffer case | **Provisional** |
+| `> 0xFFFFFFFF` | 8 bytes | V2 rule, xdccJS agrees, correct in every modelled iroffer case, and in every E1 run against iroffer-dinoex 3.35 and WeeChat 4.6.3 [E] | **Decided (D9)** |
 
-No value is universally safe. 4-byte ACKs fail in modelled iroffer cases, and 8-byte ACKs are unproven against senders that frame in 4 bytes. By reading, irssi and HexChat should tolerate them, because low words arrive aligned and high words are ignored, but that has not been run. KVIrc as a sender may count high-word values as rollovers. This is Q1. Profiles can force a width.
+No value is universally safe. 4-byte ACKs fail against iroffer in the cases above, observed in E1. 8-byte ACKs are proven against one sender that frames in 4 bytes, WeeChat 4.6.3, and unproven against others. By reading, irssi and HexChat should tolerate them, because low words arrive aligned and high words are ignored, but that has not been run. KVIrc as a sender may count high-word values as rollovers. This is Q1. Profiles can force a width.
 
 Vendor documentation and simulated passes do not establish this rule for other software.
 

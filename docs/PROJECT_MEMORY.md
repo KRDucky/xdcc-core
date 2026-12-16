@@ -10,7 +10,7 @@ Current project state for contributors and agents. Keep this short and update it
 - **Platform scope (owner decision, 2026-11-03):** Linux only. Windows and macOS CI and support commitments are removed. Historical M0 to M2 results remain evidence for their revisions. Conservative filename sanitization is unchanged.
 - **Phase:** 0, research and design package delivered, and revised after independent review of nine findings in three rounds, plus one clarification. **Phase 0 is not closed.** It awaits owner review, and unresolved questions remain in `COMPATIBILITY.md` §5.
 - **Implementation:** M0, M1 and M2 are merged through PR #1, PR #2 and PR #3, reviewed, and passed post-merge CI. G0, merged through PR #6 at `63d7b01` with hosted CI green, reproduces M1 and M2 in Go packages `proto` and `policy`, checked against the Rust results with golden vectors. M3, the pure transfer state machines in `internal/machine`, is merged through PR #7 at `6a907f7` (`M3_REPORT.md`). M4, the simulated IRC server and XDCC bot in `internal/sim`, is on `m4-sim` (`M4_REPORT.md`). M5, storage in `internal/store`, is on `m5-store` (`M5_REPORT.md`). M6, the active download engine in the root package `xdcc` with the host boundary in `link`, is on `m6-engine` (`M6_REPORT.md`); its public API is a draft awaiting the owner's review. M7, resume and the first functional objective's acceptance tests, is on `m7-resume` (`M7_REPORT.md`). M8, passive DCC and IPv6, is on `m8-passive` (`M8_REPORT.md`), with the container and NAT guide in `ARCHITECTURE.md` §9.1. The built-in IRC client is not implemented. `docs/research/` remains research only.
-- **Gate:** on 2026-12-15 the owner authorised M3 to M11, M12 provisionally, and delegated design decisions. Merging when CI passes is also authorised. Tests against public IRC networks or third-party bots, and publication, still need the owner.
+- **Gate:** on 2026-12-15 the owner authorised M3 to M12 and E1, and delegated design decisions. Merging when CI passes is also authorised. Tests against public IRC networks or third-party bots, and publication, still need the owner.
 - **Repository:** M2 merged through PR #3 at merge commit `f73fe1ad9de78ff5756fb3aaaae0d4fd62b008e7`. Main CI run 41590039217 passed all seven jobs. See `M2_REPORT.md`. `dev/irc-lab/` is the owner's Docker lab: it is not part of any milestone, so stage files selectively.
 - **Local machine:** Go 1.27.5 is in `/usr/local/go/bin`; an older Go earlier on `PATH` must not be used. Rust tools under `~/.cargo` are no longer needed.
 - **Security contact:** D8 resolved by owner on 2026-10-31: `sec.krd.hub@proton.me`, documented in root `SECURITY.md`.
@@ -25,7 +25,7 @@ Current project state for contributors and agents. Keep this short and update it
 - Keep workspace complexity low.
 - Milestones are small and independently reviewable.
 - Do not claim universal compatibility from vendor documentation or simulated results.
-- The ACK default above `u32::MAX` stays provisional until E1 and D9.
+- The ACK default above `math.MaxUint32` is 8 bytes, decided as D9 from E1. Compatibility beyond E1's tested versions is not claimed.
 
 ## Document map
 
@@ -104,11 +104,11 @@ The Rust crates had `publish = false`; the Go module has no tagged version. Othe
 | D6 | mIRC testing | Buy or license a Windows test setup, or accept mIRC as vendor-doc-only | Cost |
 | D7 | Passive source check | `WarnOnly` default | Trades passive interop for inbound safety |
 | D8 | Security contact | **Resolved:** owner supplied `sec.krd.hub@proton.me` on 2026-10-31 | Recorded in root SECURITY.md |
-| D9 | Default ACK width above 4 GiB | **Provisional:** 8 bytes, per mIRC's rule and the model. Decide from E1 evidence, before M9 closes and before the API freeze. | Unproven on live senders. No value is universally safe. |
+| D9 | Default ACK width above 4 GiB | **Decided 2026-12-15:** 8 bytes, from E1. Against iroffer-dinoex 3.35, 8-byte ACKs completed in every run, and 4-byte ACKs lost tail data silently on resume above 4 GiB, with an initial ACK, or with `mirc_dcc64` set. WeeChat 4.6.3 as sender tolerated 8-byte ACKs. Decided under the owner's delegation of design decisions. | Unproven on other senders (Q1, M11). No value is universally safe. |
 | D10 | Default overlap on resume | 64 KiB verify | Slight re-download in exchange for detection |
 | D11 | Crate name | Confirm `xdcc-core`, and check crates.io availability at M0 | Publishing is effectively permanent |
 | D12 | Project scope | Receiver only for v0.1 | Excludes bot features |
-| D13 | E1 authorisation | Approve a self-hosted, isolated ACK experiment with a research probe and generated data | Installs third-party software, needs test infrastructure, and adds a research tool |
+| D13 | E1 authorisation | **Approved by the owner 2026-12-15; E1 ran the same day.** Approve a self-hosted, isolated ACK experiment with a research probe and generated data | Installs third-party software, needs test infrastructure, and adds a research tool |
 | D14 | Research artifact licensing | Keep `docs/research/` in the repository as independent models. Have counsel review if D1 changes the licence or a release ships these files. | iroffer-dinoex is GPL-2.0-only. The models were written after reading its source. This is a risk call, not legal advice. |
 | D15 | Durability claims | Linux-only power-loss claims, for L3-tested filesystems. Process-crash wording elsewhere. No physical power-cut testing. | Sets what users may be promised, and needs a privileged test runner |
 | D16 | Parser strictness | Refuse legacy multi-word unquoted names, signed numbers, and nonzero-port-plus-token offers | Unknown interop cost until Q9 and Q18 have evidence |
@@ -124,6 +124,8 @@ M9, large files and fault hardening (`DEVELOPMENT_PLAN.md` M9), on top of M8. It
 
 | Date | Change |
 |---|---|
+| 2026-12-16 | PRs #9–#12 (M5–M8) merged after three Graphify review rounds; round-three findings go to a follow-up PR before M9. |
+| 2026-12-15 | E1 run against iroffer-dinoex 3.35 and WeeChat 4.6.3 in isolated Docker, with `E1_REPORT.md` and its tools under `docs/research/e1/`. PROTOCOL_SPEC §11.3 confirmed [E], the RST hypothesis (Q2) supported on the tested bot, and D9 decided: 8-byte ACKs above 4 GiB. |
 | 2026-12-15 | M8 implemented on `m8-passive`, with `M8_REPORT.md`: `PassivePolicy` (off by default), one listener per attempt that accepts once, source check, passive resume with the token, `ListenFailed` for port exhaustion, IPv6 active and passive, and the container and NAT guide (ARCHITECTURE §9.1). Graphify's fifth review of PR #8 fixed, and three simulator test flakes found by CI. |
 | 2026-12-15 | M7 implemented on `m7-resume`, with `M7_REPORT.md`: resume policy (auto, never, ask), host decisions for held partials, restart after a missed ACCEPT, and the §4 acceptance tests at the plan's counts (`XDCC_ACCEPTANCE=1`, recorded run in the report). Bugs found and fixed: a retry loop against senders without RESUME, and Shutdown waiting for ever on a second wait. Graphify's third and fourth reviews of PR #8 fixed. |
 | 2026-12-15 | M6 implemented in the root package and `link` on `m6-engine`, with `M6_REPORT.md`. The engine lives in the root package, not `internal/engine` (ARCHITECTURE §3). Five bugs found by the M6 tests and fixed, among them a worker/task deadlock and a dropped record after a panic during F2. Graphify's second review of PR #8 (15 findings, 10 visible) fixed, and a FIN/RST flake in the simulator. |

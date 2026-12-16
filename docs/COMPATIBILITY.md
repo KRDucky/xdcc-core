@@ -20,7 +20,7 @@ Key: ✓ supported in source, ✗ absent or not representable, ~ partial or cond
 | Passive resume | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✗ | M8 |
 | IPv6 address | ✓ | ~ | ✓ | ✗ | ? | ✓ | ~ passive alpha | ? | M8 |
 | 4-byte ACK | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ~ optional | M6 |
-| 8-byte ACK | ✓ auto or configured | ✓ size > 32 bits | ✗ | ✗ | ✗ | ~ off by default | ✓ size > 32 bits | ? | M9, provisional pending E1 |
+| 8-byte ACK | ✓ auto or configured | ✓ size > 32 bits | ✗ | ✗ | ✗ | ~ off by default | ✓ size > 32 bits | ? | M9; default above 4 GiB decided (D9) from E1 |
 | Sends ACK before data on resume | n/a | ? | no | no | ? | **yes** | no | n/a | **Forbidden** |
 | Runs ahead of ACKs | ✓ | ✓ 6.33+ | ? | ✓ fast send | ✓ fast send | ✓ option | n/a | n/a | Tolerated |
 | Stores partial as temp name | n/a | ? | ? | no | ✓ optional | ? | ? | no | ✓ M5 |
@@ -35,7 +35,7 @@ Unknown-heavy columns are not a reason to assume support. "mIRC" is vendor docum
 | Capability | State |
 |---|---|
 | Simulated bot: standard, iroffer-like, mIRC-like | Target for M7 to M9 |
-| Self-hosted ACK behaviour, exact tested versions only | E1, narrow experiment |
+| Self-hosted ACK behaviour, exact tested versions only | E1 done: iroffer-dinoex 3.35 as bot, WeeChat 4.6.3 as sender (`E1_REPORT.md`) |
 | Live iroffer-dinoex, self-hosted, full feature set | Target for M11 |
 | Other bot software | Unknown until evidence exists |
 | Public networks | Unknown until evidence exists |
@@ -51,7 +51,7 @@ Ranked by severity, then frequency as a reasonable judgment from the evidence. F
 | R1 | Reporting success from a short file, typically EOF at end of stream, a notice, or an ACK. Size in the offer is untrusted, and `S4` says the receiver cannot know completion without it. | S1 | M | Local byte accounting with size required, and overrun detection. `ARCHITECTURE.md` §7.5. |
 | R2 | Resume against different file content. Same name, new content, or a changed pack. DCC has no content identity. Overlap sees only the join, so a change elsewhere needs a trusted digest. | S1 | M | Sidecar identity, overlap verification, trusted digest |
 | R3 | Resume from a tail that was not durable. After power loss a partial may be longer than its valid data. mIRC's 8192-byte chop exists for this reason [V2]. | S1 | M | Ordered checkpoint protocol, cut the untrusted tail at first new write |
-| R4 | ACK width mismatch above 4 GiB. Modelled to cause bot-side premature close or a stall. iroffer cases in `PROTOCOL_SPEC.md` §11.3 [M]. Not yet observed live. | S2 | H | Provisional width rule, no initial ACK, profiles, resume on short close, E1 |
+| R4 | ACK width mismatch above 4 GiB. With 4-byte ACKs, iroffer-dinoex 3.35 closed before the final ACK in every misclassified case of `PROTOCOL_SPEC.md` §11.3, and the resulting RST silently lost up to 2.4 MB of tail data while the bot reported success [E1]. 8-byte ACKs completed in every run. | S2 | H | 8-byte default above 4 GiB (D9), no initial ACK, profiles, local completion proof, resume on short close |
 | R5 | Filename parsing or echo errors. Bad RESUME match, wrong name on disk, or a malformed offer reinterpreted as another shape. Includes spaces, quotes, non-UTF-8. | S2 | M | Deterministic parser with no fallback, `wire_name` and `safe_name` separation |
 | R6 | Resume offset mismatch: ACCEPT carries another position, or position equals size and no ACCEPT arrives. | S2 | L | Exact match. Equal-size path. Timer. |
 | R7 | Passive connection failure: wrong advertised address, closed port, NAT. Containers in bridge mode have a non-routable address. | S2 | M | Explicit `advertise_addr` and port range. No IP guessing. Clear errors. Active preferred. |
@@ -80,7 +80,7 @@ A profile is data, not code paths. It sets only the values below.
 | Setting | `standard` (default) | `iroffer-dinoex` | `mirc-like` | `strict` |
 |---|---|---|---|---|
 | Request form | `XDCC SEND #n` | same | same | same |
-| ACK width above 32 bits, provisional (D9) | 8 | 8 | 8 | 8 |
+| ACK width above 32 bits (D9) | 8 | 8 | 8 | 8 |
 | Overlap bytes | 64 KiB | 64 KiB | 64 KiB | 64 KiB |
 | Accept nick aliases | off | off | off | off |
 | Legacy offer without size | refuse | refuse | refuse | refuse |
@@ -109,8 +109,8 @@ Phase 0 is **not** closed on these. None can be settled by reading alone. The "S
 
 | ID | Priority | Question | How to resolve | Stage |
 |---|---|---|---|---|
-| Q1 | High | Do live bots behave correctly with 8-byte ACKs above 4 GiB, and do 4-byte-only senders tolerate them? | Self-hosted iroffer, and each client as sender, with 5 GiB files | E1, then M11 |
-| Q2 | High | Is the RST hypothesis for last-bytes failures true? This is unverified, and separate from the source-derived heuristic finding. | Capture with `mirc_dcc64` set and a 4-byte client | E1 |
+| Q1 | High | Do live bots behave correctly with 8-byte ACKs above 4 GiB, and do 4-byte-only senders tolerate them? **Partly answered by E1:** yes for iroffer-dinoex 3.35 and for WeeChat 4.6.3 as sender. Other senders open. | Self-hosted iroffer, and each client as sender, with 5 GiB files | E1 (done), then M11 for irssi, HexChat, KVIrc, mIRC |
+| Q2 | High | Is the RST hypothesis for last-bytes failures true? **Supported by E1** for iroffer-dinoex 3.35: every step observed (`E1_REPORT.md`). Whether the public reports have this cause stays open. | Capture with `mirc_dcc64` set and a 4-byte client | E1 (done) |
 | Q3 | High | What bot software is deployed now, and at what share? | Owner decision on a passive CTCP VERSION survey, if permissible | M11 |
 | Q4 | High | Which active-versus-passive ratio do real bots use? | Same survey, by offer shape only | M11 |
 | Q5 | Medium | Do non-iroffer bots accept `#n`, lowercase, and CTCP request forms? | Interop | M11 |

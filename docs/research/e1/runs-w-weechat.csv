@@ -1,0 +1,13 @@
+date_utc,sender,cell,start,ack_width,run,nick,bytes_received,expected_bytes,tail_missing,sha256_ok,probe_end,bot_close,close_order,bot_stream_missing_on_wire,probe_ack_bytes_written,sender_tcp_acked_probe_bytes,sender_messages,seconds,result
+2026-12-15T21:54:30Z,weechat-headless 4.6.3-1 (Debian trixie),resume5G/w4,5368709120,4,1,w1c2,1073741824,1073741824,0,1,FIN,FIN,bot closed after the final ACK,0,16432,16433,,2.82,complete
+2026-12-15T21:54:59Z,weechat-headless 4.6.3-1 (Debian trixie),fresh/w8,0,8,1,w1c1,6442450944,6442450944,0,1,FIN,FIN,bot closed after the final ACK,0,196656,196657,,5.585,complete
+2026-12-15T21:55:29Z,weechat-headless 4.6.3-1 (Debian trixie),fresh/w4,0,4,1,w1c0,6442450944,6442450944,0,1,FIN,FIN,bot closed after the final ACK,0,98352,98353,,5.349,complete
+2026-12-15T21:55:59Z,weechat-headless 4.6.3-1 (Debian trixie),resume5G/w8,5368709120,8,1,w1c3,1073741824,1073741824,0,1,FIN,FIN,bot closed after the final ACK,0,32840,32841,,3.285,complete
+2026-12-15T21:56:29Z,weechat-headless 4.6.3-1 (Debian trixie),resume5G/w8,5368709120,8,2,w2c3,1073741824,1073741824,0,1,FIN,FIN,bot closed after the final ACK,0,32856,32857,,2.604,complete
+2026-12-15T21:56:58Z,weechat-headless 4.6.3-1 (Debian trixie),fresh/w8,0,8,2,w2c1,6442450944,6442450944,0,1,FIN,FIN,bot closed after the final ACK,0,196736,196737,,5.605,complete
+2026-12-15T21:57:28Z,weechat-headless 4.6.3-1 (Debian trixie),fresh/w4,0,4,2,w2c0,6442450944,6442450944,0,1,FIN,FIN,bot closed after the final ACK,0,98332,98333,,5.355,complete
+2026-12-15T21:57:58Z,weechat-headless 4.6.3-1 (Debian trixie),resume5G/w4,5368709120,4,2,w2c2,1073741824,1073741824,0,1,FIN,FIN,bot closed after the final ACK,0,16428,16429,,3.304,complete
+2026-12-15T21:58:28Z,weechat-headless 4.6.3-1 (Debian trixie),fresh/w4,0,4,3,w3c0,6442450944,6442450944,0,1,FIN,FIN,bot closed after the final ACK,0,98340,98341,,5.651,complete
+2026-12-15T21:58:58Z,weechat-headless 4.6.3-1 (Debian trixie),fresh/w8,0,8,3,w3c1,6442450944,6442450944,0,1,FIN,FIN,bot closed after the final ACK,0,196720,196721,,5.25,complete
+2026-12-15T21:59:28Z,weechat-headless 4.6.3-1 (Debian trixie),resume5G/w4,5368709120,4,3,w3c2,1073741824,1073741824,0,1,FIN,FIN,bot closed after the final ACK,0,16416,16417,,3.383,complete
+2026-12-15T21:59:58Z,weechat-headless 4.6.3-1 (Debian trixie),resume5G/w8,5368709120,8,3,w3c3,1073741824,1073741824,0,1,FIN,FIN,bot closed after the final ACK,0,32864,32865,,2.625,complete

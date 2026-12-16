@@ -56,7 +56,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete check list.
 - [Go port: plan, conventions, differences](docs/GO_PORT.md)
 - [Project status and decisions](docs/PROJECT_MEMORY.md)
 
-Implementation authorization covers M0 to M11 and G0, with M12 provisional.
+Implementation authorization covers M0 to M12 and G0. E1 ran on 2026-12-15 (`docs/E1_REPORT.md`).
 Publication requires separate authorization.
 
 Licensed under the GNU General Public License, version 3 or (at your option)

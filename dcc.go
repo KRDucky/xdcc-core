@@ -38,7 +38,7 @@ func readLoop(conn net.Conn, out chan<- readResult, end <-chan struct{}) {
 // it starts, and never stalls the read path.
 type ackWriter struct {
 	conn   net.Conn
-	wide   bool // 8-byte ACKs (§11.4, provisional)
+	wide   bool // 8-byte ACKs (§11.4, D9)
 	mu     sync.Mutex
 	pos    uint64
 	sent   uint64

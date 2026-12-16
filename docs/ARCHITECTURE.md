@@ -1258,7 +1258,7 @@ Everything below is a proposal, except §8.3, which is implemented. Names may ch
 | `link.IrcLink`, `HostLink`, `InboundTx`, `OutboundRx`, `LinkEvent` | Built-in client internals |
 | `proto.DccMessage`, `proto.DccOffer`, `proto.XdccCommand`, parse functions | Line-buffer details |
 
-Adding a constant to an exported enum type, or a field to an exported struct, is allowed in a minor release. So host code gives every `switch` over a library enum a `default` case, and writes struct literals with field names. Inside the library, switches stay exhaustive (GO_PORT.md §3). The ACK default is frozen only after E1 and decision D9.
+Adding a constant to an exported enum type, or a field to an exported struct, is allowed in a minor release. So host code gives every `switch` over a library enum a `default` case, and writes struct literals with field names. Inside the library, switches stay exhaustive (GO_PORT.md §3). The ACK default was decided after E1, as D9: 8 bytes above 4 GiB.
 
 **Versions.** The module is at v0. Go's module rules make no compatibility promise for v0, and `go get -u` will move a host to a newer v0 minor, so the project states its own: within a v0 minor (for example v0.1.x), nothing in the "Stable" column is removed or changed incompatibly, and a breaking change waits for the next minor and is listed in the changelog. From v1, at or after M10, Go's import compatibility rule applies, and a later break needs a new module path ending in `/v2`. Packages under `internal/` are not API. **Proposal, needs review:** CI compares the exported API with the last tag using `gorelease` (`golang.org/x/exp/cmd/gorelease`) or `apidiff` (`golang.org/x/exp/cmd/apidiff`), and fails on an undeclared incompatible change.
 
@@ -1777,7 +1777,7 @@ type BotProfile struct {
 type AckPolicy uint8
 
 const (
-	AckAuto AckPolicy = iota // 4 bytes up to math.MaxUint32, 8 bytes above (provisional, see D9)
+	AckAuto AckPolicy = iota // 4 bytes up to math.MaxUint32, 8 bytes above (D9)
 	AckAlways32
 	AckAlways64
 	AckNone // for TSEND, later milestone
