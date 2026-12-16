@@ -300,20 +300,20 @@ func TestRepeatedF2InRecovery(t *testing.T) {
 	}{
 		{"same after an error that acted", []Failpoint{{Step: StepF2Rename, Mode: FailAfter, Err: syscall.EIO}}, nil,
 			func(t *testing.T, e *env, en RecoveryEntry) {
-				if !en.Published || e.exists("c.bin.xdccmeta") {
+				if en.Row != RowRepublish || !en.Published || e.exists("c.bin.xdccmeta") {
 					t.Fatalf("%+v", en)
 				}
 			}},
 		{"absent", []Failpoint{{Step: StepF2Rename, Mode: FailBefore, Err: syscall.EIO}}, nil,
 			func(t *testing.T, e *env, en RecoveryEntry) {
-				if en.Published || en.Held != HeldNone || !e.exists("c.bin.xdccmeta") || !e.exists("c.bin.xdccpart") {
+				if en.Row != RowRepublish || en.Published || en.Held != HeldNone || !e.exists("c.bin.xdccmeta") || !e.exists("c.bin.xdccpart") {
 					t.Fatalf("%+v", en)
 				}
 			}},
 		{"indeterminate", []Failpoint{{Step: StepF2Rename, Mode: FailBefore, Err: syscall.EIO},
 			{Step: StepLookupFinal, Mode: FailBefore, Err: syscall.EIO, Skip: 1}}, nil,
 			func(t *testing.T, e *env, en RecoveryEntry) {
-				if en.Held != HeldPublicationUnknown || !e.exists("c.bin.xdccmeta") {
+				if en.Row != RowUnknown || en.Held != HeldPublicationUnknown || !e.exists("c.bin.xdccmeta") {
 					t.Fatalf("%+v", en)
 				}
 			}},
@@ -326,7 +326,7 @@ func TestRepeatedF2InRecovery(t *testing.T) {
 				e.arm(f)
 			}
 			rep := e.s.Recover()
-			if len(rep.Entries) != 1 || rep.Entries[0].Row != RowRepublish {
+			if len(rep.Entries) != 1 {
 				t.Fatalf("%+v", rep)
 			}
 			c.check(t, e, rep.Entries[0])

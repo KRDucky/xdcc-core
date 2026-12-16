@@ -144,6 +144,7 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 		lockName = final
 	}
 	var lockErr error
+	var lockedInfo fileInfo // the locked file, when lockErr is nil and P was looked up
 	if !p.failed() {
 		// O_NONBLOCK: a FIFO planted at the name must not block the open.
 		f, err := s.fs.open(stepCount, lockName, os.O_RDONLY|unix.O_NONBLOCK, 0)
@@ -161,10 +162,28 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 				return e, true
 			}
 			defer f.Close()
+			if lockedInfo, err = fstat(f); err != nil {
+				e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, err
+				return e, true
+			}
 		}
 		p = s.fs.stat(StepLookupPartial, partial) // lookups made after taking the lock
 	}
 	n := s.fs.stat(StepLookupFinal, final)
+	// The lock covers the file it was taken on, not the name. The file every
+	// row acts on is P, or N when P is absent; if that name now holds
+	// another file, the name changed after the open, so another actor is at
+	// work, and this pass leaves it as it leaves a locked one.
+	if !p.failed() && lockErr == nil {
+		on := n
+		if p.present {
+			on = p
+		}
+		if on.present && !on.info.sameFile(lockedInfo) {
+			e.Held = HeldBusy
+			return e, true
+		}
+	}
 	// locked reports whether this pass holds the lock, so it may act. Without
 	// it the entry is row 6 with the open error, and nothing is changed.
 	locked := func() bool {
@@ -267,13 +286,22 @@ func (s *Store) republish(e *RecoveryEntry, sc Sidecar, id identity, haveID bool
 			return
 		}
 		n := s.fs.stat(StepLookupFinal, e.Final)
+		if !n.present {
+			// Published, but N cannot be checked: the sidecar is kept, and
+			// the next recovery sees row 2.
+			e.Published, e.CleanupPending, e.Err = true, true, n.err
+			if n.absent {
+				e.Err = errors.New("published file is gone")
+			}
+			return
+		}
 		s.finishPublished(e, n.info, sc)
 	case ProbeAbsent:
 		e.Err = err // stop: the sidecar is kept, the next recovery sees row 1
 	case ProbeDifferent:
-		e.Held, e.Err = HeldFinalConflict, err
+		e.Row, e.Held, e.Err = RowConflict, HeldFinalConflict, err // as row 4
 	default:
-		e.Held, e.Err = HeldPublicationUnknown, err // stop, with no cleanup
+		e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, err // as row 6: stop, with no cleanup
 	}
 }
 

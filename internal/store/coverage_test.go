@@ -342,3 +342,62 @@ func TestRestartFinalizingMeanwhile(t *testing.T) {
 		t.Fatalf("a refused restart changed files: %v", names(e.listing()))
 	}
 }
+
+// TestRestartRacesCreate: Restart of a name with no partial must not remove
+// the sidecar of a transfer created meanwhile. A create writes its first
+// sidecar while it holds the new partial's lock, so Restart claims the name
+// the same way before it reads or removes a sidecar, and the create is held
+// busy instead.
+func TestRestartRacesCreate(t *testing.T) {
+	e := newEnv(t)
+	release, entered := make(chan struct{}), make(chan struct{})
+	e.arm(Failpoint{Step: StepReadSidecar, Mode: FailBlock, Times: 1, Release: release, Entered: entered})
+	done := make(chan error, 1)
+	go func() { done <- e.s.Restart(safe(t, "r.bin")) }()
+	<-entered
+	w, _, err := e.s.Begin(e.req("r.bin", 1000), &Shared{})
+	close(release)
+	rerr := <-done
+	if err == nil {
+		close(w.Jobs())
+		<-w.Exited()
+		if !e.exists("r.bin.xdccpart") || !e.exists("r.bin.xdccmeta") {
+			t.Fatalf("restart (%v) removed a live transfer's files: %v", rerr, names(e.listing()))
+		}
+		return
+	}
+	if HeldOf(err) != HeldBusy {
+		t.Fatalf("begin during restart: %v", err)
+	}
+	noErr(t, rerr)
+	if l := e.listing(); len(l) != 0 {
+		t.Fatalf("restart left %v", names(l))
+	}
+}
+
+// TestRestartClaimRefused: when the name cannot be claimed, Restart changes
+// nothing; a sidecar alone stays for a later restart.
+func TestRestartClaimRefused(t *testing.T) {
+	e := newEnv(t)
+	e.write("s.bin.xdccmeta", []byte("{}"))
+	e.arm(Failpoint{Step: StepCreate, Mode: FailBefore, Err: syscall.EEXIST, Times: 1})
+	if err := e.s.Restart(safe(t, "s.bin")); HeldOf(err) != HeldBusy {
+		t.Fatalf("created meanwhile: %v", err)
+	}
+	e.arm(Failpoint{Step: StepLock, Mode: FailBefore, Err: syscall.EIO, Times: 1})
+	if err := e.s.Restart(safe(t, "s.bin")); KindOf(err) != KindIO {
+		t.Fatalf("lock failed: %v", err)
+	}
+	if got := names(e.listing()); len(got) != 1 || got[0] != "s.bin.xdccmeta" {
+		t.Fatalf("a refused restart changed files: %v", got)
+	}
+	// Busy: a request that opened the empty claim locked it first. The
+	// claim is that request's now and stays, as does the sidecar.
+	e.arm(Failpoint{Step: StepLock, Mode: FailBefore, Err: syscall.EWOULDBLOCK, Times: 1})
+	if err := e.s.Restart(safe(t, "s.bin")); HeldOf(err) != HeldBusy {
+		t.Fatalf("claim adopted meanwhile: %v", err)
+	}
+	if got := names(e.listing()); len(got) != 2 || len(e.read("s.bin.xdccpart")) != 0 {
+		t.Fatalf("adopted claim: %v", got)
+	}
+}

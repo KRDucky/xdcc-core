@@ -498,7 +498,8 @@ func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPre
 // anything that is not a regular file we own with one link. It reads the
 // sidecar while it holds the partial's lock, so a finalisation recorded
 // before the lock is seen, and deletes the partial only if the name still
-// holds the file it locked.
+// holds the file it locked. With no partial it claims the name first, as a
+// create does (restartMissing).
 //
 // The last check and the unlink are two calls by name: Linux has no unlink
 // by descriptor. A local actor that renames another file onto the name
@@ -542,10 +543,7 @@ func (s *Store) Restart(name policy.SafeName) error {
 	switch {
 	case err == nil:
 	case isNotExist(err):
-		if err := checkSidecar(); err != nil {
-			return err
-		}
-		return removeSidecar() // a sidecar alone: nothing to keep
+		return s.restartMissing(base, checkSidecar)
 	case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EISDIR):
 		return held("restart", HeldNotRegular)
 	default:
@@ -581,4 +579,58 @@ func (s *Store) Restart(name policy.SafeName) error {
 		return ioError("restart", err)
 	}
 	return removeSidecar()
+}
+
+// restartMissing is Restart with no partial: a sidecar alone, or nothing. A
+// create writes its first sidecar while it holds the new partial's lock, so
+// a sidecar read or removed without that lock may already be a new
+// transfer's. Restart claims the name the same way, with an empty partial
+// of its own, exclusively created and locked; a create meanwhile then finds
+// the name taken and is held busy. The claim is removed last, so a crash
+// leaves at worst an empty partial with or without the sidecar: held as
+// Orphan, or as a resume from zero, as a crash during creation would.
+func (s *Store) restartMissing(base string, checkSidecar func() error) error {
+	claim, err := s.fs.open(StepCreate, base+suffixPartial, os.O_RDWR|os.O_CREATE|os.O_EXCL, partialMode)
+	switch {
+	case errors.Is(err, unix.EEXIST):
+		return held("restart", HeldBusy) // a partial was created meanwhile
+	case err != nil:
+		return ioError("restart", err)
+	}
+	defer claim.Close()
+	info, err := fstat(claim)
+	if err != nil {
+		return ioError("restart", err) // without its identity the claim cannot be removed safely
+	}
+	if err := s.fs.lock(claim); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			// A request that found the empty partial holds it now; with
+			// the sidecar's offset 0 it may resume it. It is no longer ours.
+			return held("restart", HeldBusy)
+		}
+		if !errors.Is(err, errCrash) {
+			s.removeCreated(base, info)
+		}
+		return ioError("restart", err)
+	}
+	if err := checkSidecar(); err != nil {
+		s.removeCreated(base, info)
+		return err
+	}
+	// The sidecar, and a temporary one a crash left between CP3 and CP5.
+	for _, n := range []string{base + suffixSidecar, base + suffixTemp} {
+		if err := s.fs.unlink(stepCount, n); err != nil && !isNotExist(err) {
+			s.removeCreated(base, info)
+			return ioError("restart", err)
+		}
+	}
+	if l := s.fs.stat(stepCount, base+suffixPartial); l.present && l.info.sameFile(info) {
+		if err := s.fs.unlink(stepCount, base+suffixPartial); err != nil && !isNotExist(err) {
+			return ioError("restart", err)
+		}
+	}
+	if _, err := s.fs.syncDir(stepCount); err != nil {
+		return ioError("restart", err)
+	}
+	return nil
 }
