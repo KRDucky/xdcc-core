@@ -71,9 +71,9 @@ type IntegrityLevel = machine.IntegrityLevel
 
 const (
 	IntegritySizeOnly           = machine.IntegritySizeOnly           // the size matched; same-length corruption goes undetected
-	IntegrityCRC32Filename      = machine.IntegrityCrc32Filename      // a CRC32 in the bot's filename matched: accidental corruption only
-	IntegrityMD5BotSupplied     = machine.IntegrityMd5BotSupplied     // an MD5 the bot sent matched: accidental corruption only
-	IntegritySHA256HostSupplied = machine.IntegritySha256HostSupplied // the host's trusted SHA-256 matched
+	IntegrityCRC32Filename      = machine.IntegrityCRC32Filename      // a CRC32 in the bot's filename matched: accidental corruption only
+	IntegrityMD5BotSupplied     = machine.IntegrityMD5BotSupplied     // an MD5 the bot sent matched: accidental corruption only
+	IntegritySHA256HostSupplied = machine.IntegritySHA256HostSupplied // the host's trusted SHA-256 matched
 )
 
 // Publication is how far the final name is known to be durable. The zero

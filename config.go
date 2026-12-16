@@ -113,8 +113,8 @@ type Config struct {
 	// request.
 	Ack AckPolicy
 
-	// XdccStyle is how XDCC requests are written, default "XDCC SEND #n".
-	XdccStyle proto.XdccStyle
+	// XDCCStyle is how XDCC requests are written, default "XDCC SEND #n".
+	XDCCStyle proto.XDCCStyle
 
 	// MaxConcurrentTransfers caps the transfers that hold a slot at once.
 	// Zero means policy.DefaultLimitsConfig().MaxConcurrentTransfers; above

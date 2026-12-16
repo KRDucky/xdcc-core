@@ -62,7 +62,7 @@ Per package:
   GD-2. The rate limiter's test hook and the limiter itself are public, though
   only the root package uses them (proposal P7).
 - **`proto`.** Well documented already (seven gaps). It uses mixed-case
-  initialisms throughout (`IrcMessage`, `Ctcp`, `DccOffer`, `XdccStyle`),
+  initialisms throughout (`IRCMessage`, `CTCP`, `DCCOffer`, `XDCCStyle`),
   consistently, but not as Go spells them (proposal P2). Much of it exists for
   the built-in client and the tests (proposal P8).
 
@@ -79,7 +79,7 @@ inconsistency, `PartialInfo.Unsized` beside `Event.SizeUnknown`, is fixed.
 | `link.LinkConfig`, `link.LinkEvent`, `link.LinkEventKind`, `link.LinkEpoch`, `link.LinkDownReason` | `link.Config`, `link.Event`, `link.EventKind`, `link.Epoch`, `link.DownReason` | The package name already says "link" (Effective Go, "Package names"; Code Review Comments, "Package Names"). |
 | `link.ErrLinkClosed` | `link.ErrClosed` | Same, and as `net.ErrClosed`. |
 | `RecoveryReport = store.RecoveryReport` (alias), entries `[]store.RecoveryEntry` with `Row store.Row` | `RecoveryReport{Entries []RecoveryEntry; ScanErr error}`, `RecoveryEntry{ID PartialID; FinalName string; Held; Published; CleanupPending; Err}` | The alias exposed an internal type whose `Row` field has a type no host can name, and the recovery table's row number, an implementation detail. Names follow `PartialInfo.ID` and `UnresolvedTransfer.FinalName`. |
-| `IntegrityCrc32Filename`, `IntegrityMd5BotSupplied`, `IntegritySha256HostSupplied` | `IntegrityCRC32Filename`, `IntegrityMD5BotSupplied`, `IntegritySHA256HostSupplied` | Initialisms in one case (Code Review Comments, "Initialisms"), as `WithExpectedSHA256` in the same package already was. Only the root names change. |
+| `IntegrityCRC32Filename`, `IntegrityMD5BotSupplied`, `IntegritySHA256HostSupplied` | `IntegrityCRC32Filename`, `IntegrityMD5BotSupplied`, `IntegritySHA256HostSupplied` | Initialisms in one case (Code Review Comments, "Initialisms"), as `WithExpectedSHA256` in the same package already was. Only the root names change. |
 | `PartialInfo.Unsized` | `PartialInfo.SizeUnknown` | The same fact had two names in M9's additions; `Event.SizeUnknown` and `SecurityPolicy.AllowUnknownSize` already used this one. |
 | `proto.ErrUnsupportedCaseMapping` of unexported type `errUnsupportedCaseMapping` | type `error`, from `errors.New` | An exported variable of an unexported type; changing that type later would be an incompatible change. Text and comparisons unchanged. |
 | `NewClient(ctx, cfg)` ignored `ctx` | An ended `ctx` returns its error before anything is opened | A parameter must do what the API implies. Now as `Request` and `Partials`: `ctx` bounds the call only. Test `TestNewClientCancelled`. |
@@ -109,9 +109,9 @@ the API change M10 makes so far:
 xdcc
 Incompatible changes:
 - (*Client).RecoveryReport: changed from func() RecoveryReport to func() RecoveryReport
-- IntegrityCrc32Filename: removed
-- IntegrityMd5BotSupplied: removed
-- IntegritySha256HostSupplied: removed
+- IntegrityCRC32Filename: removed
+- IntegrityMD5BotSupplied: removed
+- IntegritySHA256HostSupplied: removed
 - PartialInfo.Unsized: removed
 - RecoveryReport: changed from .../internal/store.RecoveryReport to RecoveryReport
 Compatible changes:
@@ -207,9 +207,9 @@ grows after `v0.1.0-rc.1`.
    `IrcLink` opaque. Not done now because the built-in client's tests may
    drive that side while it is being written. **Recommended before the rc.**
 2. **P2. Go initialisms across `proto`, `link` and the root.** `IRC`, `CTCP`,
-   `DCC`, `XDCC`, `CRC32` in one case: `ParseIrcMessage` → `ParseIRCMessage`,
-   `DccOffer` → `DCCOffer`, `XdccStyle` → `XDCCStyle` (and `Config.XdccStyle`),
-   `PackCrc32` → `PackCRC32`, `IrcLink` → `IRCLink`, about 100 identifiers in
+   `DCC`, `XDCC`, `CRC32` in one case: `ParseIRCMessage` → `ParseIRCMessage`,
+   `DCCOffer` → `DCCOffer`, `XDCCStyle` → `XDCCStyle` (and `Config.XDCCStyle`),
+   `PackCRC32` → `PackCRC32`, `IrcLink` → `IRCLink`, about 100 identifiers in
    all. The current spelling is consistent, comes from the Rust port, and is
    named in many documents. Now or never: after v1 it needs `/v2`.
 3. **P3. `link` naming, the rest.** Make the event constants match the type,
@@ -239,7 +239,7 @@ grows after `v0.1.0-rc.1`.
    decision, so this is the owner's call. More broadly, `OfferRateLimiter` and
    `Limits` are used only inside the module.
 8. **P8. Trim `proto`.** Curator needs `BotNick`, `PackRef`, `CaseMapping`,
-   `XdccStyle` and `OutboundLine`. The parsers, framer and encoders serve the
+   `XDCCStyle` and `OutboundLine`. The parsers, framer and encoders serve the
    engine, the built-in client and the tests, all inside the module. After
    `link/ircclient` lands, what only the module uses could move to
    `internal/proto`, taking most of its 291 identifiers out of the frozen

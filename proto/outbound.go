@@ -296,12 +296,12 @@ func Privmsg(bot BotNick, text []byte, budget LineBudget) (OutboundLine, error) 
 	return messageLine(bot, text, budget)
 }
 
-// CtcpPrivmsg builds a PRIVMSG from a CTCP body made by EncodeCtcp or
-// DccMessage.Encode. It is the Rust ctcp_privmsg.
+// CTCPPrivmsg builds a PRIVMSG from a CTCP body made by EncodeCTCP or
+// DCCMessage.Encode. It is the Rust ctcp_privmsg.
 //
 // The body must be one complete delimited CTCP message. Errors are
 // *OutboundError.
-func CtcpPrivmsg(bot BotNick, body []byte, budget LineBudget) (OutboundLine, error) {
+func CTCPPrivmsg(bot BotNick, body []byte, budget LineBudget) (OutboundLine, error) {
 	delimiters := 0
 	for _, b := range body {
 		if b == ctcpDelimiter {

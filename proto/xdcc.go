@@ -13,9 +13,9 @@ import (
 // bot families are unverified (PROTOCOL_SPEC.md §5), so the form is a value a
 // profile can change.
 
-// ErrInvalidXdccCommand reports an XdccCommand that holds a value Rust's types
+// ErrInvalidXDCCCommand reports an XDCCCommand that holds a value Rust's types
 // rule out: an unknown kind, or pack number 0.
-var ErrInvalidXdccCommand = errors.New("invalid XDCC command")
+var ErrInvalidXDCCCommand = errors.New("invalid XDCC command")
 
 // PackRefKind says how a pack is named.
 type PackRefKind uint8
@@ -23,8 +23,8 @@ type PackRefKind uint8
 const (
 	// PackNumber: a pack number, which is never 0.
 	PackNumber PackRefKind = iota
-	// PackCrc32: the CRC32 of the pack's file, written "[ABCD1234]".
-	PackCrc32
+	// PackCRC32: the CRC32 of the pack's file, written "[ABCD1234]".
+	PackCRC32
 )
 
 // String returns the variant's name, as in the Rust implementation.
@@ -32,7 +32,7 @@ func (k PackRefKind) String() string {
 	switch k {
 	case PackNumber:
 		return "Number"
-	case PackCrc32:
+	case PackCRC32:
 		return "Crc32"
 	default:
 		return "Invalid"
@@ -47,155 +47,155 @@ type PackRef struct {
 	Value uint32
 }
 
-// XdccCommandKind says what a request asks.
-type XdccCommandKind uint8
+// XDCCCommandKind says what a request asks.
+type XDCCCommandKind uint8
 
 const (
-	// XdccSend requests a pack.
-	XdccSend XdccCommandKind = iota
-	// XdccInfo asks for a pack's metadata.
-	XdccInfo
-	// XdccList requests a listing.
-	XdccList
-	// XdccQueue shows this nick's queue position.
-	XdccQueue
-	// XdccCancel aborts this nick's transfer.
-	XdccCancel
-	// XdccRemove leaves the queue, or one queue entry.
-	XdccRemove
+	// XDCCSend requests a pack.
+	XDCCSend XDCCCommandKind = iota
+	// XDCCInfo asks for a pack's metadata.
+	XDCCInfo
+	// XDCCList requests a listing.
+	XDCCList
+	// XDCCQueue shows this nick's queue position.
+	XDCCQueue
+	// XDCCCancel aborts this nick's transfer.
+	XDCCCancel
+	// XDCCRemove leaves the queue, or one queue entry.
+	XDCCRemove
 )
 
 // String returns the variant's name, as in the Rust implementation.
-func (k XdccCommandKind) String() string {
+func (k XDCCCommandKind) String() string {
 	switch k {
-	case XdccSend:
+	case XDCCSend:
 		return "Send"
-	case XdccInfo:
+	case XDCCInfo:
 		return "Info"
-	case XdccList:
+	case XDCCList:
 		return "List"
-	case XdccQueue:
+	case XDCCQueue:
 		return "Queue"
-	case XdccCancel:
+	case XDCCCancel:
 		return "Cancel"
-	case XdccRemove:
+	case XDCCRemove:
 		return "Remove"
 	default:
 		return "Invalid"
 	}
 }
 
-// XdccCommand is a request to a bot.
-type XdccCommand struct {
+// XDCCCommand is a request to a bot.
+type XDCCCommand struct {
 	// Kind says what is asked.
-	Kind XdccCommandKind
-	// Pack is the pack, for XdccSend and XdccInfo.
+	Kind XDCCCommandKind
+	// Pack is the pack, for XDCCSend and XDCCInfo.
 	Pack PackRef
-	// Entry is the queue entry for XdccRemove, or 0 to leave the whole queue.
+	// Entry is the queue entry for XDCCRemove, or 0 to leave the whole queue.
 	Entry uint32
 }
 
-// XdccCase is the case of the words in a request.
-type XdccCase uint8
+// XDCCCase is the case of the words in a request.
+type XDCCCase uint8
 
 const (
-	// XdccUpper: "XDCC SEND". The default.
-	XdccUpper XdccCase = iota
-	// XdccLower: "xdcc send".
-	XdccLower
+	// XDCCUpper: "XDCC SEND". The default.
+	XDCCUpper XDCCCase = iota
+	// XDCCLower: "xdcc send".
+	XDCCLower
 )
 
 // String returns the variant's name, as in the Rust implementation.
-func (c XdccCase) String() string {
+func (c XDCCCase) String() string {
 	switch c {
-	case XdccUpper:
+	case XDCCUpper:
 		return "Upper"
-	case XdccLower:
+	case XDCCLower:
 		return "Lower"
 	default:
 		return "Invalid"
 	}
 }
 
-// XdccVerb is the word used to request a pack.
-type XdccVerb uint8
+// XDCCVerb is the word used to request a pack.
+type XDCCVerb uint8
 
 const (
-	// XdccVerbSend: "SEND". The default.
-	XdccVerbSend XdccVerb = iota
-	// XdccVerbGet: "GET".
-	XdccVerbGet
+	// XDCCVerbSend: "SEND". The default.
+	XDCCVerbSend XDCCVerb = iota
+	// XDCCVerbGet: "GET".
+	XDCCVerbGet
 )
 
 // String returns the variant's name, as in the Rust implementation.
-func (v XdccVerb) String() string {
+func (v XDCCVerb) String() string {
 	switch v {
-	case XdccVerbSend:
+	case XDCCVerbSend:
 		return "Send"
-	case XdccVerbGet:
+	case XDCCVerbGet:
 		return "Get"
 	default:
 		return "Invalid"
 	}
 }
 
-// XdccPackForm is how a pack number is written.
-type XdccPackForm uint8
+// XDCCPackForm is how a pack number is written.
+type XDCCPackForm uint8
 
 const (
-	// XdccPackHash: "#5". The default.
-	XdccPackHash XdccPackForm = iota
-	// XdccPackBare: "5".
-	XdccPackBare
+	// XDCCPackHash: "#5". The default.
+	XDCCPackHash XDCCPackForm = iota
+	// XDCCPackBare: "5".
+	XDCCPackBare
 )
 
 // String returns the variant's name, as in the Rust implementation.
-func (f XdccPackForm) String() string {
+func (f XDCCPackForm) String() string {
 	switch f {
-	case XdccPackHash:
+	case XDCCPackHash:
 		return "Hash"
-	case XdccPackBare:
+	case XDCCPackBare:
 		return "Bare"
 	default:
 		return "Invalid"
 	}
 }
 
-// XdccStyle is the wire form of a request. The zero value is the default,
+// XDCCStyle is the wire form of a request. The zero value is the default,
 // "XDCC SEND #<n>".
-type XdccStyle struct {
+type XDCCStyle struct {
 	// Case is the word case.
-	Case XdccCase
+	Case XDCCCase
 	// Verb is the request verb.
-	Verb XdccVerb
+	Verb XDCCVerb
 	// PackForm is the pack number form.
-	PackForm XdccPackForm
+	PackForm XDCCPackForm
 }
 
 // Encode encodes the message text, in a new slice. The only error is
-// ErrInvalidXdccCommand.
-func (c XdccCommand) Encode(style XdccStyle) ([]byte, error) {
+// ErrInvalidXDCCCommand.
+func (c XDCCCommand) Encode(style XDCCStyle) ([]byte, error) {
 	text := make([]byte, 0, 32)
 	text = append(text, "XDCC "...)
 	var ok bool
 	switch c.Kind {
-	case XdccSend:
-		if style.Verb == XdccVerbGet {
+	case XDCCSend:
+		if style.Verb == XDCCVerbGet {
 			text = append(text, "GET "...)
 		} else {
 			text = append(text, "SEND "...)
 		}
 		text, ok = pushPack(text, c.Pack, style)
-	case XdccInfo:
+	case XDCCInfo:
 		text = append(text, "INFO "...)
 		text, ok = pushPack(text, c.Pack, style)
-	case XdccList:
+	case XDCCList:
 		text, ok = append(text, "LIST"...), true
-	case XdccQueue:
+	case XDCCQueue:
 		text, ok = append(text, "QUEUE"...), true
-	case XdccCancel:
+	case XDCCCancel:
 		text, ok = append(text, "CANCEL"...), true
-	case XdccRemove:
+	case XDCCRemove:
 		text, ok = append(text, "REMOVE"...), true
 		if c.Entry != 0 {
 			text = append(text, ' ')
@@ -203,17 +203,17 @@ func (c XdccCommand) Encode(style XdccStyle) ([]byte, error) {
 		}
 	}
 	if !ok {
-		return nil, ErrInvalidXdccCommand
+		return nil, ErrInvalidXDCCCommand
 	}
-	if style.Case == XdccLower {
+	if style.Case == XDCCLower {
 		lowerWords(text)
 	}
 	return text, nil
 }
 
 // ToLine builds the plain PRIVMSG for this request. Errors are
-// ErrInvalidXdccCommand or *OutboundError.
-func (c XdccCommand) ToLine(bot BotNick, style XdccStyle, budget LineBudget) (OutboundLine, error) {
+// ErrInvalidXDCCCommand or *OutboundError.
+func (c XDCCCommand) ToLine(bot BotNick, style XDCCStyle, budget LineBudget) (OutboundLine, error) {
 	text, err := c.Encode(style)
 	if err != nil {
 		return OutboundLine{}, err
@@ -221,17 +221,17 @@ func (c XdccCommand) ToLine(bot BotNick, style XdccStyle, budget LineBudget) (Ou
 	return Privmsg(bot, text, budget)
 }
 
-func pushPack(text []byte, pack PackRef, style XdccStyle) ([]byte, bool) {
+func pushPack(text []byte, pack PackRef, style XDCCStyle) ([]byte, bool) {
 	switch pack.Kind {
 	case PackNumber:
 		if pack.Value == 0 {
 			return text, false
 		}
-		if style.PackForm != XdccPackBare {
+		if style.PackForm != XDCCPackBare {
 			text = append(text, '#')
 		}
 		return strconv.AppendUint(text, uint64(pack.Value), 10), true
-	case PackCrc32:
+	case PackCRC32:
 		const hex = "0123456789ABCDEF"
 		text = append(text, '[')
 		for shift := 28; shift >= 0; shift -= 4 {

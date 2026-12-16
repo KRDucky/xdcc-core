@@ -20,53 +20,53 @@ const MaxTokenLen = 64
 // maxTail is the most fields any tail has.
 const maxTail = 4
 
-// DccParseErrorKind says why a DCC message was refused. Each one is a refusal
+// DCCParseErrorKind says why a DCC message was refused. Each one is a refusal
 // of the whole message.
-type DccParseErrorKind uint8
+type DCCParseErrorKind uint8
 
 const (
-	// DccParseNotDcc: the CTCP tag is not a DCC tag.
-	DccParseNotDcc DccParseErrorKind = iota
-	// DccParseMissingType: there is no DCC type.
-	DccParseMissingType
-	// DccParseTooFewFields: an unquoted form has too few tokens.
-	DccParseTooFewFields
-	// DccParseBadFieldCount: a quoted form has the wrong number of tail fields.
-	DccParseBadFieldCount
-	// DccParseEmptyName: the name is empty.
-	DccParseEmptyName
-	// DccParseUnterminatedQuote: a quoted name has no closing quote followed by
+	// DCCParseNotDCC: the CTCP tag is not a DCC tag.
+	DCCParseNotDCC DCCParseErrorKind = iota
+	// DCCParseMissingType: there is no DCC type.
+	DCCParseMissingType
+	// DCCParseTooFewFields: an unquoted form has too few tokens.
+	DCCParseTooFewFields
+	// DCCParseBadFieldCount: a quoted form has the wrong number of tail fields.
+	DCCParseBadFieldCount
+	// DCCParseEmptyName: the name is empty.
+	DCCParseEmptyName
+	// DCCParseUnterminatedQuote: a quoted name has no closing quote followed by
 	// a space.
-	DccParseUnterminatedQuote
-	// DccParseUnexpectedToken: a quoted form has four tail fields and a
+	DCCParseUnterminatedQuote
+	// DCCParseUnexpectedToken: a quoted form has four tail fields and a
 	// nonzero port.
-	DccParseUnexpectedToken
-	// DccParsePortZeroWithoutToken: an offer has port zero and no token.
-	DccParsePortZeroWithoutToken
-	// DccParseBadPort: the port is not a number from 1 to 65535.
-	DccParseBadPort
-	// DccParseBadAddress: the address is not IPv4 or IPv6.
-	DccParseBadAddress
-	// DccParseImplausibleAddress: an active offer claims an address in
+	DCCParseUnexpectedToken
+	// DCCParsePortZeroWithoutToken: an offer has port zero and no token.
+	DCCParsePortZeroWithoutToken
+	// DCCParseBadPort: the port is not a number from 1 to 65535.
+	DCCParseBadPort
+	// DCCParseBadAddress: the address is not IPv4 or IPv6.
+	DCCParseBadAddress
+	// DCCParseImplausibleAddress: an active offer claims an address in
 	// 0.0.0.0/8, so its fields have shifted.
-	DccParseImplausibleAddress
-	// DccParseBadSize: the size is not a 64-bit number.
-	DccParseBadSize
-	// DccParseBadPosition: the position is not a 64-bit number.
-	DccParseBadPosition
-	// DccParseBadToken: the token is not 1 to 64 printable ASCII bytes,
+	DCCParseImplausibleAddress
+	// DCCParseBadSize: the size is not a 64-bit number.
+	DCCParseBadSize
+	// DCCParseBadPosition: the position is not a 64-bit number.
+	DCCParseBadPosition
+	// DCCParseBadToken: the token is not 1 to 64 printable ASCII bytes,
 	// excluding space and '"'.
-	DccParseBadToken
-	// DccParseSuspectedTruncation: the closing delimiter is missing and the
+	DCCParseBadToken
+	// DCCParseSuspectedTruncation: the closing delimiter is missing and the
 	// message may have been cut.
-	DccParseSuspectedTruncation
-	// DccParseUnsolicited: a RESUME or ACCEPT arrived with no pending attempt
+	DCCParseSuspectedTruncation
+	// DCCParseUnsolicited: a RESUME or ACCEPT arrived with no pending attempt
 	// to give its tail.
-	DccParseUnsolicited
-	// DccParseBadName: the name cannot be a WireName. ParseCtcp already bounds
+	DCCParseUnsolicited
+	// DCCParseBadName: the name cannot be a WireName. ParseCTCP already bounds
 	// the body and refuses forbidden bytes, so this is a guard and not an
 	// expected outcome.
-	DccParseBadName
+	DCCParseBadName
 )
 
 var dccParseNames = [...]string{"NotDcc", "MissingType", "TooFewFields", "BadFieldCount",
@@ -82,36 +82,36 @@ var dccParseTexts = [...]string{"not a DCC message", "missing DCC type", "too fe
 	"unsolicited RESUME or ACCEPT", "invalid filename"}
 
 // String returns the kind's name, as in the Rust implementation.
-func (k DccParseErrorKind) String() string {
+func (k DCCParseErrorKind) String() string {
 	if int(k) < len(dccParseNames) {
 		return dccParseNames[k]
 	}
 	return "Invalid"
 }
 
-// DccParseError reports why a DCC message was refused. Use errors.As with a
-// *DccParseError target. Returned errors are shared values and must not be
+// DCCParseError reports why a DCC message was refused. Use errors.As with a
+// *DCCParseError target. Returned errors are shared values and must not be
 // modified.
-type DccParseError struct {
-	Kind DccParseErrorKind // why the value was refused
+type DCCParseError struct {
+	Kind DCCParseErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *DccParseError) Error() string {
+func (e *DCCParseError) Error() string {
 	if int(e.Kind) < len(dccParseTexts) {
 		return dccParseTexts[e.Kind]
 	}
 	return "invalid DCC message"
 }
 
-var dccParseErrors = func() (all [len(dccParseNames)]DccParseError) {
+var dccParseErrors = func() (all [len(dccParseNames)]DCCParseError) {
 	for i := range all {
-		all[i].Kind = DccParseErrorKind(i)
+		all[i].Kind = DCCParseErrorKind(i)
 	}
 	return all
 }()
 
-func dccParseError(k DccParseErrorKind) error { return &dccParseErrors[k] }
+func dccParseError(k DCCParseErrorKind) error { return &dccParseErrors[k] }
 
 // ErrInvalidToken reports bytes that are not a valid passive token. It is the
 // Rust TokenError.
@@ -191,8 +191,8 @@ type OfferEndpoint struct {
 	Token Token
 }
 
-// DccOffer is a DCC SEND offer.
-type DccOffer struct {
+// DCCOffer is a DCC SEND offer.
+type DCCOffer struct {
 	// WireName is the exact filename field.
 	WireName WireName
 	// Endpoint is the claimed endpoint.
@@ -205,7 +205,7 @@ type DccOffer struct {
 
 // Equal reports whether two offers are the same value. Fields that do not
 // apply to the endpoint's kind are ignored.
-func (o *DccOffer) Equal(p *DccOffer) bool {
+func (o *DCCOffer) Equal(p *DCCOffer) bool {
 	return o.WireName.Equal(p.WireName) && endpointEqual(&o.Endpoint, &p.Endpoint) &&
 		o.HasSize == p.HasSize && (!o.HasSize || o.Size == p.Size)
 }
@@ -224,7 +224,7 @@ func endpointEqual(a, b *OfferEndpoint) bool {
 	}
 }
 
-// ReplyTailKind says which tail a RESUME or ACCEPT has. As a ParseDcc
+// ReplyTailKind says which tail a RESUME or ACCEPT has. As a ParseDCC
 // argument it names the tail the pending attempt expects.
 type ReplyTailKind uint8
 
@@ -277,8 +277,8 @@ func tailEqual(a, b *ReplyTail) bool {
 	}
 }
 
-// DccResume is a DCC RESUME.
-type DccResume struct {
+// DCCResume is a DCC RESUME.
+type DCCResume struct {
 	// WireName is the name, echoed from the offer.
 	WireName WireName
 	// Tail is the identifying tail.
@@ -287,9 +287,9 @@ type DccResume struct {
 	Position uint64
 }
 
-// DccAccept is a DCC ACCEPT. Its name is not compared, since senders may
+// DCCAccept is a DCC ACCEPT. Its name is not compared, since senders may
 // rewrite it.
-type DccAccept struct {
+type DCCAccept struct {
 	// WireName is the name as the sender wrote it.
 	WireName WireName
 	// Tail is the identifying tail.
@@ -298,211 +298,211 @@ type DccAccept struct {
 	Position uint64
 }
 
-// DccKind is a DCC type that is parsed but not supported.
-type DccKind uint8
+// DCCKind is a DCC type that is parsed but not supported.
+type DCCKind uint8
 
 const (
-	// DccTurbo: DCC TSEND, or anything under the TDCC tag.
-	DccTurbo DccKind = iota
-	// DccSecureSend: DCC SSEND.
-	DccSecureSend
-	// DccChat: DCC CHAT.
-	DccChat
-	// DccSecureChat: DCC SCHAT.
-	DccSecureChat
-	// DccUnknown: any other type.
-	DccUnknown
+	// DCCTurbo: DCC TSEND, or anything under the TDCC tag.
+	DCCTurbo DCCKind = iota
+	// DCCSecureSend: DCC SSEND.
+	DCCSecureSend
+	// DCCChat: DCC CHAT.
+	DCCChat
+	// DCCSecureChat: DCC SCHAT.
+	DCCSecureChat
+	// DCCUnknown: any other type.
+	DCCUnknown
 )
 
 // String returns the variant's name, as in the Rust implementation.
-func (k DccKind) String() string {
+func (k DCCKind) String() string {
 	switch k {
-	case DccTurbo:
+	case DCCTurbo:
 		return "Turbo"
-	case DccSecureSend:
+	case DCCSecureSend:
 		return "SecureSend"
-	case DccChat:
+	case DCCChat:
 		return "Chat"
-	case DccSecureChat:
+	case DCCSecureChat:
 		return "SecureChat"
-	case DccUnknown:
+	case DCCUnknown:
 		return "Unknown"
 	default:
 		return "Invalid"
 	}
 }
 
-// DccMessageKind says which kind of DCC message was decoded.
-type DccMessageKind uint8
+// DCCMessageKind says which kind of DCC message was decoded.
+type DCCMessageKind uint8
 
 const (
-	// DccMessageSend: an offer, in DccMessage.Offer.
-	DccMessageSend DccMessageKind = iota
-	// DccMessageResume: a resume request, in DccMessage.Resume.
-	DccMessageResume
-	// DccMessageAccept: a resume acceptance, in DccMessage.Accept.
-	DccMessageAccept
-	// DccMessageOther: a type this package does not handle, named in
-	// DccMessage.Other. Its arguments are not read.
-	DccMessageOther
+	// DCCMessageSend: an offer, in DCCMessage.Offer.
+	DCCMessageSend DCCMessageKind = iota
+	// DCCMessageResume: a resume request, in DCCMessage.Resume.
+	DCCMessageResume
+	// DCCMessageAccept: a resume acceptance, in DCCMessage.Accept.
+	DCCMessageAccept
+	// DCCMessageOther: a type this package does not handle, named in
+	// DCCMessage.Other. Its arguments are not read.
+	DCCMessageOther
 )
 
 // String returns the variant's name, as in the Rust implementation.
-func (k DccMessageKind) String() string {
+func (k DCCMessageKind) String() string {
 	switch k {
-	case DccMessageSend:
+	case DCCMessageSend:
 		return "Send"
-	case DccMessageResume:
+	case DCCMessageResume:
 		return "Resume"
-	case DccMessageAccept:
+	case DCCMessageAccept:
 		return "Accept"
-	case DccMessageOther:
+	case DCCMessageOther:
 		return "Other"
 	default:
 		return "Invalid"
 	}
 }
 
-// DccMessage is a decoded DCC message. Kind says which other field holds it.
+// DCCMessage is a decoded DCC message. Kind says which other field holds it.
 //
 // It is untrusted. A well-formed offer is not an approved one.
-type DccMessage struct {
+type DCCMessage struct {
 	// Kind says which of the other fields is set.
-	Kind DccMessageKind
-	// Offer is set for DccMessageSend.
-	Offer DccOffer
-	// Resume is set for DccMessageResume.
-	Resume DccResume
-	// Accept is set for DccMessageAccept.
-	Accept DccAccept
-	// Other is set for DccMessageOther.
-	Other DccKind
+	Kind DCCMessageKind
+	// Offer is set for DCCMessageSend.
+	Offer DCCOffer
+	// Resume is set for DCCMessageResume.
+	Resume DCCResume
+	// Accept is set for DCCMessageAccept.
+	Accept DCCAccept
+	// Other is set for DCCMessageOther.
+	Other DCCKind
 }
 
 // Equal reports whether two messages are the same value. Fields that do not
 // apply to the message's kind are ignored.
-func (m *DccMessage) Equal(o *DccMessage) bool {
+func (m *DCCMessage) Equal(o *DCCMessage) bool {
 	if m.Kind != o.Kind {
 		return false
 	}
 	switch m.Kind {
-	case DccMessageSend:
+	case DCCMessageSend:
 		return m.Offer.Equal(&o.Offer)
-	case DccMessageResume:
+	case DCCMessageResume:
 		return m.Resume.WireName.Equal(o.Resume.WireName) && tailEqual(&m.Resume.Tail, &o.Resume.Tail) &&
 			m.Resume.Position == o.Resume.Position
-	case DccMessageAccept:
+	case DCCMessageAccept:
 		return m.Accept.WireName.Equal(o.Accept.WireName) && tailEqual(&m.Accept.Tail, &o.Accept.Tail) &&
 			m.Accept.Position == o.Accept.Position
-	case DccMessageOther:
+	case DCCMessageOther:
 		return m.Other == o.Other
 	default:
 		return false
 	}
 }
 
-// DccEncodeErrorKind says why a message cannot be encoded as a parseable DCC
+// DCCEncodeErrorKind says why a message cannot be encoded as a parseable DCC
 // message.
-type DccEncodeErrorKind uint8
+type DCCEncodeErrorKind uint8
 
 const (
-	// DccEncodeUnsupported: DccMessageOther has no wire form here.
-	DccEncodeUnsupported DccEncodeErrorKind = iota
-	// DccEncodeLegacyNameNeedsQuotes: a legacy offer with an unquoted
+	// DCCEncodeUnsupported: DCCMessageOther has no wire form here.
+	DCCEncodeUnsupported DCCEncodeErrorKind = iota
+	// DCCEncodeLegacyNameNeedsQuotes: a legacy offer with an unquoted
 	// multi-word name would be refused on parsing.
-	DccEncodeLegacyNameNeedsQuotes
-	// DccEncodeUnrepresentableAddress: the address would not survive parsing
+	DCCEncodeLegacyNameNeedsQuotes
+	// DCCEncodeUnrepresentableAddress: the address would not survive parsing
 	// unchanged.
-	DccEncodeUnrepresentableAddress
-	// DccEncodePassiveNeedsSize: a legacy offer cannot be passive.
-	DccEncodePassiveNeedsSize
-	// DccEncodeTooLong: the body would exceed the message budget.
-	DccEncodeTooLong
-	// DccEncodeInvalidValue: a field holds a value no parser produces, such as
+	DCCEncodeUnrepresentableAddress
+	// DCCEncodePassiveNeedsSize: a legacy offer cannot be passive.
+	DCCEncodePassiveNeedsSize
+	// DCCEncodeTooLong: the body would exceed the message budget.
+	DCCEncodeTooLong
+	// DCCEncodeInvalidValue: a field holds a value no parser produces, such as
 	// a zero WireName, Token, or port, an invalid address, or an unknown kind.
 	// Rust's types rule these out; Go has zero values.
-	DccEncodeInvalidValue
+	DCCEncodeInvalidValue
 )
 
 // String returns the kind's name, as in the Rust implementation.
-func (k DccEncodeErrorKind) String() string {
+func (k DCCEncodeErrorKind) String() string {
 	switch k {
-	case DccEncodeUnsupported:
+	case DCCEncodeUnsupported:
 		return "Unsupported"
-	case DccEncodeLegacyNameNeedsQuotes:
+	case DCCEncodeLegacyNameNeedsQuotes:
 		return "LegacyNameNeedsQuotes"
-	case DccEncodeUnrepresentableAddress:
+	case DCCEncodeUnrepresentableAddress:
 		return "UnrepresentableAddress"
-	case DccEncodePassiveNeedsSize:
+	case DCCEncodePassiveNeedsSize:
 		return "PassiveNeedsSize"
-	case DccEncodeTooLong:
+	case DCCEncodeTooLong:
 		return "TooLong"
-	case DccEncodeInvalidValue:
+	case DCCEncodeInvalidValue:
 		return "InvalidValue"
 	default:
 		return "Invalid"
 	}
 }
 
-// DccEncodeError reports why a message cannot be encoded. Use errors.As with a
-// *DccEncodeError target. Returned errors are shared values and must not be
+// DCCEncodeError reports why a message cannot be encoded. Use errors.As with a
+// *DCCEncodeError target. Returned errors are shared values and must not be
 // modified.
-type DccEncodeError struct {
-	Kind DccEncodeErrorKind // why the value was refused
+type DCCEncodeError struct {
+	Kind DCCEncodeErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *DccEncodeError) Error() string {
+func (e *DCCEncodeError) Error() string {
 	switch e.Kind {
-	case DccEncodeUnsupported:
+	case DCCEncodeUnsupported:
 		return "message type cannot be encoded"
-	case DccEncodeLegacyNameNeedsQuotes:
+	case DCCEncodeLegacyNameNeedsQuotes:
 		return "legacy offer needs a quoted multi-word name"
-	case DccEncodeUnrepresentableAddress:
+	case DCCEncodeUnrepresentableAddress:
 		return "address would not survive parsing"
-	case DccEncodePassiveNeedsSize:
+	case DCCEncodePassiveNeedsSize:
 		return "passive offer needs a size"
-	case DccEncodeTooLong:
+	case DCCEncodeTooLong:
 		return "DCC body is too long"
-	case DccEncodeInvalidValue:
+	case DCCEncodeInvalidValue:
 		return "message has a missing or invalid field"
 	default:
 		return "message cannot be encoded"
 	}
 }
 
-var dccEncodeErrors = [...]DccEncodeError{{DccEncodeUnsupported}, {DccEncodeLegacyNameNeedsQuotes},
-	{DccEncodeUnrepresentableAddress}, {DccEncodePassiveNeedsSize}, {DccEncodeTooLong}, {DccEncodeInvalidValue}}
+var dccEncodeErrors = [...]DCCEncodeError{{DCCEncodeUnsupported}, {DCCEncodeLegacyNameNeedsQuotes},
+	{DCCEncodeUnrepresentableAddress}, {DCCEncodePassiveNeedsSize}, {DCCEncodeTooLong}, {DCCEncodeInvalidValue}}
 
-func dccEncodeError(k DccEncodeErrorKind) error { return &dccEncodeErrors[k] }
+func dccEncodeError(k DCCEncodeErrorKind) error { return &dccEncodeErrors[k] }
 
-// Encode encodes the canonical CTCP body. Errors are *DccEncodeError.
+// Encode encodes the canonical CTCP body. Errors are *DCCEncodeError.
 //
 // IPv4 is written as a decimal number, and an absent passive address as "0".
 // parse(encode(m)) equals m for every encodable message.
-func (m *DccMessage) Encode() ([]byte, error) {
+func (m *DCCMessage) Encode() ([]byte, error) {
 	args := make([]byte, 0, MaxMessageLen)
 	var err error
 	switch m.Kind {
-	case DccMessageSend:
+	case DCCMessageSend:
 		args, err = encodeOffer(&m.Offer, args)
-	case DccMessageResume:
+	case DCCMessageResume:
 		args = append(args, "RESUME "...)
 		args, err = encodeReply(m.Resume.WireName, &m.Resume.Tail, m.Resume.Position, args)
-	case DccMessageAccept:
+	case DCCMessageAccept:
 		args = append(args, "ACCEPT "...)
 		args, err = encodeReply(m.Accept.WireName, &m.Accept.Tail, m.Accept.Position, args)
-	case DccMessageOther:
-		return nil, dccEncodeError(DccEncodeUnsupported)
+	case DCCMessageOther:
+		return nil, dccEncodeError(DCCEncodeUnsupported)
 	default:
-		return nil, dccEncodeError(DccEncodeInvalidValue)
+		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
 	if err != nil {
 		return nil, err
 	}
-	body, cerr := EncodeCtcp([]byte("DCC"), args)
+	body, cerr := EncodeCTCP([]byte("DCC"), args)
 	if cerr != nil {
-		return nil, dccEncodeError(DccEncodeTooLong)
+		return nil, dccEncodeError(DCCEncodeTooLong)
 	}
 	return body, nil
 }
@@ -523,17 +523,17 @@ func inZeroNetwork(addr netip.Addr) bool {
 // checkAddress refuses what the Rust IpAddr type cannot hold.
 func checkAddress(addr netip.Addr) error {
 	if !addr.IsValid() {
-		return dccEncodeError(DccEncodeInvalidValue)
+		return dccEncodeError(DCCEncodeInvalidValue)
 	}
 	if addr.Zone() != "" || inZeroNetwork(addr) {
-		return dccEncodeError(DccEncodeUnrepresentableAddress)
+		return dccEncodeError(DCCEncodeUnrepresentableAddress)
 	}
 	return nil
 }
 
-func encodeOffer(offer *DccOffer, args []byte) ([]byte, error) {
+func encodeOffer(offer *DCCOffer, args []byte) ([]byte, error) {
 	if offer.WireName.IsZero() {
-		return nil, dccEncodeError(DccEncodeInvalidValue)
+		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
 	args = append(args, "SEND "...)
 	args = append(args, offer.WireName.Bytes()...)
@@ -545,10 +545,10 @@ func encodeOffer(offer *DccOffer, args []byte) ([]byte, error) {
 			return nil, err
 		}
 		if ep.Port == 0 {
-			return nil, dccEncodeError(DccEncodeInvalidValue)
+			return nil, dccEncodeError(DCCEncodeInvalidValue)
 		}
 		if !offer.HasSize && !offer.WireName.IsQuoted() && indexByte(offer.WireName.Bytes(), ' ') >= 0 {
-			return nil, dccEncodeError(DccEncodeLegacyNameNeedsQuotes)
+			return nil, dccEncodeError(DCCEncodeLegacyNameNeedsQuotes)
 		}
 		args = pushAddress(args, ep.Addr)
 		args = append(args, ' ')
@@ -559,10 +559,10 @@ func encodeOffer(offer *DccOffer, args []byte) ([]byte, error) {
 		}
 	case EndpointPassive:
 		if ep.Token.IsZero() {
-			return nil, dccEncodeError(DccEncodeInvalidValue)
+			return nil, dccEncodeError(DCCEncodeInvalidValue)
 		}
 		if !offer.HasSize {
-			return nil, dccEncodeError(DccEncodePassiveNeedsSize)
+			return nil, dccEncodeError(DCCEncodePassiveNeedsSize)
 		}
 		if ep.Addr.IsValid() {
 			if err := checkAddress(ep.Addr); err != nil {
@@ -577,51 +577,51 @@ func encodeOffer(offer *DccOffer, args []byte) ([]byte, error) {
 		args = append(args, ' ')
 		args = append(args, ep.Token.Bytes()...)
 	default:
-		return nil, dccEncodeError(DccEncodeInvalidValue)
+		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
 	return args, nil
 }
 
 func encodeReply(name WireName, tail *ReplyTail, position uint64, args []byte) ([]byte, error) {
 	if name.IsZero() {
-		return nil, dccEncodeError(DccEncodeInvalidValue)
+		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
 	args = append(args, name.Bytes()...)
 	args = append(args, ' ')
 	switch tail.Kind {
 	case ReplyTailActive:
 		if tail.Port == 0 {
-			return nil, dccEncodeError(DccEncodeInvalidValue)
+			return nil, dccEncodeError(DCCEncodeInvalidValue)
 		}
 		args = strconv.AppendUint(args, uint64(tail.Port), 10)
 		args = append(args, ' ')
 		args = strconv.AppendUint(args, position, 10)
 	case ReplyTailPassive:
 		if tail.Token.IsZero() {
-			return nil, dccEncodeError(DccEncodeInvalidValue)
+			return nil, dccEncodeError(DCCEncodeInvalidValue)
 		}
 		args = append(args, "0 "...)
 		args = strconv.AppendUint(args, position, 10)
 		args = append(args, ' ')
 		args = append(args, tail.Token.Bytes()...)
 	default:
-		return nil, dccEncodeError(DccEncodeInvalidValue)
+		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
 	return args, nil
 }
 
-// ParseDcc decodes a DCC message from CTCP. Errors are *DccParseError.
+// ParseDCC decodes a DCC message from CTCP. Errors are *DCCParseError.
 //
 // pending tells the parser which tail a RESUME or ACCEPT must have. With
-// ReplyTailNone, either is refused as DccParseUnsolicited, because its shape
+// ReplyTailNone, either is refused as DCCParseUnsolicited, because its shape
 // cannot be chosen.
 //
 // The result is untrusted. A well-formed offer is not an approved one. A
 // decoded message allocates only its name, and a refused one nothing.
-func ParseDcc(c Ctcp, pending ReplyTailKind) (DccMessage, error) {
+func ParseDCC(c CTCP, pending ReplyTailKind) (DCCMessage, error) {
 	turbo := asciiEqualFold(c.Tag(), []byte("TDCC"))
 	if !turbo && !asciiEqualFold(c.Tag(), []byte("DCC")) {
-		return DccMessage{}, dccParseError(DccParseNotDcc)
+		return DCCMessage{}, dccParseError(DCCParseNotDCC)
 	}
 	args := trimSpaces(c.Args())
 	kind, rest := args, args[len(args):]
@@ -629,44 +629,44 @@ func ParseDcc(c Ctcp, pending ReplyTailKind) (DccMessage, error) {
 		kind, rest = args[:space], args[space+1:]
 	}
 	if len(kind) == 0 {
-		return DccMessage{}, dccParseError(DccParseMissingType)
+		return DCCMessage{}, dccParseError(DCCParseMissingType)
 	}
 	if turbo {
-		return DccMessage{Kind: DccMessageOther, Other: DccTurbo}, nil
+		return DCCMessage{Kind: DCCMessageOther, Other: DCCTurbo}, nil
 	}
 	is := func(name string) bool { return asciiEqualFold(kind, []byte(name)) }
 	switch {
 	case is("SEND"):
 		offer, err := parseSend(rest, &c)
 		if err != nil {
-			return DccMessage{}, err
+			return DCCMessage{}, err
 		}
-		return DccMessage{Kind: DccMessageSend, Offer: offer}, nil
+		return DCCMessage{Kind: DCCMessageSend, Offer: offer}, nil
 	case is("RESUME"):
 		name, tail, position, err := parseReply(rest, &c, pending)
 		if err != nil {
-			return DccMessage{}, err
+			return DCCMessage{}, err
 		}
-		return DccMessage{Kind: DccMessageResume, Resume: DccResume{WireName: name, Tail: tail, Position: position}}, nil
+		return DCCMessage{Kind: DCCMessageResume, Resume: DCCResume{WireName: name, Tail: tail, Position: position}}, nil
 	case is("ACCEPT"):
 		name, tail, position, err := parseReply(rest, &c, pending)
 		if err != nil {
-			return DccMessage{}, err
+			return DCCMessage{}, err
 		}
-		return DccMessage{Kind: DccMessageAccept, Accept: DccAccept{WireName: name, Tail: tail, Position: position}}, nil
+		return DCCMessage{Kind: DCCMessageAccept, Accept: DCCAccept{WireName: name, Tail: tail, Position: position}}, nil
 	}
-	other := DccUnknown
+	other := DCCUnknown
 	switch {
 	case is("TSEND"):
-		other = DccTurbo
+		other = DCCTurbo
 	case is("SSEND"):
-		other = DccSecureSend
+		other = DCCSecureSend
 	case is("CHAT"):
-		other = DccChat
+		other = DCCChat
 	case is("SCHAT"):
-		other = DccSecureChat
+		other = DCCSecureChat
 	}
-	return DccMessage{Kind: DccMessageOther, Other: other}, nil
+	return DCCMessage{Kind: DCCMessageOther, Other: other}, nil
 }
 
 func trimSpaces(b []byte) []byte {
@@ -733,7 +733,7 @@ func splitQuoted(args []byte) ([]byte, []byte, error) {
 		}
 	}
 	if closing <= 0 {
-		return nil, nil, dccParseError(DccParseUnterminatedQuote)
+		return nil, nil, dccParseError(DCCParseUnterminatedQuote)
 	}
 	return args[:closing+1], args[closing+2:], nil
 }
@@ -750,7 +750,7 @@ func isEmptyName(wire []byte) bool {
 	return len(wire) == 0 || (len(wire) == 2 && wire[0] == '"' && wire[1] == '"')
 }
 
-func parseSend(args []byte, c *Ctcp) (DccOffer, error) {
+func parseSend(args []byte, c *CTCP) (DCCOffer, error) {
 	args = trimSpaces(args)
 	var sh shape
 	var wire []byte
@@ -758,7 +758,7 @@ func parseSend(args []byte, c *Ctcp) (DccOffer, error) {
 	if len(args) > 0 && args[0] == '"' {
 		w, rest, err := splitQuoted(args)
 		if err != nil {
-			return DccOffer{}, err
+			return DCCOffer{}, err
 		}
 		wire, t = w, tailOf(rest)
 		switch {
@@ -769,16 +769,16 @@ func parseSend(args []byte, c *Ctcp) (DccOffer, error) {
 		case t.count == 4 && isZeroValued(t.tokens[2]):
 			sh = shapePassive
 		case t.count == 4:
-			return DccOffer{}, dccParseError(DccParseUnexpectedToken)
+			return DCCOffer{}, dccParseError(DCCParseUnexpectedToken)
 		default:
-			return DccOffer{}, dccParseError(DccParseBadFieldCount)
+			return DCCOffer{}, dccParseError(DCCParseBadFieldCount)
 		}
 	} else {
 		t = tailOf(args)
 		var fields int
 		switch {
 		case t.count <= 2:
-			return DccOffer{}, dccParseError(DccParseTooFewFields)
+			return DCCOffer{}, dccParseError(DCCParseTooFewFields)
 		case t.count == 3:
 			sh, fields = shapeLegacy, 2
 		case t.count > 4 && isZeroValued(t.tokens[2]):
@@ -789,38 +789,38 @@ func parseSend(args []byte, c *Ctcp) (DccOffer, error) {
 		wire = t.nameBefore(args, fields)
 	}
 	if isEmptyName(wire) {
-		return DccOffer{}, dccParseError(DccParseEmptyName)
+		return DCCOffer{}, dccParseError(DCCParseEmptyName)
 	}
-	var offer DccOffer
+	var offer DCCOffer
 	switch sh {
 	case shapeLegacy:
 		ep, err := activeEndpoint(t.field(2, 0), t.field(2, 1))
 		if err != nil {
-			return DccOffer{}, err
+			return DCCOffer{}, err
 		}
 		offer.Endpoint = ep
 	case shapeStandard:
 		ep, err := activeEndpoint(t.field(3, 0), t.field(3, 1))
 		if err != nil {
-			return DccOffer{}, err
+			return DCCOffer{}, err
 		}
 		size, ok := parseDecimal(t.field(3, 2))
 		if !ok {
-			return DccOffer{}, dccParseError(DccParseBadSize)
+			return DCCOffer{}, dccParseError(DCCParseBadSize)
 		}
 		offer.Endpoint, offer.Size, offer.HasSize = ep, size, true
 	case shapePassive:
 		claimed, ok := parseAddress(t.field(4, 0))
 		if !ok {
-			return DccOffer{}, dccParseError(DccParseBadAddress)
+			return DCCOffer{}, dccParseError(DCCParseBadAddress)
 		}
 		token, err := NewToken(t.field(4, 3))
 		if err != nil {
-			return DccOffer{}, dccParseError(DccParseBadToken)
+			return DCCOffer{}, dccParseError(DCCParseBadToken)
 		}
 		size, ok := parseDecimal(t.field(4, 2))
 		if !ok {
-			return DccOffer{}, dccParseError(DccParseBadSize)
+			return DCCOffer{}, dccParseError(DCCParseBadSize)
 		}
 		if inZeroNetwork(claimed) {
 			claimed = netip.Addr{}
@@ -829,11 +829,11 @@ func parseSend(args []byte, c *Ctcp) (DccOffer, error) {
 		offer.Size, offer.HasSize = size, true
 	}
 	if !c.FinalDelimiter() && (sh == shapeLegacy || c.NearLimit()) {
-		return DccOffer{}, dccParseError(DccParseSuspectedTruncation)
+		return DCCOffer{}, dccParseError(DCCParseSuspectedTruncation)
 	}
 	name, err := ownedName(wire)
 	if err != nil {
-		return DccOffer{}, err
+		return DCCOffer{}, err
 	}
 	offer.WireName = name
 	return offer, nil
@@ -841,18 +841,18 @@ func parseSend(args []byte, c *Ctcp) (DccOffer, error) {
 
 func activeEndpoint(addr, port []byte) (OfferEndpoint, error) {
 	if isZeroValued(port) {
-		return OfferEndpoint{}, dccParseError(DccParsePortZeroWithoutToken)
+		return OfferEndpoint{}, dccParseError(DCCParsePortZeroWithoutToken)
 	}
 	p, ok := parsePort(port)
 	if !ok {
-		return OfferEndpoint{}, dccParseError(DccParseBadPort)
+		return OfferEndpoint{}, dccParseError(DCCParseBadPort)
 	}
 	a, ok := parseAddress(addr)
 	if !ok {
-		return OfferEndpoint{}, dccParseError(DccParseBadAddress)
+		return OfferEndpoint{}, dccParseError(DCCParseBadAddress)
 	}
 	if inZeroNetwork(a) {
-		return OfferEndpoint{}, dccParseError(DccParseImplausibleAddress)
+		return OfferEndpoint{}, dccParseError(DCCParseImplausibleAddress)
 	}
 	return OfferEndpoint{Kind: EndpointActive, Addr: a, Port: p}, nil
 }
@@ -1031,15 +1031,15 @@ func ownedName(wire []byte) (WireName, error) {
 	if errors.As(err, &ne) {
 		switch ne.Kind {
 		case NameEmpty:
-			return WireName{}, dccParseError(DccParseEmptyName)
+			return WireName{}, dccParseError(DCCParseEmptyName)
 		case NameUnterminatedQuote:
-			return WireName{}, dccParseError(DccParseUnterminatedQuote)
+			return WireName{}, dccParseError(DCCParseUnterminatedQuote)
 		}
 	}
-	return WireName{}, dccParseError(DccParseBadName)
+	return WireName{}, dccParseError(DCCParseBadName)
 }
 
-func parseReply(args []byte, c *Ctcp, pending ReplyTailKind) (WireName, ReplyTail, uint64, error) {
+func parseReply(args []byte, c *CTCP, pending ReplyTailKind) (WireName, ReplyTail, uint64, error) {
 	var fields int
 	switch pending {
 	case ReplyTailActive:
@@ -1047,7 +1047,7 @@ func parseReply(args []byte, c *Ctcp, pending ReplyTailKind) (WireName, ReplyTai
 	case ReplyTailPassive:
 		fields = 3
 	default:
-		return WireName{}, ReplyTail{}, 0, dccParseError(DccParseUnsolicited)
+		return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseUnsolicited)
 	}
 	args = trimSpaces(args)
 	var wire []byte
@@ -1059,46 +1059,46 @@ func parseReply(args []byte, c *Ctcp, pending ReplyTailKind) (WireName, ReplyTai
 		}
 		wire, t = w, tailOf(rest)
 		if t.count != fields {
-			return WireName{}, ReplyTail{}, 0, dccParseError(DccParseBadFieldCount)
+			return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseBadFieldCount)
 		}
 	} else {
 		t = tailOf(args)
 		if t.count <= fields {
-			return WireName{}, ReplyTail{}, 0, dccParseError(DccParseTooFewFields)
+			return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseTooFewFields)
 		}
 		wire = t.nameBefore(args, fields)
 	}
 	if isEmptyName(wire) {
-		return WireName{}, ReplyTail{}, 0, dccParseError(DccParseEmptyName)
+		return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseEmptyName)
 	}
 	var rt ReplyTail
 	var position uint64
 	if pending == ReplyTailActive {
 		port, ok := parsePort(t.field(2, 0))
 		if !ok {
-			return WireName{}, ReplyTail{}, 0, dccParseError(DccParseBadPort)
+			return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseBadPort)
 		}
 		if position, ok = parseDecimal(t.field(2, 1)); !ok {
-			return WireName{}, ReplyTail{}, 0, dccParseError(DccParseBadPosition)
+			return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseBadPosition)
 		}
 		rt = ReplyTail{Kind: ReplyTailActive, Port: port}
 	} else {
 		if !isZeroValued(t.field(3, 0)) {
-			return WireName{}, ReplyTail{}, 0, dccParseError(DccParseBadPort)
+			return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseBadPort)
 		}
 		var ok bool
 		if position, ok = parseDecimal(t.field(3, 1)); !ok {
-			return WireName{}, ReplyTail{}, 0, dccParseError(DccParseBadPosition)
+			return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseBadPosition)
 		}
 		token, err := NewToken(t.field(3, 2))
 		if err != nil {
-			return WireName{}, ReplyTail{}, 0, dccParseError(DccParseBadToken)
+			return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseBadToken)
 		}
 		rt = ReplyTail{Kind: ReplyTailPassive, Token: token}
 	}
 	// A cut position would otherwise abort the attempt as a mismatch.
 	if !c.FinalDelimiter() && c.NearLimit() {
-		return WireName{}, ReplyTail{}, 0, dccParseError(DccParseSuspectedTruncation)
+		return WireName{}, ReplyTail{}, 0, dccParseError(DCCParseSuspectedTruncation)
 	}
 	name, err := ownedName(wire)
 	if err != nil {
@@ -1110,13 +1110,13 @@ func parseReply(args []byte, c *Ctcp, pending ReplyTailKind) (WireName, ReplyTai
 // EncodePassiveReply encodes the receiver's answer to a passive offer,
 // "DCC SEND <name> <addr> <port> <size> <token>" (PROTOCOL_SPEC.md §8): the
 // address and port it listens on, with the offer's name, size and token
-// echoed. Errors are *DccEncodeError.
+// echoed. Errors are *DCCEncodeError.
 //
-// ParseDcc refuses this shape, which only a sender reads, so it is not a
-// DccMessage and has no round trip.
+// ParseDCC refuses this shape, which only a sender reads, so it is not a
+// DCCMessage and has no round trip.
 func EncodePassiveReply(name WireName, addr netip.Addr, port uint16, size uint64, token Token) ([]byte, error) {
 	if name.IsZero() || port == 0 || token.IsZero() {
-		return nil, dccEncodeError(DccEncodeInvalidValue)
+		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
 	if err := checkAddress(addr); err != nil {
 		return nil, err
@@ -1132,9 +1132,9 @@ func EncodePassiveReply(name WireName, addr netip.Addr, port uint16, size uint64
 	args = strconv.AppendUint(args, size, 10)
 	args = append(args, ' ')
 	args = append(args, token.Bytes()...)
-	body, err := EncodeCtcp([]byte("DCC"), args)
+	body, err := EncodeCTCP([]byte("DCC"), args)
 	if err != nil {
-		return nil, dccEncodeError(DccEncodeTooLong)
+		return nil, dccEncodeError(DCCEncodeTooLong)
 	}
 	return body, nil
 }

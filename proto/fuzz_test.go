@@ -54,17 +54,17 @@ func withAllocRetry(t *testing.T, body func(a *allocCheck)) {
 }
 
 // checkRoundTrip: whatever the parser accepts must re-encode to the same value.
-func checkRoundTrip(t *testing.T, m *proto.DccMessage, pending proto.ReplyTailKind) {
+func checkRoundTrip(t *testing.T, m *proto.DCCMessage, pending proto.ReplyTailKind) {
 	t.Helper()
 	body, err := m.Encode()
 	if err != nil {
 		return
 	}
-	c, err := proto.ParseCtcp(body, proto.NewLineContext(0))
+	c, err := proto.ParseCTCP(body, proto.NewLineContext(0))
 	if err != nil {
 		t.Fatalf("encoded body %q did not parse: %v", body, err)
 	}
-	again, err := proto.ParseDcc(c, pending)
+	again, err := proto.ParseDCC(c, pending)
 	if err != nil || !again.Equal(m) {
 		t.Fatalf("round trip of %q: %v", body, err)
 	}
@@ -74,9 +74,9 @@ func checkRoundTrip(t *testing.T, m *proto.DccMessage, pending proto.ReplyTailKi
 // trips, and returns the bytes the library allocated.
 func fuzzDecodeLine(t *testing.T, line []byte) uint64 {
 	t.Helper()
-	var m proto.IrcMessage
+	var m proto.IRCMessage
 	var err error
-	total := measured(func() { m, err = proto.ParseIrcMessage(line) })
+	total := measured(func() { m, err = proto.ParseIRCMessage(line) })
 	if err != nil {
 		return total
 	}
@@ -88,16 +88,16 @@ func fuzzDecodeLine(t *testing.T, line []byte) uint64 {
 		for _, ok := tags.Next(); ok; _, ok = tags.Next() {
 		}
 	})
-	var in proto.InboundCtcp
+	var in proto.InboundCTCP
 	var ok bool
-	total += measured(func() { in, ok, err = proto.ExtractCtcp(&m) })
+	total += measured(func() { in, ok, err = proto.ExtractCTCP(&m) })
 	if !ok || err != nil {
 		return total
 	}
 	for _, p := range allocPendings {
-		var d proto.DccMessage
+		var d proto.DCCMessage
 		var derr error
-		total += measured(func() { d, derr = proto.ParseDcc(in.Ctcp, p) })
+		total += measured(func() { d, derr = proto.ParseDCC(in.CTCP, p) })
 		if derr == nil {
 			checkRoundTrip(t, &d, p)
 		}
@@ -152,7 +152,7 @@ func FuzzIrcLine(f *testing.F) {
 		withAllocRetry(t, func(ac *allocCheck) {
 			// The whole input also goes straight to the parser, unframed.
 			ac.bound(measured(func() {
-				if m, err := proto.ParseIrcMessage(data); err == nil {
+				if m, err := proto.ParseIRCMessage(data); err == nil {
 					tags := m.Tags()
 					for _, ok := tags.Next(); ok; _, ok = tags.Next() {
 					}
@@ -185,7 +185,7 @@ const sizeClassSlack = 64
 func checkBuilders(t *testing.T, a *allocCheck, nick proto.BotNick, body []byte, budget proto.LineBudget) {
 	t.Helper()
 	fits := 8+len(nick.Bytes())+2+len(body) <= budget.Limit()
-	builders := []func(proto.BotNick, []byte, proto.LineBudget) (proto.OutboundLine, error){proto.Privmsg, proto.CtcpPrivmsg}
+	builders := []func(proto.BotNick, []byte, proto.LineBudget) (proto.OutboundLine, error){proto.Privmsg, proto.CTCPPrivmsg}
 	for _, build := range builders {
 		var line proto.OutboundLine
 		var err error
@@ -205,7 +205,7 @@ func checkBuilders(t *testing.T, a *allocCheck, nick proto.BotNick, body []byte,
 		if n > uint64(len(line.Bytes()))+sizeClassSlack {
 			a.fail("accepted line of %d bytes allocated %d", len(line.Bytes()), n)
 		}
-		m, perr := proto.ParseIrcMessage(line.Bytes())
+		m, perr := proto.ParseIRCMessage(line.Bytes())
 		if perr != nil || m.NumParams() != 2 || !bytes.Equal(m.Param(0), nick.Bytes()) || !bytes.Equal(m.Param(1), body) {
 			t.Fatalf("%q does not parse back", line.Bytes())
 		}
@@ -226,15 +226,15 @@ func FuzzCtcp(f *testing.F) {
 func fuzzCtcpOnce(t *testing.T, ac *allocCheck, data []byte) {
 	selector, body := int(data[0]), data[1:]
 	line := proto.NewLineContext(selector * 4)
-	var c proto.Ctcp
+	var c proto.CTCP
 	var err error
-	ac.bound(measured(func() { c, err = proto.ParseCtcp(body, line) }))
+	ac.bound(measured(func() { c, err = proto.ParseCTCP(body, line) }))
 	if err == nil {
 		if c.NearLimit() != (selector*4 >= 480) {
 			t.Fatal("near limit")
 		}
-		if encoded, eerr := proto.EncodeCtcp(c.Tag(), c.Args()); eerr == nil {
-			again, aerr := proto.ParseCtcp(encoded, line)
+		if encoded, eerr := proto.EncodeCTCP(c.Tag(), c.Args()); eerr == nil {
+			again, aerr := proto.ParseCTCP(encoded, line)
 			if aerr != nil || !bytes.Equal(again.Tag(), c.Tag()) || !bytes.Equal(again.Args(), c.Args()) || !again.FinalDelimiter() {
 				t.Fatalf("%q does not round trip", encoded)
 			}
@@ -261,7 +261,7 @@ func fuzzCtcpOnce(t *testing.T, ac *allocCheck, data []byte) {
 		ac.fail("a refused line allocated %d bytes", n)
 	}
 
-	n = measured(func() { _, err = proto.EncodeCtcp([]byte("X"), body) })
+	n = measured(func() { _, err = proto.EncodeCTCP([]byte("X"), body) })
 	ac.bound(n)
 	if err != nil && n != 0 {
 		ac.fail("a refused CTCP body allocated")
@@ -315,13 +315,13 @@ func FuzzDccMessage(f *testing.F) {
 		if near {
 			line = proto.NewLineContext(480)
 		}
-		c, err := proto.ParseCtcp(body, line)
+		c, err := proto.ParseCTCP(body, line)
 		if err != nil {
 			return
 		}
-		var m proto.DccMessage
+		var m proto.DCCMessage
 		withAllocRetry(t, func(ac *allocCheck) {
-			ac.bound(measured(func() { m, err = proto.ParseDcc(c, pending) }))
+			ac.bound(measured(func() { m, err = proto.ParseDCC(c, pending) }))
 		})
 		if err == nil {
 			checkRoundTrip(t, &m, pending)
@@ -329,10 +329,10 @@ func FuzzDccMessage(f *testing.F) {
 
 		// Ask the parser, since a 0x01 inside args also closes the body.
 		if c.FinalDelimiter() {
-			if k, ok := parseKind(err); ok && k == proto.DccParseSuspectedTruncation {
+			if k, ok := parseKind(err); ok && k == proto.DCCParseSuspectedTruncation {
 				t.Fatal("suspected truncation with a closing delimiter")
 			}
-		} else if err == nil && m.Kind != proto.DccMessageOther && near {
+		} else if err == nil && m.Kind != proto.DCCMessageOther && near {
 			t.Fatal("unclosed message accepted near the limit")
 		}
 	})

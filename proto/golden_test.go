@@ -43,11 +43,11 @@ func gAddr(a netip.Addr) string {
 	return `"6:` + hex.EncodeToString(v[:]) + `"`
 }
 
-func gCtcp(c Ctcp) string {
+func gCtcp(c CTCP) string {
 	return fmt.Sprintf(`{"tag":%s,"args":%s,"final":%t,"near":%t}`, gHex(c.Tag()), gHex(c.Args()), c.FinalDelimiter(), c.NearLimit())
 }
 
-func gOffer(o *DccOffer) string {
+func gOffer(o *DCCOffer) string {
 	var ep string
 	switch o.Endpoint.Kind {
 	case EndpointActive:
@@ -83,40 +83,40 @@ func gReply(name WireName, t *ReplyTail, pos uint64) string {
 	return fmt.Sprintf(`{"name":%s,"tail":%s,"pos":%d}`, gHex(name.Bytes()), gTail(t), pos)
 }
 
-func gMsgFields(m *DccMessage) string {
+func gMsgFields(m *DCCMessage) string {
 	switch m.Kind {
-	case DccMessageSend:
+	case DCCMessageSend:
 		return `"send":` + gOffer(&m.Offer)
-	case DccMessageResume:
+	case DCCMessageResume:
 		return `"resume":` + gReply(m.Resume.WireName, &m.Resume.Tail, m.Resume.Position)
-	case DccMessageAccept:
+	case DCCMessageAccept:
 		return `"accept":` + gReply(m.Accept.WireName, &m.Accept.Tail, m.Accept.Position)
-	case DccMessageOther:
+	case DCCMessageOther:
 		return `"other":"` + m.Other.String() + `"`
 	default:
 		return `"unknown":null`
 	}
 }
 
-func gEncoded(m *DccMessage) string {
+func gEncoded(m *DCCMessage) string {
 	body, err := m.Encode()
 	if err != nil {
-		return gErr(err.(*DccEncodeError).Kind)
+		return gErr(err.(*DCCEncodeError).Kind)
 	}
 	return gHex(body)
 }
 
-func gDcc(c Ctcp, pending ReplyTailKind) string {
-	m, err := ParseDcc(c, pending)
+func gDcc(c CTCP, pending ReplyTailKind) string {
+	m, err := ParseDCC(c, pending)
 	if err != nil {
-		return gErr(err.(*DccParseError).Kind)
+		return gErr(err.(*DCCParseError).Kind)
 	}
 	return "{" + gMsgFields(&m) + `,"enc":` + gEncoded(&m) + "}"
 }
 
 var gPendings = [...]ReplyTailKind{ReplyTailNone, ReplyTailActive, ReplyTailPassive}
 
-func gDccAll(c Ctcp) string {
+func gDccAll(c CTCP) string {
 	parts := make([]string, len(gPendings))
 	for i, p := range gPendings {
 		parts[i] = gDcc(c, p)
@@ -145,9 +145,9 @@ var (
 )
 
 func gIrc(line []byte) string {
-	m, err := ParseIrcMessage(line)
+	m, err := ParseIRCMessage(line)
 	if err != nil {
-		return gErr(err.(*IrcError).Kind)
+		return gErr(err.(*IRCError).Kind)
 	}
 	var tags []string
 	it := m.Tags()
@@ -159,20 +159,20 @@ func gIrc(line []byte) string {
 		params = append(params, gHex(p))
 	}
 	inbound := "null"
-	c, ok, cerr := ExtractCtcp(&m)
+	c, ok, cerr := ExtractCTCP(&m)
 	switch {
 	case !ok:
 	case cerr != nil:
-		inbound = gErr(cerr.(*CtcpError).Kind)
+		inbound = gErr(cerr.(*CTCPError).Kind)
 	default:
 		var offer []string
 		for _, nick := range gNicks {
 			for _, mapping := range gMappings {
-				offer = append(offer, strconv.FormatBool(c.MayCarryDccOffer([]byte(nick), mapping)))
+				offer = append(offer, strconv.FormatBool(c.MayCarryDCCOffer([]byte(nick), mapping)))
 			}
 		}
 		inbound = fmt.Sprintf(`{"carrier":"%s","target":%s,"sender":%s,"ctcp":%s,"offer":[%s],"dcc":%s}`,
-			c.Carrier, gHex(c.Target), gOptHex(c.Sender, c.HasSender), gCtcp(c.Ctcp), strings.Join(offer, ","), gDccAll(c.Ctcp))
+			c.Carrier, gHex(c.Target), gOptHex(c.Sender, c.HasSender), gCtcp(c.CTCP), strings.Join(offer, ","), gDccAll(c.CTCP))
 	}
 	source, hasSource := m.Source()
 	nick, hasNick := m.SourceNick()
@@ -207,17 +207,17 @@ func gFramer(chunks [][]byte) string {
 }
 
 func gCtcpParse(body []byte, n, thr int) string {
-	c, err := ParseCtcp(body, NewLineContext(n).WithThreshold(thr))
+	c, err := ParseCTCP(body, NewLineContext(n).WithThreshold(thr))
 	if err != nil {
-		return gErr(err.(*CtcpError).Kind)
+		return gErr(err.(*CTCPError).Kind)
 	}
 	return gCtcp(c)
 }
 
 func gCtcpEncode(tag, args []byte) string {
-	body, err := EncodeCtcp(tag, args)
+	body, err := EncodeCTCP(tag, args)
 	if err != nil {
-		return gErr(err.(*CtcpEncodeError).Kind)
+		return gErr(err.(*CTCPEncodeError).Kind)
 	}
 	return gHex(body)
 }
@@ -244,13 +244,13 @@ func gCtcpFuzz(data []byte) string {
 	}
 	bot, _ := ParseBotNick([]byte("Bot"))
 	return fmt.Sprintf(`{"parse":%s,"line":%s,"enc":%s,"name":%s,"nick":%s,"nick_line":%s,"privmsg":%s,"ctcp_privmsg":%s}`,
-		parse, line, enc, name, nick, nickLine, gLine(Privmsg(bot, body, budget)), gLine(CtcpPrivmsg(bot, body, budget)))
+		parse, line, enc, name, nick, nickLine, gLine(Privmsg(bot, body, budget)), gLine(CTCPPrivmsg(bot, body, budget)))
 }
 
 func gDccParse(body []byte, n int) string {
-	c, err := ParseCtcp(body, NewLineContext(n))
+	c, err := ParseCTCP(body, NewLineContext(n))
 	if err != nil {
-		return `{"ctcp_err":"` + err.(*CtcpError).Kind.String() + `"}`
+		return `{"ctcp_err":"` + err.(*CTCPError).Kind.String() + `"}`
 	}
 	return gDccAll(c)
 }
@@ -333,14 +333,14 @@ func (r *jReply) build() (WireName, ReplyTail, error) {
 	return WireName{}, ReplyTail{}, errors.New("no tail")
 }
 
-func (j *jMsg) build() (DccMessage, error) {
+func (j *jMsg) build() (DCCMessage, error) {
 	switch {
 	case j.Send != nil:
 		name, err := NewWireName(j.Send.Name)
 		if err != nil {
-			return DccMessage{}, err
+			return DCCMessage{}, err
 		}
-		o := DccOffer{WireName: name}
+		o := DCCOffer{WireName: name}
 		if j.Send.Size != nil {
 			o.Size, o.HasSize = *j.Send.Size, true
 		}
@@ -348,38 +348,38 @@ func (j *jMsg) build() (DccMessage, error) {
 		case ep.Active != nil:
 			a, err := parseGoldenAddr(ep.Active.Addr)
 			if err != nil {
-				return DccMessage{}, err
+				return DCCMessage{}, err
 			}
 			o.Endpoint = OfferEndpoint{Kind: EndpointActive, Addr: a, Port: ep.Active.Port}
 		case ep.Passive != nil:
 			tok, err := NewToken(ep.Passive.Token)
 			if err != nil {
-				return DccMessage{}, err
+				return DCCMessage{}, err
 			}
 			o.Endpoint = OfferEndpoint{Kind: EndpointPassive, Token: tok}
 			if ep.Passive.Addr != nil {
 				if o.Endpoint.Addr, err = parseGoldenAddr(*ep.Passive.Addr); err != nil {
-					return DccMessage{}, err
+					return DCCMessage{}, err
 				}
 			}
 		default:
-			return DccMessage{}, errors.New("no endpoint")
+			return DCCMessage{}, errors.New("no endpoint")
 		}
-		return DccMessage{Kind: DccMessageSend, Offer: o}, nil
+		return DCCMessage{Kind: DCCMessageSend, Offer: o}, nil
 	case j.Resume != nil:
 		name, tail, err := j.Resume.build()
-		return DccMessage{Kind: DccMessageResume, Resume: DccResume{WireName: name, Tail: tail, Position: j.Resume.Pos}}, err
+		return DCCMessage{Kind: DCCMessageResume, Resume: DCCResume{WireName: name, Tail: tail, Position: j.Resume.Pos}}, err
 	case j.Accept != nil:
 		name, tail, err := j.Accept.build()
-		return DccMessage{Kind: DccMessageAccept, Accept: DccAccept{WireName: name, Tail: tail, Position: j.Accept.Pos}}, err
+		return DCCMessage{Kind: DCCMessageAccept, Accept: DCCAccept{WireName: name, Tail: tail, Position: j.Accept.Pos}}, err
 	case j.Other != nil:
-		for k := DccTurbo; k <= DccUnknown; k++ {
+		for k := DCCTurbo; k <= DCCUnknown; k++ {
 			if k.String() == *j.Other {
-				return DccMessage{Kind: DccMessageOther, Other: k}, nil
+				return DCCMessage{Kind: DCCMessageOther, Other: k}, nil
 			}
 		}
 	}
-	return DccMessage{}, errors.New("unknown message")
+	return DCCMessage{}, errors.New("unknown message")
 }
 
 // ---------------------------------------------------------------- replay
@@ -501,13 +501,13 @@ func TestGoldenNumber(t *testing.T) {
 		}
 		sizeBody := bytes.Join([][]byte{[]byte("\x01DCC SEND f 3232235777 5 "), v.In, {1}}, nil)
 		portBody := bytes.Join([][]byte{[]byte("\x01DCC SEND f 3232235777 "), v.In, []byte(" 1\x01")}, nil)
-		sc, err1 := ParseCtcp(sizeBody, ctx)
-		pc, err2 := ParseCtcp(portBody, ctx)
+		sc, err1 := ParseCTCP(sizeBody, ctx)
+		pc, err2 := ParseCTCP(portBody, ctx)
 		if err := errors.Join(err1, err2); err != nil {
 			return "", "", err
 		}
 		// The size field is exactly parseDecimal, so check it directly too.
-		m, err := ParseDcc(sc, ReplyTailNone)
+		m, err := ParseDCC(sc, ReplyTailNone)
 		value, ok := parseDecimal(v.In)
 		if (err == nil) != ok || (ok && m.Offer.Size != value) {
 			return "", "", fmt.Errorf("parseDecimal(%q) = %d, %t; ParseDcc: %v", v.In, value, ok, err)
@@ -557,7 +557,7 @@ func TestGoldenOutbound(t *testing.T) {
 			if v.Op == "privmsg" {
 				got = gLine(Privmsg(bot, v.In, budget))
 			} else {
-				got = gLine(CtcpPrivmsg(bot, v.In, budget))
+				got = gLine(CTCPPrivmsg(bot, v.In, budget))
 			}
 		case "source":
 			got = strconv.Itoa(LineBudgetForSource(v.In).Limit())
@@ -586,9 +586,9 @@ func TestGoldenXdcc(t *testing.T) {
 		if err := json.Unmarshal(line, &v); err != nil {
 			return "", "", err
 		}
-		var c XdccCommand
+		var c XDCCCommand
 		found := false
-		for k := XdccSend; k <= XdccRemove; k++ {
+		for k := XDCCSend; k <= XDCCRemove; k++ {
 			if k.String() == v.Cmd.Kind {
 				c.Kind, found = k, true
 			}
@@ -600,19 +600,19 @@ func TestGoldenXdcc(t *testing.T) {
 		case "Number":
 			c.Pack = PackRef{Kind: PackNumber, Value: v.Cmd.V}
 		case "Crc32":
-			c.Pack = PackRef{Kind: PackCrc32, Value: v.Cmd.V}
+			c.Pack = PackRef{Kind: PackCRC32, Value: v.Cmd.V}
 		default:
 			c.Entry = v.Cmd.V
 		}
-		style := XdccStyle{}
-		if v.Style[0] == XdccLower.String() {
-			style.Case = XdccLower
+		style := XDCCStyle{}
+		if v.Style[0] == XDCCLower.String() {
+			style.Case = XDCCLower
 		}
-		if v.Style[1] == XdccVerbGet.String() {
-			style.Verb = XdccVerbGet
+		if v.Style[1] == XDCCVerbGet.String() {
+			style.Verb = XDCCVerbGet
 		}
-		if v.Style[2] == XdccPackBare.String() {
-			style.PackForm = XdccPackBare
+		if v.Style[2] == XDCCPackBare.String() {
+			style.PackForm = XDCCPackBare
 		}
 		text, err := c.Encode(style)
 		if err != nil {

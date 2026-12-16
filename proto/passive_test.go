@@ -24,19 +24,19 @@ func TestEncodePassiveReply(t *testing.T) {
 		port uint16
 		tok  Token
 		want string
-		err  DccEncodeErrorKind
+		err  DCCEncodeErrorKind
 	}{
 		{v4, 50000, tok, "\x01DCC SEND \"a b.bin\" 3221225985 50000 1024 77\x01", 0},
 		{v6, 1, tok, "\x01DCC SEND \"a b.bin\" 2001:db8::1 1 1024 77\x01", 0},
-		{v4, 0, tok, "", DccEncodeInvalidValue},
-		{v4, 1, Token{}, "", DccEncodeInvalidValue},
-		{netip.Addr{}, 1, tok, "", DccEncodeInvalidValue},
-		{netip.MustParseAddr("0.1.2.3"), 1, tok, "", DccEncodeUnrepresentableAddress},
-		{netip.MustParseAddr("fe80::1%eth0"), 1, tok, "", DccEncodeUnrepresentableAddress},
+		{v4, 0, tok, "", DCCEncodeInvalidValue},
+		{v4, 1, Token{}, "", DCCEncodeInvalidValue},
+		{netip.Addr{}, 1, tok, "", DCCEncodeInvalidValue},
+		{netip.MustParseAddr("0.1.2.3"), 1, tok, "", DCCEncodeUnrepresentableAddress},
+		{netip.MustParseAddr("fe80::1%eth0"), 1, tok, "", DCCEncodeUnrepresentableAddress},
 	}
 	for _, c := range cases {
 		got, err := EncodePassiveReply(name, c.addr, c.port, 1024, c.tok)
-		var e *DccEncodeError
+		var e *DCCEncodeError
 		switch {
 		case c.want != "" && (err != nil || string(got) != c.want):
 			t.Errorf("%v %d: got %q, %v", c.addr, c.port, got, err)

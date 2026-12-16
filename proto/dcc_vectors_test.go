@@ -29,36 +29,36 @@ func dccBody(args []byte, kind string, closed bool) []byte {
 	return body
 }
 
-func parseKind(err error) (proto.DccParseErrorKind, bool) {
-	var e *proto.DccParseError
+func parseKind(err error) (proto.DCCParseErrorKind, bool) {
+	var e *proto.DCCParseError
 	if errors.As(err, &e) {
 		return e.Kind, true
 	}
 	return 0, false
 }
 
-func mustCtcpX(t *testing.T, body []byte, line proto.LineContext) proto.Ctcp {
+func mustCtcpX(t *testing.T, body []byte, line proto.LineContext) proto.CTCP {
 	t.Helper()
-	c, err := proto.ParseCtcp(body, line)
+	c, err := proto.ParseCTCP(body, line)
 	if err != nil {
 		t.Fatalf("%q: %v", body, err)
 	}
 	return c
 }
 
-func offerWith(t *testing.T, args []byte, closed bool, line proto.LineContext) (proto.DccOffer, error) {
+func offerWith(t *testing.T, args []byte, closed bool, line proto.LineContext) (proto.DCCOffer, error) {
 	t.Helper()
-	m, err := proto.ParseDcc(mustCtcpX(t, dccBody(args, "SEND", closed), line), proto.ReplyTailNone)
+	m, err := proto.ParseDCC(mustCtcpX(t, dccBody(args, "SEND", closed), line), proto.ReplyTailNone)
 	if err != nil {
-		return proto.DccOffer{}, err
+		return proto.DCCOffer{}, err
 	}
-	if m.Kind != proto.DccMessageSend {
+	if m.Kind != proto.DCCMessageSend {
 		t.Fatalf("not an offer: %v", m.Kind)
 	}
 	return m.Offer, nil
 }
 
-func offerOf(t *testing.T, args string) (proto.DccOffer, error) {
+func offerOf(t *testing.T, args string) (proto.DCCOffer, error) {
 	t.Helper()
 	return offerWith(t, []byte(args), true, vShort)
 }
@@ -123,7 +123,7 @@ func accepted(t *testing.T, args string, w want) {
 	}
 }
 
-func refused(t *testing.T, args string, w proto.DccParseErrorKind) {
+func refused(t *testing.T, args string, w proto.DCCParseErrorKind) {
 	t.Helper()
 	_, err := offerOf(t, args)
 	if k, ok := parseKind(err); !ok || k != w {
@@ -148,30 +148,30 @@ func TestAllThirtyFiveResearchVectors(t *testing.T) {
 	accepted(t, "f.bin "+vA+" 5000", leg("f.bin", ip, 5000))
 	accepted(t, "\"a b.bin\" "+vA+" 5000", leg("a b.bin", ip, 5000))
 
-	refused(t, "f.bin "+vA+" 70000 1024", proto.DccParseBadPort)
-	refused(t, "f.bin "+vA+" -5000 1024", proto.DccParseBadPort)
-	refused(t, "f.bin "+vA+" 5000 -1", proto.DccParseBadSize)
-	refused(t, "f.bin "+vA+" 5000 +1", proto.DccParseBadSize)
-	refused(t, "f.bin "+vA+" 5000 18446744073709551616", proto.DccParseBadSize)
-	refused(t, "f.bin "+vA+" 5000 1k", proto.DccParseBadSize)
-	refused(t, "f.bin "+vA+" abc 1024", proto.DccParseBadPort)
-	refused(t, "f.bin 4294967296 5000 1024", proto.DccParseBadAddress)
-	refused(t, "f.bin 999.1.1.1 5000 1024", proto.DccParseBadAddress)
-	refused(t, "f.bin host.example 5000 1024", proto.DccParseBadAddress)
-	refused(t, "f.bin 5000 1024 77", proto.DccParseImplausibleAddress)
-	refused(t, "f.bin "+vA+" 5000 1024 77", proto.DccParseImplausibleAddress)
-	refused(t, "\"f.bin\" "+vA+" 5000 1024 77", proto.DccParseUnexpectedToken)
-	refused(t, "f.bin "+vA+" 0 1024", proto.DccParsePortZeroWithoutToken)
-	refused(t, "a b.bin "+vA+" 5000", proto.DccParseBadPort)
-	refused(t, "report 2024 "+vA+" 5000", proto.DccParseBadPort)
-	refused(t, "f.bin "+vA, proto.DccParseTooFewFields)
-	refused(t, "\"a b.bin "+vA+" 5000 1024", proto.DccParseUnterminatedQuote)
-	refused(t, "\"\" "+vA+" 5000 1024", proto.DccParseEmptyName)
-	refused(t, "f.bin 199 0 1024 "+strings.Repeat("x", 65), proto.DccParseBadToken)
-	refused(t, "f.bin 199 0 -1 77", proto.DccParseBadSize)
+	refused(t, "f.bin "+vA+" 70000 1024", proto.DCCParseBadPort)
+	refused(t, "f.bin "+vA+" -5000 1024", proto.DCCParseBadPort)
+	refused(t, "f.bin "+vA+" 5000 -1", proto.DCCParseBadSize)
+	refused(t, "f.bin "+vA+" 5000 +1", proto.DCCParseBadSize)
+	refused(t, "f.bin "+vA+" 5000 18446744073709551616", proto.DCCParseBadSize)
+	refused(t, "f.bin "+vA+" 5000 1k", proto.DCCParseBadSize)
+	refused(t, "f.bin "+vA+" abc 1024", proto.DCCParseBadPort)
+	refused(t, "f.bin 4294967296 5000 1024", proto.DCCParseBadAddress)
+	refused(t, "f.bin 999.1.1.1 5000 1024", proto.DCCParseBadAddress)
+	refused(t, "f.bin host.example 5000 1024", proto.DCCParseBadAddress)
+	refused(t, "f.bin 5000 1024 77", proto.DCCParseImplausibleAddress)
+	refused(t, "f.bin "+vA+" 5000 1024 77", proto.DCCParseImplausibleAddress)
+	refused(t, "\"f.bin\" "+vA+" 5000 1024 77", proto.DCCParseUnexpectedToken)
+	refused(t, "f.bin "+vA+" 0 1024", proto.DCCParsePortZeroWithoutToken)
+	refused(t, "a b.bin "+vA+" 5000", proto.DCCParseBadPort)
+	refused(t, "report 2024 "+vA+" 5000", proto.DCCParseBadPort)
+	refused(t, "f.bin "+vA, proto.DCCParseTooFewFields)
+	refused(t, "\"a b.bin "+vA+" 5000 1024", proto.DCCParseUnterminatedQuote)
+	refused(t, "\"\" "+vA+" 5000 1024", proto.DCCParseEmptyName)
+	refused(t, "f.bin 199 0 1024 "+strings.Repeat("x", 65), proto.DCCParseBadToken)
+	refused(t, "f.bin 199 0 -1 77", proto.DCCParseBadSize)
 }
 
-func refusedWith(t *testing.T, args string, closed bool, line proto.LineContext, w proto.DccParseErrorKind) {
+func refusedWith(t *testing.T, args string, closed bool, line proto.LineContext, w proto.DCCParseErrorKind) {
 	t.Helper()
 	_, err := offerWith(t, []byte(args), closed, line)
 	if k, ok := parseKind(err); !ok || k != w {
@@ -180,8 +180,8 @@ func refusedWith(t *testing.T, args string, closed bool, line proto.LineContext,
 }
 
 func TestResearchTruncationRules(t *testing.T) {
-	refusedWith(t, "f.bin "+vA+" 5000", false, vShort, proto.DccParseSuspectedTruncation)
-	refusedWith(t, "f.bin "+vA+" 5000 10", false, vNear, proto.DccParseSuspectedTruncation)
+	refusedWith(t, "f.bin "+vA+" 5000", false, vShort, proto.DCCParseSuspectedTruncation)
+	refusedWith(t, "f.bin "+vA+" 5000 10", false, vNear, proto.DCCParseSuspectedTruncation)
 	o, err := offerWith(t, []byte("f.bin "+vA+" 5000 1024"), false, vShort)
 	if err != nil || !o.HasSize || o.Size != 1024 {
 		t.Fatal(err)
@@ -193,7 +193,7 @@ func TestTruncationAppliesToEachShapeAndOnlyWithoutTheDelimiter(t *testing.T) {
 		if _, err := offerWith(t, []byte(args), false, vShort); err != nil {
 			t.Fatal(args, err)
 		}
-		refusedWith(t, args, false, vNear, proto.DccParseSuspectedTruncation)
+		refusedWith(t, args, false, vNear, proto.DCCParseSuspectedTruncation)
 		if _, err := offerWith(t, []byte(args), true, vNear); err != nil {
 			t.Fatal(args, err)
 		}
@@ -204,7 +204,7 @@ func TestTruncationAppliesToEachShapeAndOnlyWithoutTheDelimiter(t *testing.T) {
 }
 
 func TestAFieldErrorOutranksSuspectedTruncation(t *testing.T) {
-	refusedWith(t, "f.bin "+vA+" 70000 1024", false, vNear, proto.DccParseBadPort)
+	refusedWith(t, "f.bin "+vA+" 70000 1024", false, vNear, proto.DCCParseBadPort)
 }
 
 func TestWireNameKeepsQuotesAndInternalSpacesExactly(t *testing.T) {
@@ -234,13 +234,13 @@ func TestClosingQuoteIsTheLastQuoteFollowedByASpace(t *testing.T) {
 	if err != nil || string(o.WireName.Name()) != "a\" b" {
 		t.Fatal(err)
 	}
-	refused(t, "\" "+vA+" 5000 1024", proto.DccParseUnterminatedQuote)
-	refused(t, "\"name\"", proto.DccParseUnterminatedQuote)
+	refused(t, "\" "+vA+" 5000 1024", proto.DCCParseUnterminatedQuote)
+	refused(t, "\"name\"", proto.DCCParseUnterminatedQuote)
 }
 
 func TestQuotedTailCounts(t *testing.T) {
 	for _, args := range []string{"\"f\" 1", "\"f\" 1 2 3 4 5", "\"f\" 1 2 3 4 5 6 7 8 9", "\"\" 1 2 3 4 5"} {
-		refused(t, args, proto.DccParseBadFieldCount)
+		refused(t, args, proto.DCCParseBadFieldCount)
 	}
 }
 
@@ -251,27 +251,27 @@ func TestZeroValuedPortSelectsPassiveInAnySpelling(t *testing.T) {
 
 func TestAZeroLongerThanANumberIsNotZeroValued(t *testing.T) {
 	zeros := strings.Repeat("0", 21)
-	refused(t, "\"f\" "+vA+" "+zeros+" 5 t", proto.DccParseUnexpectedToken)
-	refused(t, "f "+vA+" "+zeros+" 5", proto.DccParseBadPort)
+	refused(t, "\"f\" "+vA+" "+zeros+" 5 t", proto.DCCParseUnexpectedToken)
+	refused(t, "f "+vA+" "+zeros+" 5", proto.DCCParseBadPort)
 }
 
 func TestNumbersMayHaveLeadingZerosUpToTwentyDigits(t *testing.T) {
 	accepted(t, "f 192.168.1.1 05000 001", std("f", "192.168.1.1", 5000, 1))
-	refused(t, "f "+vA+" 5000 "+strings.Repeat("0", 20)+"1", proto.DccParseBadSize)
+	refused(t, "f "+vA+" 5000 "+strings.Repeat("0", 20)+"1", proto.DCCParseBadSize)
 	accepted(t, "f "+vA+" 65535 18446744073709551615", std("f", "192.168.1.1", 65535, 1<<64-1))
 }
 
 func TestValidationOrderDecidesTheReportedError(t *testing.T) {
 	// Standard and legacy: port zero, port, address, implausible address, size.
-	refused(t, "f host 0 -1", proto.DccParsePortZeroWithoutToken)
-	refused(t, "f host abc -1", proto.DccParseBadPort)
-	refused(t, "f host 5000 -1", proto.DccParseBadAddress)
-	refused(t, "f 5 5000 -1", proto.DccParseImplausibleAddress)
-	refused(t, "f "+vA+" 5000 -1", proto.DccParseBadSize)
+	refused(t, "f host 0 -1", proto.DCCParsePortZeroWithoutToken)
+	refused(t, "f host abc -1", proto.DCCParseBadPort)
+	refused(t, "f host 5000 -1", proto.DCCParseBadAddress)
+	refused(t, "f 5 5000 -1", proto.DCCParseImplausibleAddress)
+	refused(t, "f "+vA+" 5000 -1", proto.DCCParseBadSize)
 	// Passive: address, token, size.
-	refused(t, "f host 0 -1 "+strings.Repeat("x", 65), proto.DccParseBadAddress)
-	refused(t, "f 199 0 -1 "+strings.Repeat("x", 65), proto.DccParseBadToken)
-	refused(t, "f 199 0 -1 ok", proto.DccParseBadSize)
+	refused(t, "f host 0 -1 "+strings.Repeat("x", 65), proto.DCCParseBadAddress)
+	refused(t, "f 199 0 -1 "+strings.Repeat("x", 65), proto.DCCParseBadToken)
+	refused(t, "f 199 0 -1 ok", proto.DCCParseBadSize)
 }
 
 func TestAddressesAreParsedAsUntrustedLiterals(t *testing.T) {
@@ -280,29 +280,29 @@ func TestAddressesAreParsedAsUntrustedLiterals(t *testing.T) {
 	accepted(t, "f ::ffff:8.8.8.8 5 1", std("f", "::ffff:8.8.8.8", 5, 1))
 	// Private and loopback claims parse. Refusing them is the policy layer's job.
 	accepted(t, "f 2130706433 5 1", std("f", "127.0.0.1", 5, 1))
-	refused(t, "f 16777215 5 1", proto.DccParseImplausibleAddress)
-	refused(t, "f 0 5 1", proto.DccParseImplausibleAddress)
-	refused(t, "f 0.0.0.1 5 1", proto.DccParseImplausibleAddress)
-	refused(t, "f 1.2.3 5 1", proto.DccParseBadAddress)
-	refused(t, "f 01.2.3.4 5 1", proto.DccParseBadAddress)
-	refused(t, "f fe80::1%eth0 5 1", proto.DccParseBadAddress)
-	refused(t, "f :::: 5 1", proto.DccParseBadAddress)
-	refused(t, "f \xff:\xfe 5 1", proto.DccParseBadAddress)
+	refused(t, "f 16777215 5 1", proto.DCCParseImplausibleAddress)
+	refused(t, "f 0 5 1", proto.DCCParseImplausibleAddress)
+	refused(t, "f 0.0.0.1 5 1", proto.DCCParseImplausibleAddress)
+	refused(t, "f 1.2.3 5 1", proto.DCCParseBadAddress)
+	refused(t, "f 01.2.3.4 5 1", proto.DCCParseBadAddress)
+	refused(t, "f fe80::1%eth0 5 1", proto.DCCParseBadAddress)
+	refused(t, "f :::: 5 1", proto.DCCParseBadAddress)
+	refused(t, "f \xff:\xfe 5 1", proto.DCCParseBadAddress)
 }
 
 func TestPassiveAddressIsSyntaxCheckedButAZeroNetworkClaimIsDropped(t *testing.T) {
 	accepted(t, "f 199 0 5 t", pas("f", "", 5, "t"))
 	accepted(t, "f 0.0.0.1 0 5 t", pas("f", "", 5, "t"))
 	accepted(t, "f 2001:db8::9 0 5 t", pas("f", "2001:db8::9", 5, "t"))
-	refused(t, "f host.example 0 5 t", proto.DccParseBadAddress)
+	refused(t, "f host.example 0 5 t", proto.DCCParseBadAddress)
 }
 
 func TestTokenAlphabetAndLength(t *testing.T) {
 	longest := strings.Repeat("x", 64)
 	accepted(t, "f 199 0 5 "+longest, pas("f", "", 5, longest))
 	accepted(t, "f 199 0 5 !~", pas("f", "", 5, "!~"))
-	refused(t, "f 199 0 5 a\"b", proto.DccParseBadToken)
-	refused(t, "f 199 0 5 \x7f", proto.DccParseBadToken)
+	refused(t, "f 199 0 5 a\"b", proto.DCCParseBadToken)
+	refused(t, "f 199 0 5 \x7f", proto.DCCParseBadToken)
 }
 
 func TestAMalformedStandardOfferNeverFallsBack(t *testing.T) {
@@ -326,16 +326,16 @@ func TestAnEmbeddedDelimiterClosesTheMessage(t *testing.T) {
 	if !c.FinalDelimiter() {
 		t.Fatal()
 	}
-	m, err := proto.ParseDcc(c, proto.ReplyTailNone)
-	if err != nil || m.Kind != proto.DccMessageSend || string(m.Offer.WireName.Bytes()) != "\x10\"" || m.Offer.Size != 10 {
+	m, err := proto.ParseDCC(c, proto.ReplyTailNone)
+	if err != nil || m.Kind != proto.DCCMessageSend || string(m.Offer.WireName.Bytes()) != "\x10\"" || m.Offer.Size != 10 {
 		t.Fatal(err)
 	}
 }
 
 func TestMatchingOfTagAndTypeIgnoresASCIICase(t *testing.T) {
 	for _, body := range []string{"\x01dcc send f 3232235777 5 1\x01", "\x01DcC SeNd f 3232235777 5 1\x01"} {
-		m, err := proto.ParseDcc(mustCtcpX(t, []byte(body), vShort), proto.ReplyTailNone)
-		if err != nil || m.Kind != proto.DccMessageSend {
+		m, err := proto.ParseDCC(mustCtcpX(t, []byte(body), vShort), proto.ReplyTailNone)
+		if err != nil || m.Kind != proto.DCCMessageSend {
 			t.Fatal(body, err)
 		}
 	}
@@ -344,36 +344,36 @@ func TestMatchingOfTagAndTypeIgnoresASCIICase(t *testing.T) {
 func TestOtherDccTypesAreNamedAndNeverTreatedAsSend(t *testing.T) {
 	cases := []struct {
 		in   string
-		kind proto.DccKind
+		kind proto.DCCKind
 	}{
-		{"\x01DCC TSEND f 1 2 3\x01", proto.DccTurbo},
-		{"\x01TDCC SEND f 3232235777 5 1\x01", proto.DccTurbo},
-		{"\x01DCC SSEND f 3232235777 5 1\x01", proto.DccSecureSend},
-		{"\x01DCC CHAT chat 3232235777 5\x01", proto.DccChat},
-		{"\x01DCC SCHAT chat 3232235777 5\x01", proto.DccSecureChat},
-		{"\x01DCC NEWTHING f\x01", proto.DccUnknown},
-		{"\x01DCC SE\x01", proto.DccUnknown},
+		{"\x01DCC TSEND f 1 2 3\x01", proto.DCCTurbo},
+		{"\x01TDCC SEND f 3232235777 5 1\x01", proto.DCCTurbo},
+		{"\x01DCC SSEND f 3232235777 5 1\x01", proto.DCCSecureSend},
+		{"\x01DCC CHAT chat 3232235777 5\x01", proto.DCCChat},
+		{"\x01DCC SCHAT chat 3232235777 5\x01", proto.DCCSecureChat},
+		{"\x01DCC NEWTHING f\x01", proto.DCCUnknown},
+		{"\x01DCC SE\x01", proto.DCCUnknown},
 	}
 	for _, c := range cases {
-		m, err := proto.ParseDcc(mustCtcpX(t, []byte(c.in), vShort), proto.ReplyTailNone)
-		if err != nil || m.Kind != proto.DccMessageOther || m.Other != c.kind {
+		m, err := proto.ParseDCC(mustCtcpX(t, []byte(c.in), vShort), proto.ReplyTailNone)
+		if err != nil || m.Kind != proto.DCCMessageOther || m.Other != c.kind {
 			t.Fatalf("%q: %v %v", c.in, m.Other, err)
 		}
 	}
 }
 
 func TestOtherCtcpAndEmptyDccAreRefused(t *testing.T) {
-	_, err := proto.ParseDcc(mustCtcpX(t, []byte("\x01VERSION\x01"), vShort), proto.ReplyTailNone)
-	if k, _ := parseKind(err); k != proto.DccParseNotDcc {
+	_, err := proto.ParseDCC(mustCtcpX(t, []byte("\x01VERSION\x01"), vShort), proto.ReplyTailNone)
+	if k, _ := parseKind(err); k != proto.DCCParseNotDCC {
 		t.Fatal(err)
 	}
 	for _, in := range []string{"\x01DCC\x01", "\x01DCC \x01", "\x01DCC    \x01"} {
-		_, err := proto.ParseDcc(mustCtcpX(t, []byte(in), vShort), proto.ReplyTailNone)
-		if k, _ := parseKind(err); k != proto.DccParseMissingType {
+		_, err := proto.ParseDCC(mustCtcpX(t, []byte(in), vShort), proto.ReplyTailNone)
+		if k, _ := parseKind(err); k != proto.DCCParseMissingType {
 			t.Fatalf("%q: %v", in, err)
 		}
 	}
-	refused(t, "", proto.DccParseTooFewFields)
+	refused(t, "", proto.DCCParseTooFewFields)
 }
 
 // Cases shaped after senders recorded in PROTOCOL_SPEC.md §2. They were
@@ -395,18 +395,18 @@ func TestDocumentedSenderForms(t *testing.T) {
 	accepted(t, "big.bin 1572395042 40001 6442450944", std("big.bin", ex, 40001, 6_442_450_944))
 }
 
-func reply(t *testing.T, in string, line proto.LineContext, pending proto.ReplyTailKind) (proto.DccMessage, error) {
+func reply(t *testing.T, in string, line proto.LineContext, pending proto.ReplyTailKind) (proto.DCCMessage, error) {
 	t.Helper()
-	return proto.ParseDcc(mustCtcpX(t, []byte(in), line), pending)
+	return proto.ParseDCC(mustCtcpX(t, []byte(in), line), pending)
 }
 
-func accept(t *testing.T, in string, pending proto.ReplyTailKind) (proto.DccAccept, error) {
+func accept(t *testing.T, in string, pending proto.ReplyTailKind) (proto.DCCAccept, error) {
 	t.Helper()
 	m, err := reply(t, in, vShort, pending)
 	if err != nil {
-		return proto.DccAccept{}, err
+		return proto.DCCAccept{}, err
 	}
-	if m.Kind != proto.DccMessageAccept {
+	if m.Kind != proto.DCCMessageAccept {
 		t.Fatalf("not an accept: %v", m.Kind)
 	}
 	return m.Accept, nil
@@ -443,23 +443,23 @@ func TestAcceptFailuresAreExact(t *testing.T) {
 	cases := []struct {
 		in      string
 		pending proto.ReplyTailKind
-		want    proto.DccParseErrorKind
+		want    proto.DCCParseErrorKind
 	}{
-		{"\x01DCC ACCEPT f 70000 1\x01", act, proto.DccParseBadPort},
-		{"\x01DCC ACCEPT f 0 1\x01", act, proto.DccParseBadPort},
-		{"\x01DCC ACCEPT f x 1\x01", act, proto.DccParseBadPort},
-		{"\x01DCC ACCEPT f 5000 -1\x01", act, proto.DccParseBadPosition},
-		{"\x01DCC ACCEPT f 5000 18446744073709551616\x01", act, proto.DccParseBadPosition},
-		{"\x01DCC ACCEPT 5000 1\x01", act, proto.DccParseTooFewFields},
-		{"\x01DCC ACCEPT \"f\" 5000 1 t\x01", act, proto.DccParseBadFieldCount},
-		{"\x01DCC ACCEPT \"\" 5000 1\x01", act, proto.DccParseEmptyName},
-		{"\x01DCC ACCEPT \"f 5000 1\x01", act, proto.DccParseUnterminatedQuote},
-		{"\x01DCC ACCEPT f 5 1 t\x01", pas, proto.DccParseBadPort},
-		{"\x01DCC ACCEPT f 0 x t\x01", pas, proto.DccParseBadPosition},
-		{"\x01DCC ACCEPT f 0 1 a\"b\x01", pas, proto.DccParseBadToken},
-		{"\x01DCC ACCEPT 0 1 t\x01", pas, proto.DccParseTooFewFields},
-		{"\x01DCC ACCEPT \"f\" 5000 1\x01", pas, proto.DccParseBadFieldCount},
-		{"\x01DCC ACCEPT \"f\" 0 1\x01", pas, proto.DccParseBadFieldCount},
+		{"\x01DCC ACCEPT f 70000 1\x01", act, proto.DCCParseBadPort},
+		{"\x01DCC ACCEPT f 0 1\x01", act, proto.DCCParseBadPort},
+		{"\x01DCC ACCEPT f x 1\x01", act, proto.DCCParseBadPort},
+		{"\x01DCC ACCEPT f 5000 -1\x01", act, proto.DCCParseBadPosition},
+		{"\x01DCC ACCEPT f 5000 18446744073709551616\x01", act, proto.DCCParseBadPosition},
+		{"\x01DCC ACCEPT 5000 1\x01", act, proto.DCCParseTooFewFields},
+		{"\x01DCC ACCEPT \"f\" 5000 1 t\x01", act, proto.DCCParseBadFieldCount},
+		{"\x01DCC ACCEPT \"\" 5000 1\x01", act, proto.DCCParseEmptyName},
+		{"\x01DCC ACCEPT \"f 5000 1\x01", act, proto.DCCParseUnterminatedQuote},
+		{"\x01DCC ACCEPT f 5 1 t\x01", pas, proto.DCCParseBadPort},
+		{"\x01DCC ACCEPT f 0 x t\x01", pas, proto.DCCParseBadPosition},
+		{"\x01DCC ACCEPT f 0 1 a\"b\x01", pas, proto.DCCParseBadToken},
+		{"\x01DCC ACCEPT 0 1 t\x01", pas, proto.DCCParseTooFewFields},
+		{"\x01DCC ACCEPT \"f\" 5000 1\x01", pas, proto.DCCParseBadFieldCount},
+		{"\x01DCC ACCEPT \"f\" 0 1\x01", pas, proto.DCCParseBadFieldCount},
 	}
 	for _, c := range cases {
 		_, err := accept(t, c.in, c.pending)
@@ -472,7 +472,7 @@ func TestAcceptFailuresAreExact(t *testing.T) {
 func TestAcceptWithNoPendingAttemptIsUnsolicited(t *testing.T) {
 	for _, in := range []string{"\x01DCC ACCEPT f 5000 1\x01", "\x01DCC RESUME f 5000 1\x01"} {
 		_, err := reply(t, in, vShort, proto.ReplyTailNone)
-		if k, _ := parseKind(err); k != proto.DccParseUnsolicited {
+		if k, _ := parseKind(err); k != proto.DCCParseUnsolicited {
 			t.Fatal(err)
 		}
 	}
@@ -481,7 +481,7 @@ func TestAcceptWithNoPendingAttemptIsUnsolicited(t *testing.T) {
 func TestACutAcceptIsRefusedRatherThanReadAsAPositionMismatch(t *testing.T) {
 	cut := "\x01DCC ACCEPT f 5000 10"
 	_, err := reply(t, cut, vNear, proto.ReplyTailActive)
-	if k, _ := parseKind(err); k != proto.DccParseSuspectedTruncation {
+	if k, _ := parseKind(err); k != proto.DCCParseSuspectedTruncation {
 		t.Fatal(err)
 	}
 	if _, err := reply(t, cut, vShort, proto.ReplyTailActive); err != nil {
@@ -503,7 +503,7 @@ func TestContextDecidesTheTailWithNoGuessing(t *testing.T) {
 
 func TestResumeParsesWithTheSameRules(t *testing.T) {
 	m, err := reply(t, "\x01DCC RESUME \"a b\" 5000 7\x01", vShort, proto.ReplyTailActive)
-	if err != nil || m.Kind != proto.DccMessageResume || string(m.Resume.WireName.Bytes()) != "\"a b\"" || m.Resume.Position != 7 {
+	if err != nil || m.Kind != proto.DCCMessageResume || string(m.Resume.WireName.Bytes()) != "\"a b\"" || m.Resume.Position != 7 {
 		t.Fatal(err)
 	}
 }
@@ -513,22 +513,22 @@ func TestEncoderRefusesZeroValues(t *testing.T) {
 	tok, _ := proto.NewToken([]byte("t"))
 	ip := netip.MustParseAddr("8.8.8.8")
 	cases := []struct {
-		m    proto.DccMessage
-		want proto.DccEncodeErrorKind
+		m    proto.DCCMessage
+		want proto.DCCEncodeErrorKind
 	}{
-		{proto.DccMessage{}, proto.DccEncodeInvalidValue},
-		{proto.DccMessage{Offer: proto.DccOffer{WireName: name}}, proto.DccEncodeInvalidValue},
-		{proto.DccMessage{Offer: proto.DccOffer{WireName: name, Endpoint: proto.OfferEndpoint{Addr: ip}}}, proto.DccEncodeInvalidValue},
-		{proto.DccMessage{Offer: proto.DccOffer{WireName: name, HasSize: true, Endpoint: proto.OfferEndpoint{Kind: proto.EndpointPassive}}}, proto.DccEncodeInvalidValue},
-		{proto.DccMessage{Offer: proto.DccOffer{WireName: name, Endpoint: proto.OfferEndpoint{Addr: netip.MustParseAddr("fe80::1%eth0"), Port: 1}}}, proto.DccEncodeUnrepresentableAddress},
-		{proto.DccMessage{Offer: proto.DccOffer{WireName: name, Endpoint: proto.OfferEndpoint{Kind: proto.EndpointPassive, Token: tok}}}, proto.DccEncodePassiveNeedsSize},
-		{proto.DccMessage{Kind: proto.DccMessageResume, Resume: proto.DccResume{WireName: name}}, proto.DccEncodeInvalidValue},
-		{proto.DccMessage{Kind: proto.DccMessageAccept, Accept: proto.DccAccept{WireName: name, Tail: proto.ReplyTail{Kind: proto.ReplyTailPassive}}}, proto.DccEncodeInvalidValue},
-		{proto.DccMessage{Kind: proto.DccMessageOther}, proto.DccEncodeUnsupported},
+		{proto.DCCMessage{}, proto.DCCEncodeInvalidValue},
+		{proto.DCCMessage{Offer: proto.DCCOffer{WireName: name}}, proto.DCCEncodeInvalidValue},
+		{proto.DCCMessage{Offer: proto.DCCOffer{WireName: name, Endpoint: proto.OfferEndpoint{Addr: ip}}}, proto.DCCEncodeInvalidValue},
+		{proto.DCCMessage{Offer: proto.DCCOffer{WireName: name, HasSize: true, Endpoint: proto.OfferEndpoint{Kind: proto.EndpointPassive}}}, proto.DCCEncodeInvalidValue},
+		{proto.DCCMessage{Offer: proto.DCCOffer{WireName: name, Endpoint: proto.OfferEndpoint{Addr: netip.MustParseAddr("fe80::1%eth0"), Port: 1}}}, proto.DCCEncodeUnrepresentableAddress},
+		{proto.DCCMessage{Offer: proto.DCCOffer{WireName: name, Endpoint: proto.OfferEndpoint{Kind: proto.EndpointPassive, Token: tok}}}, proto.DCCEncodePassiveNeedsSize},
+		{proto.DCCMessage{Kind: proto.DCCMessageResume, Resume: proto.DCCResume{WireName: name}}, proto.DCCEncodeInvalidValue},
+		{proto.DCCMessage{Kind: proto.DCCMessageAccept, Accept: proto.DCCAccept{WireName: name, Tail: proto.ReplyTail{Kind: proto.ReplyTailPassive}}}, proto.DCCEncodeInvalidValue},
+		{proto.DCCMessage{Kind: proto.DCCMessageOther}, proto.DCCEncodeUnsupported},
 	}
 	for i, c := range cases {
 		_, err := c.m.Encode()
-		var e *proto.DccEncodeError
+		var e *proto.DCCEncodeError
 		if !errors.As(err, &e) || e.Kind != c.want {
 			t.Fatalf("case %d: %v", i, err)
 		}

@@ -72,19 +72,19 @@ var allocPendings = [...]proto.ReplyTailKind{proto.ReplyTailNone, proto.ReplyTai
 
 // decodeLine runs one line through every layer, and drops every value.
 func decodeLine(line []byte) {
-	m, err := proto.ParseIrcMessage(line)
+	m, err := proto.ParseIRCMessage(line)
 	if err != nil {
 		return
 	}
 	tags := m.Tags()
 	for _, ok := tags.Next(); ok; _, ok = tags.Next() {
 	}
-	in, ok, err := proto.ExtractCtcp(&m)
+	in, ok, err := proto.ExtractCTCP(&m)
 	if !ok || err != nil {
 		return
 	}
 	for _, p := range allocPendings {
-		_, _ = proto.ParseDcc(in.Ctcp, p)
+		_, _ = proto.ParseDCC(in.CTCP, p)
 	}
 }
 
@@ -135,12 +135,12 @@ func framerAllocatesOnceAndAFailedDecodeAllocatesNothing(t *testing.T) {
 	if got < proto.MaxLineLen+1 || got > proto.MaxLineLen+1+1024 {
 		t.Fatalf("framer allocated %d bytes", got)
 	}
-	c, err := proto.ParseCtcp([]byte("\x01DCC SEND f.bin 3232235777 70000 1024\x01"), proto.NewLineContext(100))
+	c, err := proto.ParseCTCP([]byte("\x01DCC SEND f.bin 3232235777 70000 1024\x01"), proto.NewLineContext(100))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var perr error
-	if n := leastOf(func() { _, perr = proto.ParseDcc(c, proto.ReplyTailNone) }); n != 0 || perr == nil {
+	if n := leastOf(func() { _, perr = proto.ParseDCC(c, proto.ReplyTailNone) }); n != 0 || perr == nil {
 		t.Fatalf("refused parse allocated %d bytes (%v)", n, perr)
 	}
 }
@@ -223,7 +223,7 @@ func oversizedOutboundValuesAreRefusedBeforeAllocating(t *testing.T) {
 		if outboundErr(err) != tooLong || n > errorValueBytes {
 			t.Fatalf("privmsg %d: %v, %d bytes", size, err, n)
 		}
-		n = leastOf(func() { _, err = proto.CtcpPrivmsg(bot, ctcp, budget) })
+		n = leastOf(func() { _, err = proto.CTCPPrivmsg(bot, ctcp, budget) })
 		t.Logf("ctcp_privmsg of %9d bytes: %d bytes allocated", size, n)
 		if outboundErr(err) != tooLong || n > errorValueBytes {
 			t.Fatalf("ctcp_privmsg %d: %v, %d bytes", size, err, n)
@@ -241,14 +241,14 @@ func oversizedOutboundValuesAreRefusedBeforeAllocating(t *testing.T) {
 			var lineErr, tagErr, nickErr, nameErr error
 			n = leastOf(func() {
 				_, lineErr = proto.NewOutboundLine(plain, budget)
-				_, tagErr = proto.EncodeCtcp([]byte("X"), plain)
+				_, tagErr = proto.EncodeCTCP([]byte("X"), plain)
 				_, nickErr = proto.ParseBotNick(plain)
 				_, nameErr = proto.NewWireName(plain)
 			})
-			var ce *proto.CtcpEncodeError
+			var ce *proto.CTCPEncodeError
 			var ne *proto.NameError
 			if outboundErr(lineErr).Kind != proto.OutboundTooLong ||
-				!errors.As(tagErr, &ce) || ce.Kind != proto.CtcpEncodeTooLong ||
+				!errors.As(tagErr, &ce) || ce.Kind != proto.CTCPEncodeTooLong ||
 				outboundErr(nickErr).Kind != proto.OutboundBadNick ||
 				!errors.As(nameErr, &ne) || ne.Kind != proto.NameTooLong {
 				t.Fatalf("other builders %d", size)

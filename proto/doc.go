@@ -7,7 +7,7 @@
 // Every parser works on []byte, because IRC is byte-oriented and filenames must
 // survive byte-exact for RESUME. See docs/PROTOCOL_SPEC.md.
 //
-// Parsed values are untrusted. An address in a DccOffer is what a remote party
+// Parsed values are untrusted. An address in a DCCOffer is what a remote party
 // claimed, not an approved destination, and a WireName is not a safe filename.
 // Those decisions belong to package policy and later layers.
 //

@@ -171,7 +171,7 @@ type attempt struct {
 	name      policy.SafeName
 	haveName  bool
 	sidecar   bool // preflight found a partial for name
-	offer     proto.DccOffer
+	offer     proto.DCCOffer
 	approved  policy.ApprovedAddr
 	worker    *store.Worker
 	results   chan store.Result
@@ -422,9 +422,9 @@ func (a *attempt) act(act machine.Action) {
 	case machine.ActSendRequest:
 		a.sendRequest()
 	case machine.ActSendCancel:
-		a.bestEffort(proto.XdccCancel)
+		a.bestEffort(proto.XDCCCancel)
 	case machine.ActSendRemove:
-		a.bestEffort(proto.XdccRemove)
+		a.bestEffort(proto.XDCCRemove)
 	case machine.ActCheckOffer:
 		a.checkOffer()
 	case machine.ActSendResume:
@@ -559,7 +559,7 @@ func (a *attempt) result(r store.Result) {
 	case store.JobVerify:
 		in := machine.Input{Kind: machine.InVerifyDone, OK: r.Err == nil, Length: r.Length}
 		if exp := a.t.req.sha256; exp != nil && r.Err == nil {
-			in.Digest, in.Integrity = machine.DigestMismatch, machine.IntegritySha256HostSupplied
+			in.Digest, in.Integrity = machine.DigestMismatch, machine.IntegritySHA256HostSupplied
 			if *exp == r.SHA256 {
 				in.Digest = machine.DigestMatch
 			}
@@ -714,7 +714,7 @@ func (a *attempt) mail(m mail) {
 	}
 }
 
-func (a *attempt) offerMail(o proto.DccOffer) {
+func (a *attempt) offerMail(o proto.DCCOffer) {
 	k := a.s.Kind()
 	first := k == machine.StateAwaitingOffer || k == machine.StateQueued
 	if a.choice != nil {
@@ -857,8 +857,8 @@ func (a *attempt) checkOffer() {
 // sendRequest hands XDCC SEND to the link, waiting for it to be ready, and
 // fails the attempt with LinkStalled after LineSendTimeout.
 func (a *attempt) sendRequest() {
-	cmd := proto.XdccCommand{Kind: proto.XdccSend, Pack: a.t.req.pack}
-	line, err := cmd.ToLine(a.t.req.bot, a.c.cfg.XdccStyle, proto.DefaultLineBudget())
+	cmd := proto.XDCCCommand{Kind: proto.XDCCSend, Pack: a.t.req.pack}
+	line, err := cmd.ToLine(a.t.req.bot, a.c.cfg.XDCCStyle, proto.DefaultLineBudget())
 	if err != nil {
 		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
 		return
@@ -881,9 +881,9 @@ func (a *attempt) sendRequest() {
 	}
 }
 
-func (a *attempt) bestEffort(kind proto.XdccCommandKind) {
-	cmd := proto.XdccCommand{Kind: kind}
-	if line, err := cmd.ToLine(a.t.req.bot, a.c.cfg.XdccStyle, proto.DefaultLineBudget()); err == nil {
+func (a *attempt) bestEffort(kind proto.XDCCCommandKind) {
+	cmd := proto.XDCCCommand{Kind: kind}
+	if line, err := cmd.ToLine(a.t.req.bot, a.c.cfg.XDCCStyle, proto.DefaultLineBudget()); err == nil {
 		a.c.sendBestEffort(line)
 	}
 }
@@ -893,7 +893,7 @@ func (a *attempt) sendResume(pos uint64) {
 	if a.offer.Endpoint.Kind == proto.EndpointPassive {
 		tail = proto.ReplyTail{Kind: proto.ReplyTailPassive, Token: a.offer.Endpoint.Token}
 	}
-	msg := proto.DccMessage{Kind: proto.DccMessageResume, Resume: proto.DccResume{
+	msg := proto.DCCMessage{Kind: proto.DCCMessageResume, Resume: proto.DCCResume{
 		WireName: a.offer.WireName,
 		Tail:     tail,
 		Position: pos,
@@ -901,7 +901,7 @@ func (a *attempt) sendResume(pos uint64) {
 	body, err := msg.Encode()
 	var line proto.OutboundLine
 	if err == nil {
-		line, err = proto.CtcpPrivmsg(a.t.req.bot, body, proto.DefaultLineBudget())
+		line, err = proto.CTCPPrivmsg(a.t.req.bot, body, proto.DefaultLineBudget())
 	}
 	if err != nil {
 		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})

@@ -8,17 +8,17 @@ import (
 	"testing"
 )
 
-func mustParse(t *testing.T, line string) IrcMessage {
+func mustParse(t *testing.T, line string) IRCMessage {
 	t.Helper()
-	m, err := ParseIrcMessage([]byte(line))
+	m, err := ParseIRCMessage([]byte(line))
 	if err != nil {
 		t.Fatalf("%q: %v", line, err)
 	}
 	return m
 }
 
-func ircKind(err error) (IrcErrorKind, bool) {
-	var e *IrcError
+func ircKind(err error) (IRCErrorKind, bool) {
+	var e *IRCError
 	if errors.As(err, &e) {
 		return e.Kind, true
 	}
@@ -117,24 +117,24 @@ func TestBudgetsAreIndependent(t *testing.T) {
 	if len(line) != MaxLineLen {
 		t.Fatal(len(line))
 	}
-	m, err := ParseIrcMessage(line)
+	m, err := ParseIRCMessage(line)
 	if err != nil || m.MessageLen() != MaxMessageLen {
 		t.Fatal(err)
 	}
 	// Spare tag space does not lengthen a message.
 	line = append([]byte("@a "), body(MaxMessageLen+1)...)
-	if k, _ := ircKind(errOf(ParseIrcMessage(line))); k != IrcMessageTooLong {
+	if k, _ := ircKind(errOf(ParseIRCMessage(line))); k != IRCMessageTooLong {
 		t.Fatal(k)
 	}
 	// A short message does not lengthen the tags.
 	over := append(append([]byte("@"), bytes.Repeat([]byte("a"), MaxTagSectionLen-1)...), " C"...)
-	if k, _ := ircKind(errOf(ParseIrcMessage(over))); k != IrcTagsTooLong {
+	if k, _ := ircKind(errOf(ParseIRCMessage(over))); k != IRCTagsTooLong {
 		t.Fatal(k)
 	}
-	if k, _ := ircKind(errOf(ParseIrcMessage(body(MaxMessageLen + 1)))); k != IrcMessageTooLong {
+	if k, _ := ircKind(errOf(ParseIRCMessage(body(MaxMessageLen + 1)))); k != IRCMessageTooLong {
 		t.Fatal(k)
 	}
-	if _, err := ParseIrcMessage(body(MaxMessageLen)); err != nil {
+	if _, err := ParseIRCMessage(body(MaxMessageLen)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -142,10 +142,10 @@ func TestBudgetsAreIndependent(t *testing.T) {
 func errOf[T any](_ T, err error) error { return err }
 
 func TestTagSectionWithNoSpaceIsRefused(t *testing.T) {
-	if k, _ := ircKind(errOf(ParseIrcMessage([]byte("@a=1")))); k != IrcMissingCommand {
+	if k, _ := ircKind(errOf(ParseIRCMessage([]byte("@a=1")))); k != IRCMissingCommand {
 		t.Fatal(k)
 	}
-	if k, _ := ircKind(errOf(ParseIrcMessage(bytes.Repeat([]byte("@"), MaxTagSectionLen+1)))); k != IrcTagsTooLong {
+	if k, _ := ircKind(errOf(ParseIRCMessage(bytes.Repeat([]byte("@"), MaxTagSectionLen+1)))); k != IRCTagsTooLong {
 		t.Fatal(k)
 	}
 }
@@ -153,14 +153,14 @@ func TestTagSectionWithNoSpaceIsRefused(t *testing.T) {
 func TestMalformedLinesAreRefused(t *testing.T) {
 	cases := []struct {
 		line string
-		want IrcErrorKind
+		want IRCErrorKind
 	}{
-		{"", IrcMissingCommand}, {"   ", IrcMissingCommand}, {":", IrcEmptyPrefix},
-		{": CMD", IrcEmptyPrefix}, {":src", IrcMissingCommand}, {"@t :src", IrcMissingCommand},
-		{"12", IrcBadCommand}, {"C1 x", IrcBadCommand}, {"1234 x", IrcBadCommand},
+		{"", IRCMissingCommand}, {"   ", IRCMissingCommand}, {":", IRCEmptyPrefix},
+		{": CMD", IRCEmptyPrefix}, {":src", IRCMissingCommand}, {"@t :src", IRCMissingCommand},
+		{"12", IRCBadCommand}, {"C1 x", IRCBadCommand}, {"1234 x", IRCBadCommand},
 	}
 	for _, c := range cases {
-		k, ok := ircKind(errOf(ParseIrcMessage([]byte(c.line))))
+		k, ok := ircKind(errOf(ParseIRCMessage([]byte(c.line))))
 		if !ok || k != c.want {
 			t.Fatalf("%q: %v", c.line, k)
 		}
@@ -169,14 +169,14 @@ func TestMalformedLinesAreRefused(t *testing.T) {
 
 func TestControlBytesAreRefusedAnywhere(t *testing.T) {
 	for _, line := range []string{"CMD a\rb", "CMD a\nb", "CMD a\x00b", "@a\x00 CMD", "CMD\r"} {
-		if k, ok := ircKind(errOf(ParseIrcMessage([]byte(line)))); !ok || k != IrcForbiddenByte {
+		if k, ok := ircKind(errOf(ParseIRCMessage([]byte(line)))); !ok || k != IRCForbiddenByte {
 			t.Fatalf("%q", line)
 		}
 	}
 }
 
 func TestIrcErrorTextMatchesRust(t *testing.T) {
-	if got := (&IrcError{Kind: IrcBadCommand}).Error(); got != "invalid command" {
+	if got := (&IRCError{Kind: IRCBadCommand}).Error(); got != "invalid command" {
 		t.Fatal(got)
 	}
 }

@@ -355,7 +355,7 @@ N6. `ApprovedAddr`: private fields (canonical IpAddr, NonZeroU16), not Clone/Cop
     FromStr/Deserialize, read accessors `ip()`, `port()`, `socket_addr()`. Only `check` builds it. Docs state:
     a decision for one endpoint at one moment, does not authenticate the peer, future `net` must call
     `check` again immediately before connecting (SEC-2), and parsing an offer never produces one. No function
-    takes `DccOffer` or `OfferEndpoint`; passive offers have nothing to approve.
+    takes `DCCOffer` or `OfferEndpoint`; passive offers have nothing to approve.
 N7. Refusal enum `NetRefusal` non_exhaustive, naming the reason and class; Copy; no hostile data retained.
 
 ### S. Filename policy (`name.rs`)

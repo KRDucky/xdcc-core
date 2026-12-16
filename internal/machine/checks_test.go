@@ -126,7 +126,7 @@ func TestNoEvidenceFromNotices(t *testing.T) {
 	}
 	w.step(Input{Kind: InFinalizeDone, Finalize: FinalizePublished, Publication: PublicationDurable})
 	o, _ := w.s.Outcome()
-	if o.Kind != TerminalCompleted || o.Integrity != IntegritySha256HostSupplied || o.Publication != PublicationDurable {
+	if o.Kind != TerminalCompleted || o.Integrity != IntegritySHA256HostSupplied || o.Publication != PublicationDurable {
 		t.Fatalf("outcome %+v", o)
 	}
 }

@@ -714,7 +714,7 @@ Implemented as a state value plus a pure function:
 func Step(s State, in Input, now time.Duration, p *Params) (State, []Action)
 ```
 
-`State` is a struct whose `Kind` is a `uint8` enum, with per-state fields, as `proto.DccMessage` is. `now` is monotonic time since an origin the engine chooses, the same convention as `policy.OfferRateLimiter.Check`. The machine reads no clock. `Params` holds the configuration and profile, and `Step` does not modify it. It is not named `ctx`, so it is not mistaken for a `context.Context`. `Input` covers parsed IRC events, socket and disk results, timers, and cancel. `Action` covers send a line, connect, listen, open a partial, set a timer, emit an event. The engine executes actions. Property tests (`rapid`) can run the machine with no sockets at all.
+`State` is a struct whose `Kind` is a `uint8` enum, with per-state fields, as `proto.DCCMessage` is. `now` is monotonic time since an origin the engine chooses, the same convention as `policy.OfferRateLimiter.Check`. The machine reads no clock. `Params` holds the configuration and profile, and `Step` does not modify it. It is not named `ctx`, so it is not mistaken for a `context.Context`. `Input` covers parsed IRC events, socket and disk results, timers, and cancel. `Action` covers send a line, connect, listen, open a partial, set a timer, emit an event. The engine executes actions. Property tests (`rapid`) can run the machine with no sockets at all.
 
 ### 7.1 Overview
 
@@ -1271,7 +1271,7 @@ Everything below is a proposal, except §8.3, which is implemented. Names may ch
 | `Config`, `SecurityPolicy`, `policy.NetPolicy`, `RetryPolicy` | ACK writer |
 | `profile.BotProfile`, `profile.ID` | Exact profile values, which are documented but can change |
 | `link.Link`, `link.Host`, `InboundTx`, `OutboundRx`, `link.Event` | Built-in client internals |
-| `proto.DccMessage`, `proto.DccOffer`, `proto.XdccCommand`, parse functions | Line-buffer details |
+| `proto.DCCMessage`, `proto.DCCOffer`, `proto.XDCCCommand`, parse functions | Line-buffer details |
 
 Adding a constant to an exported enum type, or a field to an exported struct, is allowed in a minor release. So host code gives every `switch` over a library enum a `default` case, and writes struct literals with field names. Inside the library, switches stay exhaustive (GO_PORT.md §3). The ACK default was decided after E1, as D9: 8 bytes above 4 GiB.
 
@@ -1299,7 +1299,7 @@ func (r PackRequest) WithConflictPolicy(c ConflictPolicy) PackRequest
 
 ```go
 type PackRef struct {
-	Kind  PackRefKind // PackNumber or PackCrc32
+	Kind  PackRefKind // PackNumber or PackCRC32
 	Value uint32      // a pack number is never 0
 }
 
@@ -1313,18 +1313,18 @@ A zero `PackRequest`, or one built from a zero `BotNick`, is refused by `Request
 
 Implemented in M1, and ported to Go in G0 (GO_PORT.md), in package `proto`. It imports no runtime package. Three changes from the original sketch were needed:
 
-- `ParseCtcp` takes a `LineContext`, because a body alone cannot show how long its line was, and `DccParseSuspectedTruncation` needs that.
-- `ParseDcc` takes the pending attempt's tail kind, `ReplyTailNone` when nothing is pending, because ACCEPT cannot be parsed without it (`PROTOCOL_SPEC.md` §7.5).
+- `ParseCTCP` takes a `LineContext`, because a body alone cannot show how long its line was, and `DCCParseSuspectedTruncation` needs that.
+- `ParseDCC` takes the pending attempt's tail kind, `ReplyTailNone` when nothing is pending, because ACCEPT cannot be parsed without it (`PROTOCOL_SPEC.md` §7.5).
 - Sanitising is `policy.SafeNameFromWire(proto.WireName)`, added in M2, so `proto` does not depend on `policy`.
 
 Byte slices in parsed values are subslices of the input, so the caller must not modify the input while a value is in use (GO_PORT.md §3).
 
 ```go
-func ParseCtcp(body []byte, line LineContext) (Ctcp, error)      // errors are *CtcpError
-func ParseDcc(c Ctcp, pending ReplyTailKind) (DccMessage, error) // errors are *DccParseError
+func ParseCTCP(body []byte, line LineContext) (CTCP, error)      // errors are *CTCPError
+func ParseDCC(c CTCP, pending ReplyTailKind) (DCCMessage, error) // errors are *DCCParseError
 
 func NewLineContext(messageLen int) LineContext // bytes outside the tags, without CRLF
-func LineContextOf(m *IrcMessage) LineContext
+func LineContextOf(m *IRCMessage) LineContext
 
 type ReplyTailKind uint8
 
@@ -1334,42 +1334,42 @@ const (
 	ReplyTailPassive
 )
 
-type DccParseError struct {
-	Kind DccParseErrorKind
+type DCCParseError struct {
+	Kind DCCParseErrorKind
 }
 
-type DccParseErrorKind uint8
+type DCCParseErrorKind uint8
 
 const (
-	DccParseNotDcc DccParseErrorKind = iota
-	DccParseMissingType
-	DccParseTooFewFields
-	DccParseBadFieldCount
-	DccParseEmptyName
-	DccParseUnterminatedQuote
-	DccParseUnexpectedToken
-	DccParsePortZeroWithoutToken
-	DccParseBadPort
-	DccParseBadAddress
-	DccParseImplausibleAddress
-	DccParseBadSize
-	DccParseBadPosition
-	DccParseBadToken
-	DccParseSuspectedTruncation
-	DccParseUnsolicited
-	DccParseBadName
+	DCCParseNotDCC DCCParseErrorKind = iota
+	DCCParseMissingType
+	DCCParseTooFewFields
+	DCCParseBadFieldCount
+	DCCParseEmptyName
+	DCCParseUnterminatedQuote
+	DCCParseUnexpectedToken
+	DCCParsePortZeroWithoutToken
+	DCCParseBadPort
+	DCCParseBadAddress
+	DCCParseImplausibleAddress
+	DCCParseBadSize
+	DCCParseBadPosition
+	DCCParseBadToken
+	DCCParseSuspectedTruncation
+	DCCParseUnsolicited
+	DCCParseBadName
 )
 
-// DccMessage is untrusted. Kind says which other field holds it.
-type DccMessage struct {
-	Kind   DccMessageKind // DccMessageSend, DccMessageResume, DccMessageAccept, DccMessageOther
-	Offer  DccOffer
-	Resume DccResume
-	Accept DccAccept
-	Other  DccKind // TSEND, TDCC, SSEND, CHAT, SCHAT, unknown: named, not read
+// DCCMessage is untrusted. Kind says which other field holds it.
+type DCCMessage struct {
+	Kind   DCCMessageKind // DCCMessageSend, DCCMessageResume, DCCMessageAccept, DCCMessageOther
+	Offer  DCCOffer
+	Resume DCCResume
+	Accept DCCAccept
+	Other  DCCKind // TSEND, TDCC, SSEND, CHAT, SCHAT, unknown: named, not read
 }
 
-type DccOffer struct {
+type DCCOffer struct {
 	WireName WireName // exact bytes and quoting, for echo
 	Endpoint OfferEndpoint
 	Size     uint64 // valid if HasSize
@@ -1395,14 +1395,14 @@ The rest of the M1 surface:
 | Item | Purpose |
 |---|---|
 | `NewLineFramer`, `LineFramer.{Push, Pending, IsDiscarding, Reset}` | Bounded incremental framing. `Push` returns one `Step` with `Consumed` and an optional `Frame`. Used through the pointer `NewLineFramer` returns, and never copied, which keeps its one buffer fixed. |
-| `ParseIrcMessage` | Allocation-free message parsing, with lazy `Tags()` |
-| `ExtractCtcp`, `InboundCtcp.MayCarryDccOffer` | CTCP with its carrier and target, for `PROTOCOL_SPEC.md` §4 rule 5 |
-| `EncodeCtcp`, `DccMessage.Encode` | Canonical bodies |
-| `OutboundLine`, `LineBudget`, `Privmsg`, `CtcpPrivmsg` | Validated lines with an explicit relay budget. A refused value allocates nothing. |
-| `XdccCommand`, `XdccStyle`, `PackRef` | Request builders |
+| `ParseIRCMessage` | Allocation-free message parsing, with lazy `Tags()` |
+| `ExtractCTCP`, `InboundCTCP.MayCarryDCCOffer` | CTCP with its carrier and target, for `PROTOCOL_SPEC.md` §4 rule 5 |
+| `EncodeCTCP`, `DCCMessage.Encode` | Canonical bodies |
+| `OutboundLine`, `LineBudget`, `Privmsg`, `CTCPPrivmsg` | Validated lines with an explicit relay budget. A refused value allocates nothing. |
+| `XDCCCommand`, `XDCCStyle`, `PackRef` | Request builders |
 | `CaseMapping` | `ascii`, `rfc1459`, `rfc1459-strict` |
 
-`InboundLine` from the link contract in §6 has no type yet, since nothing carries one until M6. `ParseIrcMessage` and `LineFramer` enforce its limits.
+`InboundLine` from the link contract in §6 has no type yet, since nothing carries one until M6. `ParseIRCMessage` and `LineFramer` enforce its limits.
 
 ### 8.4 Starting, observing, and cancelling
 

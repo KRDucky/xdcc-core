@@ -18,7 +18,7 @@ func TestDownloadAndPublish(t *testing.T) {
 	e := newEnv(t)
 	data := content(1, 50_000)
 	sum := sha256.Sum256(data)
-	r, sh := e.download("file.bin", data, Job{SHA256: &sum, Integrity: machine.IntegritySha256HostSupplied})
+	r, sh := e.download("file.bin", data, Job{SHA256: &sum, Integrity: machine.IntegritySHA256HostSupplied})
 	if r.Err != nil || !r.Claimed || r.Path != "file.bin" {
 		t.Fatalf("finalize: %+v", r)
 	}
@@ -27,7 +27,7 @@ func TestDownloadAndPublish(t *testing.T) {
 		t.Fatalf("left behind: %v", got)
 	}
 	out, ok := sh.Outcome.Load()
-	if !ok || out.Kind != machine.TerminalCompleted || out.Integrity != machine.IntegritySha256HostSupplied || out.CleanupPending {
+	if !ok || out.Kind != machine.TerminalCompleted || out.Integrity != machine.IntegritySHA256HostSupplied || out.CleanupPending {
 		t.Fatalf("outcome %+v", out)
 	}
 	if sh.Ledger.Load() != machine.LedgerCleaned {

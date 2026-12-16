@@ -46,8 +46,8 @@ const (
 type mail struct {
 	kind   mailKind
 	epoch  link.Epoch
-	offer  proto.DccOffer
-	accept proto.DccAccept
+	offer  proto.DCCOffer
+	accept proto.DCCAccept
 	text   []byte
 }
 
@@ -363,7 +363,7 @@ func (s *session) queue(r *lineReq) {
 
 // line routes one inbound line. Parse failures change nothing (§6, rule 1).
 func (s *session) line(l link.InboundLine) {
-	msg, err := proto.ParseIrcMessage(l.Bytes())
+	msg, err := proto.ParseIRCMessage(l.Bytes())
 	if err != nil {
 		s.ignored.Add(1)
 		return
@@ -378,17 +378,17 @@ func (s *session) line(l link.InboundLine) {
 		s.nickChange(sender, msg.Param(0))
 		return
 	}
-	c, isCtcp, cerr := proto.ExtractCtcp(&msg)
+	c, isCtcp, cerr := proto.ExtractCTCP(&msg)
 	if isCtcp {
-		if cerr != nil || !c.MayCarryDccOffer(s.own, s.cm) {
+		if cerr != nil || !c.MayCarryDCCOffer(s.own, s.cm) {
 			s.ignored.Add(1) // §4 rule 5: DCC only by PRIVMSG to us
 			return
 		}
 		// An offer parses without a pending tail; ACCEPT needs the
 		// route's tail kind, so it is parsed per candidate.
-		if m, err := proto.ParseDcc(c.Ctcp, proto.ReplyTailNone); err == nil {
+		if m, err := proto.ParseDCC(c.CTCP, proto.ReplyTailNone); err == nil {
 			rt := (*route)(nil)
-			if m.Kind == proto.DccMessageSend {
+			if m.Kind == proto.DCCMessageSend {
 				rt = s.pick(sender, func(rt *route) (bool, uint8) {
 					name := m.Offer.WireName.Bytes()
 					return true, b2u(!(rt.name != nil && bytes.Equal(rt.name, name)))*4 + uint8(rt.phase)
@@ -414,13 +414,13 @@ func (s *session) line(l link.InboundLine) {
 			rt.t.deliver(mail{kind: mailOffer, epoch: s.epoch, offer: m.Offer})
 			return
 		}
-		var acc proto.DccAccept
+		var acc proto.DCCAccept
 		rt := s.pick(sender, func(rt *route) (bool, uint8) {
 			if rt.tail.Kind == proto.ReplyTailNone {
 				return false, 0
 			}
-			m, err := proto.ParseDcc(c.Ctcp, rt.tail.Kind)
-			if err != nil || m.Kind != proto.DccMessageAccept {
+			m, err := proto.ParseDCC(c.CTCP, rt.tail.Kind)
+			if err != nil || m.Kind != proto.DCCMessageAccept {
 				return false, 0
 			}
 			return true, b2u(!tailMatches(rt.tail, m.Accept.Tail))
@@ -429,7 +429,7 @@ func (s *session) line(l link.InboundLine) {
 			s.ignored.Add(1)
 			return
 		}
-		if m, err := proto.ParseDcc(c.Ctcp, rt.tail.Kind); err == nil {
+		if m, err := proto.ParseDCC(c.CTCP, rt.tail.Kind); err == nil {
 			acc = m.Accept
 		}
 		rt.t.deliver(mail{kind: mailAccept, epoch: s.epoch, accept: acc})

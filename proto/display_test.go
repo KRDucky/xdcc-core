@@ -33,19 +33,19 @@ func checkTexts[K ~uint8](t *testing.T, name string, defined int, text func(K) s
 }
 
 func TestDisplayTexts(t *testing.T) {
-	checkTexts(t, "CtcpErrorKind", 4, func(k CtcpErrorKind) string { return (&CtcpError{Kind: k}).Error() })
-	checkTexts(t, "CtcpEncodeErrorKind", 3, func(k CtcpEncodeErrorKind) string { return (&CtcpEncodeError{Kind: k}).Error() })
-	checkTexts(t, "DccParseErrorKind", 13, func(k DccParseErrorKind) string { return (&DccParseError{Kind: k}).Error() })
-	checkTexts(t, "DccEncodeErrorKind", 6, func(k DccEncodeErrorKind) string { return (&DccEncodeError{Kind: k}).Error() })
-	checkTexts(t, "IrcErrorKind", 6, func(k IrcErrorKind) string { return (&IrcError{Kind: k}).Error() })
+	checkTexts(t, "CtcpErrorKind", 4, func(k CTCPErrorKind) string { return (&CTCPError{Kind: k}).Error() })
+	checkTexts(t, "CtcpEncodeErrorKind", 3, func(k CTCPEncodeErrorKind) string { return (&CTCPEncodeError{Kind: k}).Error() })
+	checkTexts(t, "DccParseErrorKind", 13, func(k DCCParseErrorKind) string { return (&DCCParseError{Kind: k}).Error() })
+	checkTexts(t, "DccEncodeErrorKind", 6, func(k DCCEncodeErrorKind) string { return (&DCCEncodeError{Kind: k}).Error() })
+	checkTexts(t, "IrcErrorKind", 6, func(k IRCErrorKind) string { return (&IRCError{Kind: k}).Error() })
 	checkTexts(t, "OutboundErrorKind", 5, func(k OutboundErrorKind) string { return (&OutboundError{Kind: k}).Error() })
 	checkTexts(t, "NameErrorKind", 5, func(k NameErrorKind) string { return (&NameError{Kind: k}).Error() })
 	checkTexts(t, "EndpointKind", 2, EndpointKind.String)
 	checkTexts(t, "ReplyTailKind", 3, ReplyTailKind.String)
-	checkTexts(t, "DccMessageKind", 4, DccMessageKind.String)
+	checkTexts(t, "DccMessageKind", 4, DCCMessageKind.String)
 	checkTexts(t, "FrameKind", 2, FrameKind.String)
 	checkTexts(t, "PackRefKind", 2, PackRefKind.String)
-	checkTexts(t, "XdccCase", 2, XdccCase.String)
+	checkTexts(t, "XdccCase", 2, XDCCCase.String)
 	if ErrUnsupportedCaseMapping.Error() != "unsupported CASEMAPPING value" {
 		t.Error("empty CASEMAPPING error")
 	}
