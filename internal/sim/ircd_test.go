@@ -374,3 +374,28 @@ func TestGraphifyFifthRound(t *testing.T) {
 	b.send("PING :x")
 	b.expect("PONG")
 }
+
+// Each PONG satisfies one barrier: a token reused for a later barrier waits
+// for a fresh PONG, not one answered long ago.
+func TestPongedSingleUse(t *testing.T) {
+	srv, _ := newWorld(t, BotConfig{})
+	c := dialClient(t, srv, "me")
+	c.expect(" 422 ")
+	waitPonged := func() {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !srv.Ponged("tok") {
+			if time.Now().After(deadline) {
+				t.Fatal("no PONG recorded")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	c.send("PONG :tok")
+	waitPonged()
+	if srv.Ponged("tok") {
+		t.Fatal("a used PONG satisfied a second barrier")
+	}
+	c.send("PONG :tok")
+	waitPonged()
+}

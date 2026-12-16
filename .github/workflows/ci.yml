@@ -24,7 +24,10 @@ jobs:
   go:
     name: Go 1.27 / ubuntu-latest
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Above the two test steps' limits together (2 x 35) plus setup, vet
+    # and staticcheck, so a test run that hangs is ended by its own
+    # -timeout, with a goroutine dump, not by the job limit.
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -46,8 +49,10 @@ jobs:
       - name: Test
         # A tenth of the plan's acceptance counts; the full counts run in
         # the acceptance job.
+        timeout-minutes: 35
         run: go test -count=1 -timeout 30m ./...
       - name: Test with the race detector
+        timeout-minutes: 35
         env:
           CGO_ENABLED: "1"
         run: go test -count=1 -race -short -timeout 30m ./...
