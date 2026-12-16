@@ -397,7 +397,7 @@ The receiver then connects to the address and port from the original offer, and 
 1. Echo `wire_name` verbatim, and the original port or `0` plus token.
 2. Match ACCEPT on nick and port or token. Do not compare filenames, since senders may rewrite them [I1].
 3. `position` in ACCEPT must equal the requested position. A mismatch aborts the attempt with the partial file unchanged.
-4. An unsolicited ACCEPT is ignored and counted.
+4. An unsolicited ACCEPT is ignored and counted. So is a late one: an exact answer (tail and position) to a RESUME an earlier attempt of the transfer gave up on, which also shows the sender answers RESUME (`ARCHITECTURE.md` §7.7, M12).
 5. If the trusted prefix `E` exceeds `size`, fail with `ResumeMismatch`. Never truncate to fit.
 6. With overlap limit `O`, compute `Vt = min(O, E)` and `P = E - Vt`, then:
 

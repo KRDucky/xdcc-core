@@ -56,6 +56,11 @@ func (t *Transfer) run() {
 		t.mu.Unlock()
 		t.status.update(func(s *Status) { s.Attempt = attempt })
 		t.emit(Event{Kind: EventRequested, Attempt: attempt})
+		if t.lateAccept.Load() {
+			// An earlier RESUME was answered after its attempt gave
+			// up: the sender answers RESUME, so keep the partial.
+			answered, restartNext = true, false
+		}
 		a := newAttempt(t, attempt)
 		a.fromZero = restartNext
 		end := a.run()
@@ -793,7 +798,9 @@ func (a *attempt) restart(p store.Partial) {
 		a.step(in) // held: let the machine fail this attempt
 		return
 	}
-	s, acts := machine.Step(s, machine.Input{Kind: machine.InRequestSent}, a.now(), &a.params)
+	// At the time the request was sent, so the offer's lag is measured
+	// from it (§7.7), as staleOffer does.
+	s, acts := machine.Step(s, machine.Input{Kind: machine.InRequestSent}, a.requestedAt, &a.params)
 	a.stopTimers()
 	a.s = s
 	for _, act := range acts {
@@ -926,7 +933,7 @@ func (a *attempt) sendResume(pos uint64) {
 		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
 		return
 	}
-	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqExpect, t: a.t, expect: expectAccept, tail: msg.Resume.Tail})
+	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqExpect, t: a.t, expect: expectAccept, tail: msg.Resume.Tail, pos: pos})
 	// Failures are classified as in sendRequest.
 	switch err := a.c.sendLine(a.t.ctx, line, link.ClassReply, false); {
 	case err == nil:

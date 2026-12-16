@@ -22,7 +22,7 @@ import (
 type Timeouts struct {
 	Offer      time.Duration // request to offer, default 60 s
 	Queue      time.Duration // in a bot's queue, default 6 h
-	Accept     time.Duration // RESUME to ACCEPT, default 30 s
+	Accept     time.Duration // RESUME to ACCEPT, default 30 s; up to 4 × while the bot lags (§7.7)
 	Connect    time.Duration // default 20 s
 	Stall      time.Duration // no data while receiving, default 120 s
 	DrainGrace time.Duration // after the last byte, waiting for EOF, default 10 s
@@ -180,6 +180,7 @@ func (c *Config) params() machine.Params {
 	set(&p.OfferWait, t.Offer)
 	set(&p.QueueWait, t.Queue)
 	set(&p.AcceptWait, t.Accept)
+	p.AcceptLimit = 4 * p.AcceptWait // §7.7: a lagging bot's ACCEPT
 	set(&p.ConnectWait, t.Connect)
 	set(&p.ListenWait, t.Listen)
 	set(&p.StallWait, t.Stall)
