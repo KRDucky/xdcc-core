@@ -72,6 +72,18 @@ type Cell struct {
 	Questions []string
 }
 
+// runTimeout is the time a run may take: 300 s, or enough for the cell's
+// files at 2 MiB/s (the slowest sender, mIRC under Wine with its default
+// 4096-byte packets, moved about 2.8 MiB/s), plus two minutes for the IRC
+// side.
+func (c Cell) runTimeout() int {
+	var total int64
+	for _, f := range c.Files {
+		total += f.Size
+	}
+	return max(300, int(total/(2*mib))+120)
+}
+
 func (c Cell) big() bool {
 	for _, f := range c.Files {
 		if f.Big {

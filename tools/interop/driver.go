@@ -560,10 +560,7 @@ func (d *driver) runOne(c Cell, n cellNet, cellDir string, i int, packs map[stri
 		Style: c.Style, Passive: c.Mode == "passive", Advertise: n.host(c.IPv6, 4).String(),
 		PortFirst: 41000, PortLast: 41009, Allow: []string{n.v4.String(), n.v6.String()}, Ack: c.Ack,
 		InterruptAt: c.Interrupt, PartAt: c.PartAt, ReRequestDelayMS: 2000,
-		TimeoutS: 300, CaptureIface: "eth0", OwnerUID: d.uid, OwnerGID: d.gid, DownloadDir: "/dl", OutDir: "/out",
-	}
-	if c.big() {
-		spec.TimeoutS = 1500
+		TimeoutS: c.runTimeout(), CaptureIface: "eth0", OwnerUID: d.uid, OwnerGID: d.gid, DownloadDir: "/dl", OutDir: "/out",
 	}
 	if !c.NoJoin {
 		spec.Channels = []string{channel}

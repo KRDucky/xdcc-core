@@ -264,6 +264,10 @@ func TestCells(t *testing.T) {
 			if len(fmt.Sprintf("r-%s-%d", c.ID, 9)) > 30 {
 				t.Errorf("%s: nick too long", c.ID)
 			}
+			// Room for the files at 2 MiB/s, and never under 300 s.
+			if to := c.runTimeout(); to < 300 || int64(to) < c.Files[0].Size/(2*mib) {
+				t.Errorf("%s: run timeout %d s", c.ID, to)
+			}
 			if c.big() {
 				bigSeen = true
 			} else if bigSeen {
