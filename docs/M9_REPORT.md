@@ -266,6 +266,12 @@ transfer that really stops in one of those states is still caught, by the
 its first stuck run, so a future stop shows where it waits without a
 reproduction.
 
+**One-hour run with the change** (commit `82a982a`, a fixed test binary, 4
+workers, seed 1, 2026-12-16, on the same shared host): **PASS**, 36,343
+transfers in 3,600 s, no broken invariant, no hang. Flood: 3,784 completed.
+Heap in use 2.2 MiB at the baseline and 2.4 MiB at the peak and the end,
+goroutines 6 (2 at the end), descriptors 7 throughout.
+
 The 24-hour acceptance criterion is therefore **not yet met**. It will be
 rerun on main with this change, and the result recorded here.
 
