@@ -940,3 +940,30 @@ func TestM11RestrictTimeout(t *testing.T) {
 	c.send("JOIN #chan")
 	c.quiet("Closing Connection", 2*grace)
 }
+
+// M12: iroffer 3.34 applied a RESUME as soon as it read it ("Resumed at"),
+// and its ACCEPT reached the receiver 57 s later through its paced output,
+// also after the receiver had cancelled the transfer.
+func TestM12LateAccept(t *testing.T) {
+	const delay = 300 * time.Millisecond
+	for _, cancel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancelled=%v", cancel), func(t *testing.T) {
+			srv, b := newWorld(t, BotConfig{Profile: IrofferLike,
+				Faults: []Fault{{Kind: FaultLateAccept, Delay: delay}}})
+			c := dialClient(t, srv, "me")
+			c.privmsg("Bot", "XDCC SEND 1")
+			o := c.expectOffer()
+			start := time.Now()
+			c.privmsg("Bot", fmt.Sprintf("\x01DCC RESUME file.bin %d 1000\x01", o.port))
+			waitTrace(t, b, "resume", "#1 at 1000")
+			if cancel {
+				c.privmsg("Bot", "XDCC CANCEL")
+				waitTrace(t, b, "end", "#1")
+			}
+			c.expect(fmt.Sprintf("DCC ACCEPT file.bin %d 1000", o.port))
+			if d := time.Since(start); d < delay {
+				t.Fatalf("ACCEPT after %v, want at least %v", d, delay)
+			}
+		})
+	}
+}

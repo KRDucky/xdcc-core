@@ -66,6 +66,7 @@ const (
 	FaultNoAckRead                            // never read ACKs while sending (iroffer-like only)
 	FaultHalfOpen                             // at Offset go silent: no data, no FIN, no RST, until stopped
 	FaultUnreachable                          // as FaultRefuse, but the transfer waits for a connection until cancelled
+	FaultLateAccept                           // apply RESUME at once, send its ACCEPT Delay later
 	faultCount
 )
 
@@ -114,6 +115,7 @@ var faultInfo = [faultCount]struct{ name, source string }{
 	{"ACKs never read", "§3.3 ACK: no read; PROTOCOL_SPEC §10: mIRC sends \"even if it receives no acks at all\" [V2]"},
 	{"half-open", "§3.3 Connection: half-open; the peer vanished without FIN or RST"},
 	{"unreachable port", "M11: a bot whose advertised port cannot be reached keeps the transfer waiting [M11_REPORT]"},
+	{"late ACCEPT", "M11: iroffer 3.34 logged Resumed at once, its paced ACCEPT came 57 s later [M11_REPORT]"},
 }
 
 func (k FaultKind) String() string {

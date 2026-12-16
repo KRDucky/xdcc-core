@@ -169,6 +169,9 @@ type laggedLine struct {
 // restrictCheck is posted RestrictTimeout after nick left the channels.
 type restrictCheck struct{ nick string }
 
+// lateLine is a line posted to be sent later (FaultLateAccept).
+type lateLine struct{ line string }
+
 // reOffer is posted ReOfferAfter after a transfer's offer.
 type reOffer struct {
 	t    *transfer
@@ -318,6 +321,8 @@ func (b *Bot) run() {
 				b.closeAway(ev.nick)
 			case reOffer:
 				b.repeatOffer(ev.t, ev.host)
+			case lateLine:
+				b.send(ev.line)
 			}
 		}
 	}
@@ -757,18 +762,28 @@ func (b *Bot) handleResume(nick, body string) {
 	if t.has(FaultAcceptWrongPosition) {
 		posStr = strconv.FormatUint(pos+1, 10)
 	}
+	var accept string
 	if passive {
 		if t.has(FaultAcceptWrongToken) {
 			token += "9"
 		}
-		b.ctcp(nick, fmt.Sprintf("DCC ACCEPT %s 0 %s %s", acceptName, posStr, token))
+		accept = fmt.Sprintf("DCC ACCEPT %s 0 %s %s", acceptName, posStr, token)
+	} else {
+		if t.has(FaultAcceptWrongPort) {
+			portStr = strconv.Itoa(t.port + 1)
+		}
+		// The bot echoes the receiver's position string verbatim [I1 §9].
+		accept = fmt.Sprintf("DCC ACCEPT %s %s %s", acceptName, portStr, posStr)
+	}
+	if f, ok := t.fault(FaultLateAccept); ok && f.Delay > 0 {
+		// iroffer applies the RESUME at once (t_setresume) and queues the
+		// ACCEPT in its paced output, whatever happens to the transfer
+		// meanwhile: it is sent even if the transfer has ended.
+		line := "PRIVMSG " + nick + " :\x01" + accept + "\x01"
+		time.AfterFunc(f.Delay, func() { b.post(lateLine{line}) })
 		return
 	}
-	if t.has(FaultAcceptWrongPort) {
-		portStr = strconv.Itoa(t.port + 1)
-	}
-	// The bot echoes the receiver's position string verbatim [I1 §9].
-	b.ctcp(nick, fmt.Sprintf("DCC ACCEPT %s %s %s", acceptName, portStr, posStr))
+	b.ctcp(nick, accept)
 }
 
 func (b *Bot) hasPassiveToken(nick, token string) bool {
