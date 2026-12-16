@@ -424,7 +424,7 @@ So a goroutine having ended, or having been cancelled, tells you nothing about a
 | State owned | File handles, advisory lock, sidecar, `V`, `W`, `D`, poison flag |
 | Transfer task ends | The transfer task is the only sender on the job channel, and closes it in a deferred call, so it closes on return or panic. Closing cannot interrupt a running job. The worker finishes the queued jobs, since a closed channel still yields its buffered items, then runs `Checkpoint(Failure)`, releases the lock, and exits. |
 | Client shutdown | There is no runtime to drop. `Shutdown` stops waiting at its deadline, and a worker still in a job keeps running while the process lives, listed in `StorageBusy`. |
-| Panic in the worker | Recovered by its top-level deferred function, which sends the exit signal. The supervisor then reads the ledger ("After the worker exits"). |
+| Panic in the worker | A panic in a job is recovered around that job: the job's caller gets an `Internal` error naming the panic, the worker releases its lock and sends the exit signal at once, and it answers every later job as closed, without an exit checkpoint, since nothing it holds is trusted after the panic. A panic outside a job is recovered by the top-level deferred function, which sends the exit signal. The supervisor then reads the ledger ("After the worker exits"). |
 | Process exit | `main` returning, `os.Exit`, or a signal stops the worker at an arbitrary point. This is a process crash, and §7.9 and §7.10 recovery applies. |
 | A second transfer on the partial | Refused while the lock is held, as `Held(Busy)` |
 
@@ -1017,6 +1017,7 @@ Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot bud
   "wire_name_b64": "...",
   "final_name": null,
   "file_id": null,
+  "file_birth": null,
   "size": 6442450944,
   "durable_offset": 1073741824,
   "sha256": null,
@@ -1027,7 +1028,7 @@ Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot bud
 }
 ```
 
-`crc32` covers the other fields. It detects a torn or stale write and is not a security control. Unknown versions are refused and never overwritten. `file_id` is the inode, without the device, which can change across a restart. F1 records it, and it stays null if the filesystem gives no stable identity.
+`crc32` covers the other fields. It detects a torn or stale write and is not a security control. Unknown versions are refused and never overwritten. `file_id` is the inode, without the device, which can change across a restart. F1 records it, and it stays null if the filesystem gives no stable identity. `file_birth` is the inode's birth time from `statx` in nanoseconds, null where the filesystem gives none. M5 found that ext4 reuses a freed inode number at once, so after a restart an inode alone can name a different file; identity requires equal birth times, and a missing one matches only a missing one: a sidecar written where the filesystem gives no birth time still resumes there, but a recorded birth time with none now, or none recorded with one now, cannot confirm the file, and recovery holds it as publication unknown (row 6).
 
 `seq` increases on every write, including phase records. **Atomic rename is not durability.** It gives readers old-or-new, but a crash can persist the rename before the new file's data, and `fsync` on a file does not necessarily persist its directory entry ([fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html)). The ordered protocol below handles both. `research/durability_model.py` shows the earlier procedure losing its sidecar under a pessimistic model, and this one staying safe.
 
@@ -1159,7 +1160,7 @@ No-replace publication stays safe if either breaks, since nothing is overwritten
 |---|---|---|---|---|
 | 1 | Present | Absent | Publication did not persist | Check length, and digest if one is recorded, then repeat from F2 |
 | 2 | Absent | Same file | Published | Check `N` is regular with length `Z`, then do F3 and F5 |
-| 3 | Present | Same file | Crash between hard link and removal | Do F4 and F5, removing only the `P` name |
+| 3 | Present | Same file | Crash between hard link and removal | Do F3, F4 and F5, removing only the `P` name |
 | 4 | Present or absent | Different file | Something else created `N` | `Held(FinalConflict)`, delete nothing |
 | 5 | Absent | Absent | Both names lost | `Held(PartialMissing)`, delete nothing |
 | 6 | Any | Any | A lookup failed, and row 7 does not apply | `Held(PublicationUnknown)`, change nothing |
@@ -1210,6 +1211,18 @@ These partials have no transfer and no outcome, so a recovery job's results appe
 | Linux, local journaling filesystem | `os.File.Sync` (fsync), `unix.Fdatasync` | `Sync()` on a directory's `*os.File` (fsync on a directory fd) | `RENAME_NOREPLACE` | Designed for. Claimed only for filesystems tested at level L3. |
 | NFS, SMB, FUSE, overlay | Server or driver dependent | Varies | May return `EINVAL` | No power-loss claim. Must fail explicitly. |
 | Device that ignores flushes | Cannot be detected | Cannot be detected | n/a | No guarantee is possible |
+
+**Measured in M5** (`internal/store` `TestPlatformBehaviour` and the full store suite, Linux 7.3, 2026-12-15; ext4, xfs, btrfs and tmpfs on loop devices in a privileged container, ZFS on the host). Level L1 only: these results say nothing about power loss.
+
+| Filesystem | `RENAME_NOREPLACE` | onto an existing name | `linkat` | onto an existing name | directory `fsync` | stable identity across rename | missing name | symlink under `RESOLVE_NO_SYMLINKS` | `..` under `RESOLVE_BENEATH` | Store suite |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ext4 | ok | `EEXIST` | ok | `EEXIST` | ok | yes, but inode numbers are reused at once (`file_birth` needed) | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+| xfs | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+| btrfs | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+| tmpfs | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+| ZFS (OpenZFS) | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
+
+None of these returned `EINVAL` for `RENAME_NOREPLACE`, so the hard-link path is tested by failpoint, not by a real filesystem. FA-1 and FA-2 are not observable on local filesystems by these tests; they remain assumptions, and network and FUSE filesystems remain untested.
 
 `fsync(2)` itself notes that some older kernels and less-used filesystems may not flush disk caches. Durability here means "subject to the platform honouring its sync calls".
 

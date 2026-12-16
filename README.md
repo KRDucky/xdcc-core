@@ -9,11 +9,12 @@ CTCP, DCC, and XDCC messages as pure byte codecs. Package `policy` decides on
 destinations, filenames, limits, and offer rates. M3 adds the internal package
 `internal/machine`: the transfer state machines, accounting, and publication
 gate as pure functions. M4 adds `internal/sim`, a fake IRC server with
-scriptable XDCC bots for testing. Nothing calls the state machines yet, and
+scriptable XDCC bots for testing. M5 adds `internal/store`: confined,
+no-overwrite storage with checkpoints, publication and crash recovery. Nothing calls the state machines yet, and
 downloads are not implemented. Results come from unit, property, fuzz, simulation, and
 differential tests, so no real-world compatibility is claimed. See
-[the G0 report](docs/G0_REPORT.md), [the M3 report](docs/M3_REPORT.md) and
-[the M4 report](docs/M4_REPORT.md).
+[the G0 report](docs/G0_REPORT.md), [the M3 report](docs/M3_REPORT.md),
+[the M4 report](docs/M4_REPORT.md) and [the M5 report](docs/M5_REPORT.md).
 
 **Platform support:** Linux only. Windows and macOS are unsupported and are not
 tested in CI.

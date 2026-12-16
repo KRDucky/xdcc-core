@@ -348,10 +348,15 @@ func (s *Server) part(u *user, ch, verb string) {
 	if !in {
 		return
 	}
-	s.toChannel(key, ":"+u.nick+"!"+u.ident+"@"+u.host+" "+verb, nil)
+	// Leave first, then tell everyone: a member that reacts to the PART,
+	// as a bot dropping queued requests does, must already see the nick
+	// gone (TestQueuedNickLeaves flaked on CI with the old order).
 	s.mu.Lock()
 	delete(s.channels[key], fold(u.nick))
 	s.mu.Unlock()
+	line := ":" + u.nick + "!" + u.ident + "@" + u.host + " " + verb
+	s.toChannel(key, line, nil)
+	s.sendRaw(u, line)
 }
 
 // nickLen is the longest nick accepted, advertised as NICKLEN.

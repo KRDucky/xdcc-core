@@ -133,7 +133,7 @@ review, and post-merge CI run 41590039217 passed all seven jobs on Linux, macOS,
 
 | | |
 |---|---|
-| **Scope** | `store`: storage worker thread, job queue, partial, sidecar, lock, rule CE, checkpoint protocol, gate claim, ledger, finalisation, publication probe, reconciliation records, startup recovery, held-partial states |
+| **Scope** | `internal/store`: storage worker goroutine, job queue, partial, sidecar, lock, rule CE, checkpoint protocol, gate claim, ledger, finalisation, publication probe, reconciliation records, startup recovery, held-partial states |
 | **Dependencies** | M2 |
 | **Deliverables** | Storage API, failpoints for every CP and F step, and a platform behaviour table |
 | **Required tests** | Symlink, hard link, and swapped-file attacks. Conflict policies. Disk-full simulation. Durability levels L1 and L2 (§3.7). Every row of the §7.9 and §7.10 recovery tables. Every F2 result, including an error after the operation acted. Every probe result, with lookups failed by failpoint. Every probe-result action in recovery. Every post-publication failure. Injected sync failure followed by every checkpoint trigger. A blocked job, proving task abort does not stop it. |
