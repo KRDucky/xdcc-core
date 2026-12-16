@@ -62,6 +62,9 @@ const (
 	FaultLowercaseTag                         // "dcc send" in lower case
 	FaultQuit                                 // the bot quits IRC right after the offer
 	FaultThirdPartyOffer                      // a second nick, Text, sends the same offer
+	FaultNoSize                               // active offer in the legacy shape, without a size
+	FaultNoAckRead                            // never read ACKs while sending (iroffer-like only)
+	FaultHalfOpen                             // at Offset go silent: no data, no FIN, no RST, until stopped
 	faultCount
 )
 
@@ -106,6 +109,9 @@ var faultInfo = [faultCount]struct{ name, source string }{
 	{"lowercase tag", "§3.3 CTCP; PROTOCOL_SPEC §4 rule 4 [I1, I3]"},
 	{"bot quits", "§3.3 IRC: bot quits"},
 	{"third-party offer", "§3.3 Offers: third-party nick; SECURITY.md request correlation"},
+	{"offer without size", "PROTOCOL_SPEC §7.1: size optional, old clients omit it [S3]; §7.4 Legacy shape"},
+	{"ACKs never read", "§3.3 ACK: no read; PROTOCOL_SPEC §10: mIRC sends \"even if it receives no acks at all\" [V2]"},
+	{"half-open", "§3.3 Connection: half-open; the peer vanished without FIN or RST"},
 }
 
 func (k FaultKind) String() string {

@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/KRDucky/xdcc-core/link"
+	"github.com/KRDucky/xdcc-core/policy"
 	"github.com/KRDucky/xdcc-core/proto"
 )
 
@@ -133,6 +135,12 @@ type session struct {
 
 	dropped atomic.Uint64 // lines dropped: best effort when full, or stale
 	ignored atomic.Uint64 // inbound lines not routed
+	limited atomic.Uint64 // matched offers dropped by the rate limit
+
+	// rate limits offers per requested nick (SECURITY.md T9); nil means
+	// none. Only this goroutine uses it, on time since start.
+	rate  *policy.OfferRateLimiter
+	start time.Time
 }
 
 func newSession(l *link.IrcLink) *session {
@@ -142,6 +150,7 @@ func newSession(l *link.IrcLink) *session {
 		stop:   make(chan struct{}),
 		exited: make(chan struct{}),
 		routes: map[*transfer]*route{},
+		start:  time.Now(),
 	}
 }
 
@@ -210,6 +219,9 @@ func (s *session) event(ev link.LinkEvent) {
 		}
 		s.epoch, s.ready = ev.Epoch, true
 		s.own, s.cm = append([]byte(nil), ev.OwnNick...), ev.CaseMapping
+		if s.rate != nil {
+			s.rate.SetCaseMapping(ev.CaseMapping) // an unsupported mapping keeps the last one
+		}
 		held := s.held
 		s.held = nil
 		for _, r := range held {
@@ -371,6 +383,18 @@ func (s *session) line(l link.InboundLine) {
 				})
 			}
 			if rt == nil {
+				s.ignored.Add(1)
+				return
+			}
+			// Repeat offers for a request that already has one are
+			// rate limited per nick, only after matching (SECURITY.md
+			// §10): a flood from the bot itself ends here, before the
+			// transfer's mailbox, which it would otherwise overflow,
+			// failing the attempt. The first offer for each request
+			// always passes and spends nothing, so retries and later
+			// requests never wait for a flood's budget to refill.
+			if rt.phase == phaseOffered && s.rate != nil && !s.rate.Check(sender, time.Since(s.start)).IsAllowed() {
+				s.limited.Add(1)
 				s.ignored.Add(1)
 				return
 			}

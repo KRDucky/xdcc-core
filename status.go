@@ -27,13 +27,14 @@ const (
 	StateCompleted
 	StateFailed
 	StateCancelled
+	StateEndedUnverified // an offer without a size ended; see Unverified
 	publicStateCount
 )
 
 var publicStateNames = [...]string{
 	"waiting", "requesting", "awaiting offer", "queued", "negotiating", "connecting",
 	"receiving", "verifying", "finalizing", "publication unknown", "retry wait",
-	"awaiting decision", "completed", "failed", "cancelled",
+	"awaiting decision", "completed", "failed", "cancelled", "ended unverified",
 }
 
 func (s PublicState) String() string {
@@ -71,6 +72,8 @@ func publicState(s machine.State) PublicState {
 		return StateCompleted
 	case machine.StateCancelled:
 		return StateCancelled
+	case machine.StateEndedUnverified:
+		return StateEndedUnverified
 	default:
 		return StateFailed
 	}
@@ -79,7 +82,7 @@ func publicState(s machine.State) PublicState {
 // Progress is a transfer's byte counts (§7.6).
 type Progress struct {
 	Position        uint64 // max(E, A), never moves backwards within an attempt
-	Size            uint64
+	Size            uint64 // 0 for an offer without a size
 	OverlapVerified uint64 // V
 	NewBytes        uint64 // W
 }

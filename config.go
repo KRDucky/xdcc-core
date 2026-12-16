@@ -5,6 +5,8 @@ package xdcc
 import (
 	"context"
 	"errors"
+	"math"
+	"math/bits"
 	"net"
 	"os"
 	"time"
@@ -29,6 +31,17 @@ type Timeouts struct {
 	Listen     time.Duration // a passive listener's window, default 60 s
 }
 
+// MinRate is an optional minimum transfer rate (SECURITY.md T8). The stall
+// timer ends a sender that sends nothing; MinRate also ends one that
+// trickles a byte now and then to keep the stall timer from firing. While
+// receiving, every Window must bring BytesPerSec × Window bytes, or the
+// attempt fails with KindTooSlow, which is retried like a stall. Zero
+// BytesPerSec, the default, disables it; zero Window means 60 s.
+type MinRate struct {
+	BytesPerSec uint64
+	Window      time.Duration
+}
+
 // RetryPolicy is the §7.8 retry engine's configuration.
 type RetryPolicy = machine.RetryPolicy
 
@@ -40,13 +53,17 @@ type SecurityPolicy struct {
 	// Net decides which offered addresses may be connected to. Nil is the
 	// default policy, which refuses private, loopback and special ranges.
 	Net *policy.NetPolicy
-	// MaxFileSize refuses larger offers. Zero means no limit.
+	// MaxFileSize refuses larger offers. Zero means no limit for offers
+	// with a size; an offer without one is still held to
+	// policy.DefaultLimitsConfig().MaxFileSize (64 GiB).
 	MaxFileSize uint64
-	// AllowUnknownSize is reserved for accepting the legacy offer shape
-	// without a size, which would end as EndedUnverified, never Completed
-	// (ARCHITECTURE.md §7.4). That outcome is not implemented yet, so
-	// NewClient refuses a Config that sets it; offers without a size are
-	// refused with a policy error.
+	// AllowUnknownSize accepts the legacy offer shape without a size
+	// (PROTOCOL_SPEC.md §7.4), as 1994-era senders send it. Such a transfer
+	// ends when the sender closes cleanly, as TerminalEndedUnverified,
+	// never TerminalCompleted: the file stays at its partial name, because
+	// nothing shows it is whole (ARCHITECTURE.md §7.4). It may deliver at
+	// most MaxFileSize bytes, or 64 GiB when that is zero, before it fails
+	// with Overrun. Off by default: such offers are refused by policy.
 	AllowUnknownSize bool
 	// Passive configures passive DCC. The zero value refuses passive
 	// offers (SECURITY.md §7).
@@ -74,6 +91,8 @@ type Config struct {
 	Retry    RetryPolicy // zero value means DefaultRetryPolicy
 	// NoRetry disables retries: every failure is terminal.
 	NoRetry bool
+	// MinRate is the optional minimum rate, off by default.
+	MinRate MinRate
 
 	// Resume is what a transfer does with a partial that existed before
 	// it, default ResumeAuto(64 << 10). PackRequest.WithResumePolicy
@@ -90,6 +109,14 @@ type Config struct {
 
 	// Limits caps concurrency. Zero fields take policy.DefaultLimits.
 	MaxConcurrentTransfers int
+
+	// OfferRate limits the repeat offers a requested bot may send for a
+	// request that already has one (SECURITY.md T9, §10): duplicates,
+	// reminders and floods. The first offer for each request always
+	// passes, and unrequested offers never reach the limiter. Offers over
+	// the limit are dropped before they reach the transfer. The zero value
+	// is policy.DefaultRateConfig(): 5 at once, then one every 12 s.
+	OfferRate policy.RateConfig
 
 	// LineSendTimeout bounds how long a transfer waits to hand a line to
 	// the link, default 30 s.
@@ -127,7 +154,28 @@ func (c *Config) params() machine.Params {
 	set(&p.DrainGrace, t.DrainGrace)
 	set(&p.CheckpointGap, t.Checkpoint)
 	p.Overlap = c.Resume.overlapOr(p.Overlap)
+	p.UnsizedLimit = c.Security.MaxFileSize
+	if p.UnsizedLimit == 0 {
+		p.UnsizedLimit = policy.DefaultLimitsConfig().MaxFileSize
+	}
+	if r := c.MinRate; r.BytesPerSec > 0 {
+		p.RateWindow = r.Window
+		if p.RateWindow <= 0 {
+			p.RateWindow = time.Minute
+		}
+		p.RateBytes = rateBytes(r.BytesPerSec, p.RateWindow)
+	}
 	return p
+}
+
+// rateBytes is perSec × window in bytes, at least 1 and saturating.
+func rateBytes(perSec uint64, window time.Duration) uint64 {
+	hi, lo := bits.Mul64(perSec, uint64(window))
+	if hi >= uint64(time.Second) {
+		return math.MaxUint64
+	}
+	q, _ := bits.Div64(hi, lo, uint64(time.Second))
+	return max(q, 1)
 }
 
 func (c *Config) withDefaults() (Config, error) {
@@ -144,8 +192,11 @@ func (c *Config) withDefaults() (Config, error) {
 	if err := out.Ack.validate(); err != nil {
 		return out, err
 	}
-	if out.Security.AllowUnknownSize {
-		return out, errors.New("xdcc: Security.AllowUnknownSize is not supported yet: offers without a size are always refused")
+	if out.OfferRate == (policy.RateConfig{}) {
+		out.OfferRate = policy.DefaultRateConfig()
+	}
+	if err := out.OfferRate.Validate(); err != nil {
+		return out, err
 	}
 	if out.Retry == (RetryPolicy{}) {
 		out.Retry = DefaultRetryPolicy()

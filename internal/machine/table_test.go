@@ -72,7 +72,7 @@ var columns = []column{
 	{"chunk done", func(*world) Input { return Input{Kind: InChunkDone, N: 10, Chunk: ChunkOK} }},
 	{"peer closed", func(*world) Input { return Input{Kind: InPeerClosed} }},
 	timerCol(TimerOffer), timerCol(TimerQueue), timerCol(TimerAccept), timerCol(TimerConnect),
-	timerCol(TimerListen), timerCol(TimerStall), timerCol(TimerDrain), timerCol(TimerCheckpoint),
+	timerCol(TimerListen), timerCol(TimerStall), timerCol(TimerDrain), timerCol(TimerCheckpoint), timerCol(TimerRate),
 	{"checkpoint skipped", func(*world) Input { return Input{Kind: InCheckpointDone, Checkpoint: CheckpointSkipped} }},
 	{"checkpoint sync failed", func(*world) Input { return Input{Kind: InCheckpointDone, Checkpoint: CheckpointSyncFailed} }},
 	{"verify ok", func(w *world) Input {
@@ -151,6 +151,8 @@ var transitions = map[string]map[string]string{
 	"completed":                       {},
 	"failed":                          {},
 	"cancelled":                       {},
+	// An offer without a size, ended by the sender's clean close (§7.4).
+	"ended unverified": {},
 }
 
 func dataMoves() map[string]string {
@@ -170,6 +172,9 @@ func reach(t *testing.T, row string) *world {
 	w := newWorld(t, rand.New(rand.NewPCG(11, 12)), 1000, 64)
 	if row == "listening" {
 		w.offer.Passive, w.offer.Port, w.offer.Token = true, 0, 99
+	}
+	if row == "ended unverified" {
+		w.offer.NoSize, w.offer.Size = true, 0
 	}
 	w.disk = append([]byte(nil), w.src[:400]...)
 	w.D = 400
@@ -194,7 +199,7 @@ func reach(t *testing.T, row string) *world {
 				w.runJob()
 			}
 		},
-		func() { w.step(Input{Kind: InPeerClosed}) },
+		func() { w.step(Input{Kind: InPeerClosed, OK: true}) },
 		func() { w.step(w.verifyResult()); w.verify = false },
 		func() { w.step(Input{Kind: InGateClaimed}); w.finalize = false },
 		func() { w.step(Input{Kind: InFinalizeDone, Finalize: FinalizeIndeterminate}) },
@@ -203,7 +208,7 @@ func reach(t *testing.T, row string) *world {
 		"preflight": 0, "requesting": 1, "awaiting offer": 2, "queued": 3, "offer received": 3,
 		"resume requested": 4, "connecting": 5, "listening": 5, "verifying overlap": 6,
 		"receiving": 7, "draining": 8, "verifying": 9, "verifying, claim pending": 10,
-		"finalizing": 11, "finalizing, publication unknown": 12, "completed": 12,
+		"finalizing": 11, "finalizing, publication unknown": 12, "completed": 12, "ended unverified": 10,
 	}
 	switch row {
 	case "failed":

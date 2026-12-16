@@ -27,6 +27,7 @@ const (
 	KindConnectFailed         = machine.KindConnectFailed
 	KindListenTimeout         = machine.KindListenTimeout
 	KindListenFailed          = machine.KindListenFailed
+	KindTooSlow               = machine.KindTooSlow // below Config.MinRate
 	KindStalled               = machine.KindStalled
 	KindEarlyEOF              = machine.KindEarlyEOF
 	KindOverrun               = machine.KindOverrun
@@ -90,6 +91,9 @@ const (
 	TerminalCompleted = machine.TerminalCompleted
 	TerminalFailed    = machine.TerminalFailed
 	TerminalCancelled = machine.TerminalCancelled
+	// TerminalEndedUnverified: an offer without a size ended when the
+	// sender closed (Security.AllowUnknownSize). Never a completion.
+	TerminalEndedUnverified = machine.TerminalEndedUnverified
 )
 
 // PublicationStage is the publication ledger's stage (§6).
@@ -129,13 +133,14 @@ type PartialInfo struct {
 	ID            PartialID
 	Length        uint64 // bytes in the partial
 	Size          uint64 // the offered size, from the sidecar
+	Unsized       bool   // the offer had no size, and Size is 0
 	DurableOffset uint64 // D
 	Finalizing    bool
 	Held          HeldReason
 }
 
 func partialInfo(p store.Partial) PartialInfo {
-	return PartialInfo{ID: PartialID(p.Name), Length: p.Length, Size: p.Size,
+	return PartialInfo{ID: PartialID(p.Name), Length: p.Length, Size: p.Size, Unsized: p.Unsized,
 		DurableOffset: p.DurableOffset, Finalizing: p.Phase == store.PhaseFinalizing, Held: p.Held}
 }
 
@@ -193,12 +198,23 @@ type Completed struct {
 	Attempts       uint32
 }
 
+// Unverified describes the end of an offer without a size
+// (ARCHITECTURE.md §7.4). The bytes are kept at the partial name and are not
+// published: nothing shows the sender sent the whole file, and nothing about
+// the content was checked. Whether to use, rename or delete the file is the
+// host's decision.
+type Unverified struct {
+	Path  string // the partial, relative to the download directory
+	Bytes uint64 // bytes received and synced
+}
+
 // TerminalState is a committed outcome. Kind says which field is set.
 type TerminalState struct {
-	Kind      TerminalKind
-	Completed Completed          // TerminalCompleted
-	Failure   *TransferError     // TerminalFailed
-	Partial   PartialDisposition // TerminalCancelled
+	Kind       TerminalKind
+	Completed  Completed          // TerminalCompleted
+	Failure    *TransferError     // TerminalFailed
+	Partial    PartialDisposition // TerminalCancelled
+	Unverified Unverified         // TerminalEndedUnverified
 }
 
 // Err returns nil for TerminalCompleted and an error otherwise.
@@ -213,12 +229,18 @@ func (s TerminalState) Err() error {
 		return &TransferError{Kind: KindInternal}
 	case TerminalCancelled:
 		return ErrCancelled
+	case TerminalEndedUnverified:
+		return ErrEndedUnverified
 	}
 	return errors.New("xdcc: no outcome")
 }
 
 // ErrCancelled is TerminalState.Err for a cancelled transfer.
 var ErrCancelled = errors.New("xdcc: transfer cancelled")
+
+// ErrEndedUnverified is TerminalState.Err for an offer without a size that
+// ended unverified: not a failure, and not a completion either.
+var ErrEndedUnverified = errors.New("xdcc: transfer ended unverified: the offer had no size")
 
 // ErrClientClosed is returned by methods called after Shutdown.
 var ErrClientClosed = errors.New("xdcc: client closed")

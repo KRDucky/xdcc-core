@@ -91,18 +91,12 @@ func TestNewClientFailureReleasesLink(t *testing.T) {
 	}
 }
 
-// AllowUnknownSize promises to accept legacy offers without a size, ending
-// as EndedUnverified (§7.4), which is not implemented. NewClient refuses
-// the option rather than silently refusing every such offer.
-func TestAllowUnknownSizeRefused(t *testing.T) {
+// AllowUnknownSize is implemented since M9 (§7.4): NewClient accepts it.
+// TestUnknownSize covers what it does.
+func TestAllowUnknownSizeAccepted(t *testing.T) {
 	irc, _ := link.New(link.LinkConfig{})
 	cfg := Config{Link: irc, DownloadDir: testDir(t), Security: SecurityPolicy{AllowUnknownSize: true}}
-	if c, err := NewClient(context.Background(), cfg); err == nil {
-		c.Shutdown(context.Background(), ShutdownGraceful)
-		t.Fatal("NewClient accepted AllowUnknownSize, which no offer path honours")
-	}
-	cfg.Security.AllowUnknownSize = false
-	c, err := NewClient(context.Background(), cfg) // the link was not claimed
+	c, err := NewClient(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

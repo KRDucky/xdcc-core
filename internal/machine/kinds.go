@@ -50,6 +50,9 @@ const (
 	// KindListenFailed: no passive listener could be opened, as when every
 	// port in the range is taken.
 	KindListenFailed
+	// KindTooSlow: the sender stayed below the configured minimum rate
+	// (SECURITY.md T8).
+	KindTooSlow
 	kindCount
 )
 
@@ -87,6 +90,7 @@ var kindNames = [kindCount]string{
 	"size changed from sidecar",
 	"partial held",
 	"passive listen failed",
+	"transfer below the minimum rate",
 }
 
 func (k ErrorKind) String() string {
@@ -122,7 +126,7 @@ func Classify(k ErrorKind) RetryClass {
 	case KindEarlyEOF, KindStalled, KindConnectFailed, KindListenTimeout, KindListenFailed,
 		KindLinkLost, KindClosingConnection, KindOfferTimeout,
 		KindAlreadyRequested, KindLinkStalled, KindMailboxOverflow,
-		KindAcceptTimeout:
+		KindAcceptTimeout, KindTooSlow:
 		return RetryResumable
 	case KindQueueFull, KindQueueTimeout, KindQueueRemoved:
 		return RetryAfterDelay
@@ -140,10 +144,14 @@ const (
 	TerminalCompleted
 	TerminalFailed
 	TerminalCancelled
+	// TerminalEndedUnverified: an offer without a size ended when the
+	// sender closed. The file stays at its partial name, and nothing about
+	// it is verified (ARCHITECTURE.md §7.4). Never a kind of completion.
+	TerminalEndedUnverified
 	terminalCount
 )
 
-var terminalNames = [terminalCount]string{"none", "completed", "failed", "cancelled"}
+var terminalNames = [terminalCount]string{"none", "completed", "failed", "cancelled", "ended unverified"}
 
 func (k TerminalKind) String() string {
 	if k < terminalCount {

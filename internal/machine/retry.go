@@ -19,10 +19,17 @@ type RetryPolicy struct {
 	ProgressReset uint64
 	// AfterDelayBase is the first delay for RetryAfterDelay failures.
 	AfterDelayBase time.Duration
+	// BotBudget bounds the automatic retries of all transfers from one bot
+	// within BotWindow (SECURITY.md T19). The engine enforces it; once it
+	// is spent, a retryable failure is final. 0 disables it.
+	BotBudget uint32
+	// BotWindow is the budget's window, default 1 h.
+	BotWindow time.Duration
 }
 
 // DefaultRetryPolicy is 30 s doubling to 10 min, full jitter, 5 attempts,
-// progress reset at 1 MiB, and a 10 min first delay for AfterDelay failures.
+// progress reset at 1 MiB, a 10 min first delay for AfterDelay failures,
+// and at most 20 retries per bot per hour.
 func DefaultRetryPolicy() RetryPolicy {
 	return RetryPolicy{
 		Base:           30 * time.Second,
@@ -30,6 +37,8 @@ func DefaultRetryPolicy() RetryPolicy {
 		MaxAttempts:    5,
 		ProgressReset:  1 << 20,
 		AfterDelayBase: 10 * time.Minute,
+		BotBudget:      20,
+		BotWindow:      time.Hour,
 	}
 }
 

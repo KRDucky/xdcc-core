@@ -362,6 +362,7 @@ type Partial struct {
 	Name          string
 	Phase         Phase
 	Size          uint64
+	Unsized       bool // the offer had no size, and Size is 0
 	DurableOffset uint64
 	Length        uint64
 	Held          HeldReason
@@ -422,7 +423,7 @@ func (s *Store) describe(base string) Partial {
 		p.Held = HeldOrphan
 		return p
 	}
-	p.Phase, p.Size, p.DurableOffset = sc.Phase, sc.Size, sc.DurableOffset
+	p.Phase, p.Size, p.Unsized, p.DurableOffset = sc.Phase, sc.Size, sc.Unsized, sc.DurableOffset
 	switch {
 	case sc.Phase == PhaseFinalizing:
 		p.Held = HeldPublicationUnknown // only recovery may settle it
@@ -436,7 +437,7 @@ func (s *Store) describe(base string) Partial {
 		p.Held = HeldUnexpectedLinks
 	case p.Length < sc.DurableOffset:
 		p.Held = HeldShorterThanCheckpoint
-	case p.Length > sc.Size:
+	case p.Length > sc.Size && !sc.Unsized:
 		p.Held = HeldLongerThanSize
 	}
 	return p

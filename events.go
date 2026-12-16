@@ -69,6 +69,7 @@ type Event struct {
 	Notice           NoticeText
 	Name             policy.SafeName
 	Size             uint64
+	SizeUnknown      bool // OfferAccepted: the offer had no size, and Size is 0
 	Position         uint64
 	Peer             netip.AddrPort
 	Refused          bool // SourceMismatch: the connection was closed (SourceRequireMatch)

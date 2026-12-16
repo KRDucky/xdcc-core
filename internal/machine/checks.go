@@ -18,7 +18,7 @@ type completionCheck struct {
 // nowhere here and are never evidence.
 var completionChecks = [...]completionCheck{
 	{"1: Z known and fixed", KindInternal, func(s *State, _ *Input, _ *Params) bool {
-		return s.haveOffer && s.acct.Z == s.offer.Size
+		return s.haveOffer && !s.unsized && !s.offer.NoSize && s.acct.Z == s.offer.Size
 	}},
 	{"2: P + V + W == Z", KindSizeMismatch, func(s *State, _ *Input, _ *Params) bool {
 		a := s.acct

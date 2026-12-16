@@ -40,12 +40,19 @@ type pump struct {
 }
 
 func newPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
+	p := startPump(t, addr, nick, host)
+	t.Cleanup(p.close)
+	return p
+}
+
+// startPump is newPump for a caller that closes the pump itself, such as
+// the soak test, which must not pile up cleanups for hours.
+func startPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
 	p := &pump{t: t, addr: addr, nick: nick, host: host, quit: make(chan struct{}), gate: make(chan struct{})}
 	close(p.gate)
 	p.wg.Add(1)
 	go p.writer()
 	p.connect()
-	t.Cleanup(p.close)
 	return p
 }
 

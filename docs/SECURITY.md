@@ -53,8 +53,8 @@ Likelihood and impact are design estimates.
 | T5 | Overwrite by symlink or file swap | Medium | Critical | §6 |
 | T6 | Disk exhaustion through huge claimed size | High | High | `max_file_size`, free-space check, no preallocation by default |
 | T7 | Data overrun beyond the claimed size | Medium | Medium | SEC-6 |
-| T8 | Slowloris: peer holds transfer open | Medium | Medium | Stall timer, optional minimum rate, concurrency cap |
-| T9 | Offer flood | High | Medium | Bounded channel, per-nick rate limit, drop without allocation |
+| T8 | Slowloris: peer holds transfer open | Medium | Medium | Stall timer, optional minimum rate (`Config.MinRate`, M9), concurrency cap, one queue wait per attempt |
+| T9 | Offer flood | High | Medium | Bounded channel, per-nick rate limit on repeat offers for a request (`Config.OfferRate`, M9), drop without allocation |
 | T10 | Parser panic, memory blow-up, or field confusion | Medium | High | Bounded input, deterministic parser with no fallback (SEC-11), fuzzing, no `unsafe`, no panic on any input, no recursion |
 | T11 | Unsafe resume: appending to another file | Medium | High | Sidecar identity, overlap check, `0600`-style sidecar, held partials are never auto-resumed. Changes outside the overlap need a trusted digest. |
 | T12 | Unexpected inbound connection on a passive port | Medium | Medium | §7 |
@@ -64,7 +64,7 @@ Likelihood and impact are design estimates.
 | T16 | IRC line injection through a host-supplied or echoed value | Medium | High | SEC-9, validated newtypes |
 | T17 | NAT helper abuse: `nf_conntrack_irc` opens ports from crafted messages [X5] | Medium | Medium | TLS to IRC by default, never reflect `0x01` |
 | T18 | IP disclosure | High | Low | Passive off by default. Documented. Every connection reveals the IP to the peer. |
-| T19 | Ban or abuse report from aggressive retry | Medium | Medium | Per-bot retry budget |
+| T19 | Ban or abuse report from aggressive retry | Medium | Medium | Per-bot retry budget (`RetryPolicy.BotBudget`, default 20 per hour, M9) |
 | T20 | Dangerous filenames for consumers: bidi overrides, reserved Windows names, leading dashes | High | Medium | §5 |
 | T21 | Malicious resume ACCEPT from a third party | Medium | Medium | Exact match of nick, port or token, and position |
 | T22 | Dependency compromise | Low | High | `govulncheck`, licence check, `go.sum` checked by `go mod verify`, pinned CI tool versions, minimal dependency set |
@@ -245,7 +245,7 @@ DCC is plaintext unless using SDCC, which itself does not verify certificates [S
 | Exact nick match | Relay bots fail | `accept_nicks` per request |
 | Deny private ranges | LAN bots fail | `allow_private_destinations` |
 | Deny ports below 1024 | Rare, unverified | `allow_low_ports` |
-| Refuse unknown size | Legacy senders fail | `allow_unknown_size`. Never yields `Completed`. |
+| Refuse unknown size | Legacy senders fail | `AllowUnknownSize` (M9). Ends `EndedUnverified` at the partial name, held to `MaxFileSize`; never `Completed`, never published (ARCHITECTURE.md §7.4). |
 | Refuse malformed or shifted offers | Senders with unusual numeric formats fail (Q9) | None |
 | Size limit 64 GiB | Very large files fail | `max_file_size` |
 | Passive off | Passive-only bots fail | `PassivePolicy::Enabled { .. }` |
@@ -261,7 +261,9 @@ DCC is plaintext unless using SDCC, which itself does not verify certificates [S
 | Limit | Default |
 |---|---|
 | Inbound line | 8191 + 512 bytes |
-| Offers per nick | Sustained 5 per minute, burst 5, so at most 9 in any 60 s window |
+| Offers per nick | Repeat offers for a request: sustained 5 per minute, burst 5, so at most 9 in any 60 s window. `Config.OfferRate`. |
+| Retries per bot | 20 per hour, across transfers. `RetryPolicy.BotBudget`, `BotWindow`; at most 1,024 bots tracked. |
+| Minimum rate | Off. `Config.MinRate`. |
 | Offer rate keys tracked | 1,024 fingerprints in fixed memory. See below. |
 | Unmatched offer memory | No offer content retained. See below. |
 | Concurrent transfers | 4 |
@@ -281,11 +283,11 @@ DCC is plaintext unless using SDCC, which itself does not verify certificates [S
 | Filename input | 512 bytes |
 | Bot notice retained | 512 bytes |
 
-These are configuration values. `NewLimits` refuses unsafe settings, such as zeros and products that overflow. Validating a value does not enforce it. The filename input limit and the offer rate are implemented in `policy`, but no caller exists, so they take effect only when M5 and M6 use them. The inbound line limit is in `LineFramer`. The others name what later layers must enforce, and those layers do not exist yet.
+These are configuration values. `NewLimits` refuses unsafe settings, such as zeros and products that overflow. Validating a value does not enforce it. The inbound line limit is in `LineFramer`. The offer rate is enforced by the session since M9 (below).
 
 **Offer rate limiter.** It uses GCRA over integer milliseconds, with time passed in by the caller, and reads no clock. "5 per minute" is a sustained rate with a burst of 5, not a hard cap: 5 at once, then one every 12 s, so a nick can reach 9 in one 60 s window. A hard cap would need a timestamp log per nick. Time that runs backwards neither refills nor panics.
 
-**What is retained for unmatched offers.** The limiter keeps no nick, filename, or address, but it does keep a keyed 64-bit fingerprint of each nick it is asked about, with one arrival time, in a table fixed at creation. This corrects the earlier "none retained" for anything the limiter sees. The engine should consult the limiter only after matching an offer to a request, so unrequested offers never occupy a slot. M6 must hold to that.
+**What is retained for unmatched offers.** The limiter keeps no nick, filename, or address, but it does keep a keyed 64-bit fingerprint of each nick it is asked about, with one arrival time, in a table fixed at creation. This corrects the earlier "none retained" for anything the limiter sees. The engine consults the limiter only after matching an offer to a request, so unrequested offers never occupy a slot, and only for an offer after the request's first: the first offer always passes and spends nothing, so a flood cannot delay a later request or a retry. Offers over the limit are dropped before the transfer's mailbox (M9, `TestOfferFloodFromTheBot`); before, a requested bot flooding offers overflowed the mailbox and failed the attempt.
 
 **Flood behaviour.** A slot is reclaimed only once its bucket has fully refilled, so a flood cannot reset an attacker's budget. A nick with no slot shares one overflow bucket, and a nick claiming a new slot starts from that bucket's state, so a nick that spent shared budget cannot take a fresh slot. **The cost:** once the shared bucket is spent, every new nick waits for up to one window, even if slots are free, and that includes a requested bot. Nicks already tracked are unaffected.
 

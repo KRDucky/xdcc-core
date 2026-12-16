@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -78,6 +79,9 @@ func (t *Transfer) run() {
 		}
 		if !t.c.cfg.NoRetry && o.Retry != machine.RetryNever && t.sh.Gate.Load() == machine.GateOpen && !end.linkClosed {
 			retry, delay, ok = t.c.cfg.Retry.NextRetry(retry, o.Failure, min(end.w, gain), rand.Uint32())
+			// The per-bot budget bounds what every transfer from this
+			// bot retries together; spent, the failure is final.
+			ok = ok && t.c.budget.take(t.req.bot.Bytes(), time.Now())
 		}
 		if !ok {
 			t.commit(o)
@@ -175,7 +179,7 @@ type attempt struct {
 	pending   []byte   // the chunk read for the current InBytes
 	integrity machine.IntegrityLevel
 
-	timers  [8]*time.Timer
+	timers  [machine.NumTimers]*time.Timer
 	fires   chan timerFire
 	dials   chan dialResult
 	conn    net.Conn
@@ -399,9 +403,13 @@ func (a *attempt) publishStatus() {
 	if a.choice != nil {
 		st = StateAwaitingDecision
 	}
+	size := acct.Z
+	if a.s.Unsized() {
+		size = 0 // Z is only a limit
+	}
 	a.t.status.update(func(s *Status) {
 		s.State = st
-		s.Progress = Progress{Position: max(acct.E, acct.A()), Size: acct.Z,
+		s.Progress = Progress{Position: max(acct.E, acct.A()), Size: size,
 			OverlapVerified: acct.V, NewBytes: acct.W}
 	})
 }
@@ -713,7 +721,7 @@ func (a *attempt) offerMail(o proto.DccOffer) {
 		return // a resume decision is pending: the held offer is the one used
 	}
 	info := machine.OfferInfo{Name: string(o.WireName.Bytes()), Addr: o.Endpoint.Addr, Port: o.Endpoint.Port,
-		Size: o.Size, Passive: o.Endpoint.Kind == proto.EndpointPassive}
+		Size: o.Size, Passive: o.Endpoint.Kind == proto.EndpointPassive, NoSize: !o.HasSize}
 	offer := func() { a.step(machine.Input{Kind: machine.InOffer, Offer: info, FromBot: true}) }
 	if first {
 		a.offer = o
@@ -795,13 +803,13 @@ func (a *attempt) checkOffer() {
 		!func() bool { _, ok := usableClaim(o.Endpoint.Addr); return ok }():
 		refuse(machine.KindPolicyRefused) // no address to require a match with
 		return
-	case !o.HasSize:
-		refuse(machine.KindPolicyRefused)
+	case !o.HasSize && !sec.AllowUnknownSize:
+		refuse(machine.KindPolicyRefused) // SECURITY.md §9: unknown size refused by default
 		return
 	case sec.MaxFileSize > 0 && o.Size > sec.MaxFileSize:
 		refuse(machine.KindPolicyRefused)
 		return
-	case a.t.req.hasSize && o.Size != a.t.req.size:
+	case a.t.req.hasSize && (!o.HasSize || o.Size != a.t.req.size):
 		refuse(machine.KindSizeChanged)
 		return
 	}
@@ -816,6 +824,9 @@ func (a *attempt) checkOffer() {
 	}
 	req := store.Request{Name: a.name, Network: a.c.cfg.Network, Bot: string(a.t.req.bot.Bytes()),
 		Pack: a.t.req.pack.Value, WireName: o.WireName.Bytes(), Size: o.Size, Overlap: a.params.Overlap}
+	if !o.HasSize {
+		req.Size, req.Unsized = a.s.Accounting().Z, true // the limit the machine set as Z
+	}
 	if !a.c.reserveWorker() {
 		refuse(machine.KindStorage) // the client has shut down
 		return
@@ -839,7 +850,7 @@ func (a *attempt) checkOffer() {
 	a.t.mu.Lock()
 	a.t.size = o.Size
 	a.t.mu.Unlock()
-	a.t.emit(Event{Kind: EventOfferAccepted, Name: a.name, Size: o.Size})
+	a.t.emit(Event{Kind: EventOfferAccepted, Name: a.name, Size: o.Size, SizeUnknown: !o.HasSize})
 	a.step(machine.Input{Kind: machine.InVerdict, OK: true})
 }
 
@@ -998,7 +1009,11 @@ func (a *attempt) dialed(d dialResult) {
 	a.reads = make(chan readResult, 1)
 	a.readEnd = make(chan struct{})
 	acct := a.s.Accounting()
-	a.ack = newAckWriter(d.conn, acct.Z, acct.P, a.t.req.ack)
+	ackSize := acct.Z
+	if a.s.Unsized() {
+		ackSize = 0 // a sender without a size is a 1994 one: 4-byte ACKs under AckWidthAuto
+	}
+	a.ack = newAckWriter(d.conn, ackSize, acct.P, a.t.req.ack)
 	go readLoop(d.conn, a.reads, a.readEnd)
 	if ap, err := netip.ParseAddrPort(d.conn.RemoteAddr().String()); err == nil {
 		a.t.emit(Event{Kind: EventConnected, Peer: ap})
@@ -1015,7 +1030,16 @@ func (a *attempt) read(r readResult) {
 		}
 	}
 	if r.err != nil && !a.ended && a.conn != nil {
-		a.step(machine.Input{Kind: machine.InPeerClosed})
+		// Only a clean EOF can end an offer without a size; a reset or
+		// other error never does (§7.4), including a reset the ACK
+		// writer saw first. Stopping the writer sends the final ACK
+		// and waits for it, so a reset it meets is known here.
+		clean := errors.Is(r.err, io.EOF)
+		if clean && a.s.Unsized() {
+			a.ack.close()
+			clean = !a.ack.wasReset()
+		}
+		a.step(machine.Input{Kind: machine.InPeerClosed, OK: clean})
 	}
 }
 

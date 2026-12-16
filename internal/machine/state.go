@@ -2,6 +2,8 @@
 
 package machine
 
+import "time"
+
 // State is one transfer attempt's machine state. Its fields are unexported,
 // so only Step and the constructors produce one; the zero value is a Preflight
 // state of attempt 0 and is valid. State holds no pointers or slices, so
@@ -33,7 +35,11 @@ type State struct {
 	sockets        uint8 // Connect or Listen actions this attempt (INV-7)
 	awaitingClaim  bool  // Verifying passed; the Finalize job is queued
 	integrity      IntegrityLevel
-	pubUnknown     bool // Finalizing: a probe returned Indeterminate
+	pubUnknown     bool          // Finalizing: a probe returned Indeterminate
+	queueUntil     time.Duration // when the attempt's queue wait ends, once queued
+	queueSet       bool
+	unsized        bool   // the offer had no size: Z is Params.UnsizedLimit
+	rateRx         uint64 // bytes received in the current minimum-rate window
 	timerGen       [timerCount]uint32
 	timerArmed     [timerCount]bool
 	ignored        uint64 // inputs that were invalid in their state
@@ -87,6 +93,9 @@ func (s State) Poisoned() bool { return s.poisoned }
 // PublicationUnknown reports a Finalizing state whose probe was Indeterminate.
 // It is not terminal (§6).
 func (s State) PublicationUnknown() bool { return s.kind == StateFinalizing && s.pubUnknown }
+
+// Unsized reports an offer without a size, whose Z is only a limit.
+func (s State) Unsized() bool { return s.unsized }
 
 // Ignored returns the number of inputs that were invalid in their state.
 func (s State) Ignored() uint64 { return s.ignored }

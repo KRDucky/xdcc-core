@@ -28,6 +28,9 @@ const (
 	StateCompleted
 	StateFailed
 	StateCancelled
+	// StateEndedUnverified: an offer without a size ended when the sender
+	// closed (§7.4). It is terminal and deliberately not StateCompleted.
+	StateEndedUnverified
 	stateCount
 )
 
@@ -35,7 +38,7 @@ var stateNames = [stateCount]string{
 	"preflight", "requesting", "awaiting offer", "queued", "offer received",
 	"resume requested", "connecting", "listening", "verifying overlap",
 	"receiving", "draining", "verifying", "finalizing", "completed", "failed",
-	"cancelled",
+	"cancelled", "ended unverified",
 }
 
 func (k StateKind) String() string {
@@ -45,9 +48,9 @@ func (k StateKind) String() string {
 	return "unknown state"
 }
 
-// Terminal reports Completed, Failed and Cancelled.
+// Terminal reports Completed, Failed, Cancelled and EndedUnverified.
 func (k StateKind) Terminal() bool {
-	return k == StateCompleted || k == StateFailed || k == StateCancelled
+	return k == StateCompleted || k == StateFailed || k == StateCancelled || k == StateEndedUnverified
 }
 
 // Negotiating reports the non-terminal Negotiation states.
@@ -62,6 +65,9 @@ type OfferInfo struct {
 	Size    uint64
 	Token   uint64
 	Passive bool
+	// NoSize marks the legacy offer without a size (PROTOCOL_SPEC.md §7.4);
+	// Size is then 0 and means nothing.
+	NoSize bool
 }
 
 // NoticeHint is a bot notice, classified by the engine's profile. Notices are
@@ -108,10 +114,16 @@ const (
 	TimerStall
 	TimerDrain
 	TimerCheckpoint
+	// TimerRate ends each minimum-rate window (SECURITY.md T8).
+	TimerRate
 	timerCount
 )
 
-var timerNames = [timerCount]string{"offer", "queue", "accept", "connect", "listen", "stall", "drain", "checkpoint"}
+// NumTimers is the number of timer kinds, for engines that keep one timer
+// per kind.
+const NumTimers = int(timerCount)
+
+var timerNames = [timerCount]string{"offer", "queue", "accept", "connect", "listen", "stall", "drain", "checkpoint", "rate"}
 
 func (t TimerKind) String() string {
 	if t < timerCount {
@@ -217,7 +229,7 @@ const (
 	InSocketFailed                    // connect or accept failed
 	InBytes                           // N bytes read from the socket
 	InChunkDone                       // N, Chunk: the worker processed the oldest chunk
-	InPeerClosed                      // EOF from the sender
+	InPeerClosed                      // OK: EOF from the sender; !OK: a read error such as a reset
 	InTimer                           // Timer, Gen
 	InCheckpointDone                  // Checkpoint, Position
 	InVerifyDone                      // OK (F0 sync), Length, Digest, Integrity
@@ -249,7 +261,7 @@ func (k InputKind) String() string {
 type Input struct {
 	Kind InputKind
 
-	OK  bool      // InPreflight, InVerdict, InVerifyDone (F0 sync succeeded)
+	OK  bool      // InPreflight, InVerdict, InVerifyDone (F0 sync succeeded), InPeerClosed (clean EOF)
 	Err ErrorKind // InPreflight, InVerdict: the refusal when !OK
 
 	L, D           uint64 // InPreflight: partial length and durable position
@@ -364,6 +376,16 @@ type Params struct {
 
 	// DigestRequired makes a digest that cannot be computed a failure.
 	DigestRequired bool
+
+	// UnsizedLimit is Z for an offer without a size: the most it may
+	// deliver before it fails with Overrun. 0 means no limit, 2^64 - 1.
+	UnsizedLimit uint64
+
+	// RateWindow and RateBytes are the optional minimum rate (SECURITY.md
+	// T8): while receiving, each RateWindow must bring at least RateBytes,
+	// or the attempt fails with TooSlow. Either 0 disables it.
+	RateWindow time.Duration
+	RateBytes  uint64
 }
 
 // DefaultParams returns the §7.7 defaults with a 64 KiB overlap.

@@ -41,6 +41,7 @@ type Sidecar struct {
 	FileID        *uint64 `json:"file_id"`
 	FileBirth     *int64  `json:"file_birth"` // statx birth time in ns: catches inode reuse
 	Size          uint64  `json:"size"`
+	Unsized       bool    `json:"unsized,omitempty"` // the offer had no size; Size is 0
 	DurableOffset uint64  `json:"durable_offset"`
 	SHA256        *string `json:"sha256"`
 	MD5           *string `json:"md5"`
