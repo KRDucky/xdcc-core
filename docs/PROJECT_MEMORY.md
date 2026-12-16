@@ -100,8 +100,8 @@ The Rust crates had `publish = false`; the Go module has no tagged version. Othe
 | D2 | Language and runtime | Accept ADR 0001. **Superseded by owner decision 2026-12-15:** Go (`GO_PORT.md`). | Foundational |
 | D3 | Crate structure | One published crate, plus unpublished `xdcc-sim` and `fuzz/`. **Superseded 2026-12-15:** one Go module with packages, see `ARCHITECTURE.md` §3. | Sets repository shape |
 | D4 | IRC integration | Own byte-exact parser and small client, with the `link.Link` channel pair as the embedding boundary. Do not depend on `irc`. | Adds code to own, in exchange for byte-exact behaviour. Hosts must run a small pump. |
-| D5 | Public-network testing | Tier 1 self-hosted first. Tier 2 only with written rules. Does not cover E1, which is D13. | Legal, reputational, and network-policy exposure |
-| D6 | mIRC testing | Buy or license a Windows test setup, or accept mIRC as vendor-doc-only | Cost |
+| D5 | Public-network testing | **Decided 2026-12-16 by the owner: Tier 1, then Tier 2.** Tier 1 self-hosted first; Tier 2 public networks after it, only under written rules (`DEVELOPMENT_PLAN.md` §5). Does not cover E1, which is D13. | Legal, reputational, and network-policy exposure |
+| D6 | mIRC testing | **Decided 2026-12-16 by the owner: test under Wine**, with the evaluation version and no purchase. Results are labelled Wine, not Windows. | Cost |
 | D7 | Passive source check | `WarnOnly` default | Trades passive interop for inbound safety |
 | D8 | Security contact | **Resolved:** owner supplied `sec.krd.hub@proton.me` on 2026-10-31 | Recorded in root SECURITY.md |
 | D9 | Default ACK width above 4 GiB | **Decided 2026-12-15:** 8 bytes, from E1. Against iroffer-dinoex 3.35, 8-byte ACKs completed in every run, and 4-byte ACKs lost tail data silently on resume above 4 GiB, with an initial ACK, or with `mirc_dcc64` set. WeeChat 4.6.3 as sender tolerated 8-byte ACKs. Decided under the owner's delegation of design decisions. | Unproven on other senders (Q1, M11). No value is universally safe. |
