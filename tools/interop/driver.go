@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,10 +135,11 @@ func (d *driver) setup(senders string) error {
 		return errors.New("run from inside the xdcc-core repository")
 	}
 	d.repo = strings.TrimSpace(string(top))
-	head, _ := exec.Command("git", "-C", d.repo, "rev-parse", "HEAD").Output()
-	d.commit = strings.TrimSpace(string(head))
-	st, _ := exec.Command("git", "-C", d.repo, "status", "--porcelain", "--untracked-files=no").Output()
-	d.dirty = len(strings.TrimSpace(string(st))) > 0
+	// The receiver runs this binary, so the library under test is the one
+	// it was built from, not the worktree's HEAD now.
+	if d.commit, d.dirty = buildRevision(); d.commit == "" {
+		return errors.New("the binary carries no VCS revision; build it inside the repository with go build")
+	}
 	if senders == "" {
 		senders = filepath.Join(d.repo, "docs", "research", "m11", "senders")
 	}
@@ -1042,4 +1044,23 @@ func summarise(w io.Writer, recs []Record) {
 		fmt.Fprintf(tw, "%s\t%d\t%d/%d\t%d/%d\t%s\n", id, a.runs, a.expected, a.runs, a.hash, a.runs, strings.Join(o, "; "))
 	}
 	tw.Flush()
+}
+
+// buildRevision returns the commit this binary was built from and whether
+// the build had uncommitted changes (go's vcs.modified, which also counts
+// untracked files).
+func buildRevision() (commit string, dirty bool) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "", false
+	}
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			commit = s.Value
+		case "vcs.modified":
+			dirty = s.Value == "true"
+		}
+	}
+	return commit, dirty
 }

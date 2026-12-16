@@ -15,7 +15,7 @@ import (
 type Record struct {
 	Date          string // UTC, RFC 3339
 	LibraryCommit string // the commit the receiver was built from
-	LibraryDirty  bool   // the worktree had uncommitted changes to tracked files
+	LibraryDirty  bool   // the build had uncommitted changes, untracked files included (vcs.modified)
 	Sender        string // "iroffer-dinoex", or the contract sender's name
 	SenderVersion string // the exact version string
 	SenderImage   string // the image ID it ran from

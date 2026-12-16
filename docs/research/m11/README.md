@@ -91,7 +91,10 @@ host uses them.
 ### Evidence record
 
 One JSON object per run, with the fields of `DEVELOPMENT_PLAN.md` §5 and
-more: `Date`, `LibraryCommit` (and `LibraryDirty`), `Sender`,
+more: `Date`, `LibraryCommit` and `LibraryDirty` (from the harness
+binary's build information, since the receiver runs that binary; Go counts
+untracked files as changes, so build from a tree without stray files),
+`Sender`,
 `SenderVersion` (exact string), `SenderImage` (image ID), `Network`
 (`tier1-docker`), `Cell`, `Run`, `Mode`, `IP`, `File`, `Size`, `AckPolicy`,
 `AckWidthSeen` (per DCC connection, from the capture), `Resume` (`no`, or
