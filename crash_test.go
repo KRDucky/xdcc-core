@@ -293,23 +293,33 @@ func TestMemoryBound(t *testing.T) {
 	content := sim.Seeded(81, size)
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}})
 	dir := testDir(t)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashChild$", "-test.count=1")
-	cmd.Env = append(os.Environ(), envCrashChild+"=1", envChildRun+"=1", envCrashAddr+"="+r.srv.Addr(),
-		envCrashDir+"="+dir, envCrashNick+"=mem")
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("child: %v", err)
-	}
-	ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage)
-	if !ok {
-		t.Fatal("no rusage")
-	}
-	peak := ru.Maxrss << 10 // KiB on Linux
-	t.Logf("%d MiB transferred, peak RSS %.1f MiB", size>>20, float64(peak)/(1<<20))
+	peak, took := childDownload(t, r, dir, "mem")
+	t.Logf("%d MiB transferred in %v, peak RSS %.1f MiB", size>>20, took.Round(time.Millisecond), float64(peak)/(1<<20))
 	if peak >= 64<<20 {
 		t.Fatalf("peak RSS %d bytes, limit 64 MiB", peak)
 	}
 	if fi, err := os.Stat(filepath.Join(dir, "file.bin")); err != nil || uint64(fi.Size()) != size {
 		t.Fatalf("not published: %v", err)
 	}
+}
+
+// childDownload downloads pack 1 of r's bot into dir in a child process,
+// to the end, and returns the child's peak resident set and how long it
+// ran. The peak covers the engine, the store and the Go runtime together.
+func childDownload(t *testing.T, r *rig, dir, nick string) (int64, time.Duration) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashChild$", "-test.count=1", "-test.timeout=0")
+	cmd.Env = append(os.Environ(), envCrashChild+"=1", envChildRun+"=1", envCrashAddr+"="+r.srv.Addr(),
+		envCrashDir+"="+dir, envCrashNick+"="+nick)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	start := time.Now()
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("child: %v", err)
+	}
+	took := time.Since(start)
+	ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage)
+	if !ok {
+		t.Fatal("no rusage")
+	}
+	return ru.Maxrss << 10, took // KiB on Linux
 }
