@@ -206,8 +206,68 @@ second full pass, so it could not end inside 2 minutes. The client was still
 receiving on attempt 4, at 3.1 MB. The scenario generator now draws the
 trickle's chunk size at least `size/5000+1`, so one pass takes about 5 s at most.
 
-The 24-hour acceptance criterion is therefore **not yet met**. It will be rerun
-on main after M10 merges, and the result recorded here.
+**Second 24-hour run: failed, test fault, not met yet.** Started
+2026-12-16T08:25:48Z from a test binary built at `acfc077` (before the M11
+fixes), 4 workers, seed 1. It stopped after 3 h 16 min and 57,767 runs. Heap
+stayed at 2.1–2.4 MiB, goroutines at 6 and descriptors at 7 throughout; after
+the stop every transfer ended and the process was back at 2 goroutines.
+
+What stopped it: a flood run (4,177 bytes, `slowloris` with 8 KiB writes 1 ms
+apart, which for a file this small is one write, the same as no fault) did
+not show `Receiving` at any of the flood wait's 5 ms polls within 10 s. Its
+status at the deadline was `Verifying` on attempt 2 with every byte written by
+that attempt (`Position 4177, NewBytes 4177, OverlapVerified 0`). The flood
+had not been injected yet; the soak treated only `Receiving` or a terminal
+state as progress.
+
+Cause: no library hang was found. A storage stall on the shared host, seen
+through a harness check too narrow for it:
+
+- `Verifying` covers the Verify job and the whole Finalize job (F0 fsync
+  through F5, about eight fsyncs), because the task learns of the gate claim
+  only from the job's result. On the soak's ZFS dataset a 4,177-byte flood
+  transfer spent a median 460 ms in `Verifying` (p99 0.9 s, n = 1,781, with
+  8 workers), with stalls that hit every worker at once. A probe on the
+  same dataset (write 4 KiB, fsync, fsync the directory, every 50 ms) mostly
+  took under 0.5 s, and once 31.7 s.
+- Attempt 1 failing is itself the sign of the stall: in 5,952 flood runs
+  with 8 workers no flood transfer retried. The first sidecar of a new
+  partial is written and fsynced in `Begin`, before the connection; a stall
+  there that outlasts the bot's 5 s connect wait fails attempt 1 with
+  `ConnectFailed`, and attempt 2 starts from zero, as the status shows.
+- `TestStorageStallDuringRetryIsNotAHang` replays exactly this with store
+  failpoints: the first sidecar's fsync blocked until the bot gives up, then
+  the finalize fsync blocked. The status is the soak's, field for field, and
+  the transfer completes when the disk answers.
+- Looking for a real hang: 5,825 flood runs whose first attempt failed
+  through one of ten faults (4,666 retried), 2,648 flood runs with the
+  process repeatedly stopped for 1–4 s (SIGSTOP), and runs with each storage
+  step blocked for up to a second at its first, second or third hit all
+  ended; none was stuck.
+- Reproduced, with stacks: a soak of the unchanged code (`9604a11`, seed 2,
+  with a goroutine dump added at the flood deadline) stopped after 28 min
+  and 9,366 runs the same way, a 4,257-byte flood run in `Verifying` on
+  attempt 1 at the 10 s deadline. Its transfer task was idle in its select
+  loop, waiting for the storage result; its storage worker was in
+  `unix.Fsync` of the download directory (`syncDir` in `writeSidecar`, from
+  `recordIntent`, F1 of Finalize). Another worker's transfer task was in the
+  same directory fsync inside `Begin` (`create`, the first sidecar), and in
+  the same seconds a trickle run failed `ConnectFailed`, the failure the
+  24-hour run's attempt 1 most likely had. The dump was taken at 17:17:29Z;
+  the probe's 31.7 s fsync ran from 17:16:58Z to 17:17:30Z. Every goroutine
+  ended afterwards, as in the 24-hour run. A soak of the same code with seed
+  1, run at the same time, passed its 60 minutes (21,566 runs).
+
+Fix, in the harness: the flood wait takes any state from `Receiving` to
+`PublicationUnknown`, or a terminal one, as progress (`floodReady`; not
+`RetryWait`, where the flood would race the next attempt's offer). A
+transfer that really stops in one of those states is still caught, by the
+2-minute `Wait` deadline. The soak now also logs every goroutine's stack at
+its first stuck run, so a future stop shows where it waits without a
+reproduction.
+
+The 24-hour acceptance criterion is therefore **not yet met**. It will be
+rerun on main with this change, and the result recorded here.
 
 Reproduce: `XDCC_SOAK=1h go test -run '^TestSoak$' -v -timeout 0 .`
 
