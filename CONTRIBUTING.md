@@ -97,7 +97,9 @@ An incompatible change needs a reason in the pull request and, from v1 on, a
 new major version ([VERSIONING.md](docs/VERSIONING.md)). CI runs the same
 comparison: it reports before v1 and fails from v1. When a release is
 tagged, or the owner approves an API change, regenerate the baseline with
-`apidiff -w "docs/api/$name.export" "$pkg"` in the same loop and commit it.
+`GOFLAGS=-trimpath apidiff -w "docs/api/$name.export" "$pkg"` in the same
+loop and commit it. `-trimpath` keeps the checkout's path out of the export
+data; the comparison is the same either way.
 
 ## Review and licensing
 
