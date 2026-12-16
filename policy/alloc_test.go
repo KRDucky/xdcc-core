@@ -55,10 +55,17 @@ const limit = 16 * 1024
 // result, each rounded up to its size class.
 const nameBound = 1792 + 208
 
+// measure is the least that call allocated over up to 10 runs; call must be
+// repeatable. TotalAlloc is process-wide, so another goroutine (a test's
+// leftover, or the fuzzing worker's own coordination) can add bytes to a
+// window, and on a starved CI runner to several in a row: FuzzPolicyNet once
+// failed on CI with 112 bytes from a Check that allocates nothing. A run
+// that allocated nothing ends the search, since a real allocation never
+// measures zero.
 func measure(call func()) uint64 {
 	var before, after runtime.MemStats
 	best := ^uint64(0)
-	for range 3 {
+	for i := 0; i < 10 && best != 0; i++ {
 		runtime.ReadMemStats(&before)
 		call()
 		runtime.ReadMemStats(&after)

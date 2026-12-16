@@ -49,16 +49,19 @@ func measured(call func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// attempts is how often a measurement is repeated. TotalAlloc is process-wide,
-// so a goroutine left by another test can add bytes to one window; the library
-// is deterministic, so the smallest of a few runs is its own figure.
-const attempts = 3
+// attempts is how often a measurement is repeated at most. TotalAlloc is
+// process-wide, so another goroutine (a test's leftover, or the fuzzing
+// worker's own coordination) can add bytes to a window, and on a starved CI
+// runner to several in a row; the library is deterministic, so the smallest
+// of the runs is its own figure. A run that allocated nothing ends the
+// search, since no run can go lower: a real allocation never measures zero.
+const attempts = 10
 
 // leastOf is the least that call allocated over several runs. call must be
 // repeatable.
 func leastOf(call func()) uint64 {
 	least := measured(call)
-	for range attempts - 1 {
+	for i := 1; i < attempts && least != 0; i++ {
 		least = min(least, measured(call))
 	}
 	return least
