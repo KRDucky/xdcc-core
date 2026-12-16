@@ -40,7 +40,8 @@ type Client struct {
 	done     map[TransferID]*Transfer
 	doneFIFO []TransferID
 	bots     map[string]*botGate
-	budget   *botBudget // per-bot retries (§7.8)
+	budget   *botBudget  // per-bot retries (§7.8)
+	echoes   closeEchoes // per-bot close-notice echo windows (§7.8)
 	recovery store.RecoveryReport
 
 	// Storage workers begun and not yet exited, so that a record handed

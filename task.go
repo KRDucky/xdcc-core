@@ -188,9 +188,10 @@ type attempt struct {
 	readEnd chan struct{} // closed to stop the reader
 	ack     *ackWriter
 
-	choice   *pendingChoice // a resume decision the attempt waits for
-	fromZero bool           // delete the partial and start from zero
-	accepted bool           // an ACCEPT reached this attempt
+	choice      *pendingChoice // a resume decision the attempt waits for
+	fromZero    bool           // delete the partial and start from zero
+	accepted    bool           // an ACCEPT reached this attempt
+	sentRequest bool           // XDCC SEND reached the link
 
 	linkClosed bool
 	cancelCh   <-chan struct{} // the transfer's ctx.Done, nil once the gate is claimed
@@ -465,6 +466,10 @@ func (a *attempt) act(act machine.Action) {
 // commit ends the attempt. A retryable failure goes back to the task; any
 // other outcome is committed here.
 func (a *attempt) commit(o machine.Outcome) {
+	if o.Kind != machine.TerminalCompleted && a.sentRequest {
+		// The bot may still answer for what this attempt gives up.
+		a.c.echoes.aborted(a.t.req.bot.Bytes(), time.Now())
+	}
 	a.ended = true
 	a.end.w = a.s.Accounting().W
 	a.end.linkClosed = a.linkClosed
@@ -698,6 +703,10 @@ func (a *attempt) mail(m mail) {
 	case mailNotice:
 		hint, pos, hasPos := classifyNotice(m.text)
 		text := noticeText(m.text)
+		if hint == machine.HintClosingConnection && a.c.echoes.echo(a.t.req.bot.Bytes(), time.Now()) {
+			// The late answer to this client's own abort (echo.go).
+			hint = machine.HintOther
+		}
 		if hint == machine.HintQueued {
 			a.t.emit(Event{Kind: EventQueued, QueuePosition: pos, HasQueuePosition: hasPos, Notice: text})
 		} else {
@@ -868,6 +877,7 @@ func (a *attempt) sendRequest() {
 	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqExpect, t: a.t, expect: expectOffer})
 	switch err := a.c.sendLine(a.t.ctx, line, link.ClassRequest, true); {
 	case err == nil:
+		a.sentRequest = true
 		a.step(machine.Input{Kind: machine.InRequestSent})
 	case errors.Is(err, errLinkClosed):
 		a.linkClosed = true
