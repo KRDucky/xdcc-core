@@ -338,6 +338,10 @@ func (t *stepper) connecting(in Input) {
 		t.stopTimer(TimerListen)
 		t.enterData()
 	case InSocketFailed:
+		if t.s.kind == StateListening {
+			t.fail(KindListenFailed)
+			return
+		}
 		t.fail(KindConnectFailed)
 	case InTimer:
 		switch in.Timer {

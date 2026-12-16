@@ -47,6 +47,9 @@ const (
 	KindSizeChanged
 	// KindHeld: the partial is held for a host decision (§7.9).
 	KindHeld
+	// KindListenFailed: no passive listener could be opened, as when every
+	// port in the range is taken.
+	KindListenFailed
 	kindCount
 )
 
@@ -83,6 +86,7 @@ var kindNames = [kindCount]string{
 	"bot closing connection",
 	"size changed from sidecar",
 	"partial held",
+	"passive listen failed",
 }
 
 func (k ErrorKind) String() string {
@@ -115,7 +119,7 @@ func (c RetryClass) String() string {
 // Classify gives the §7.8 retry class of a failure kind.
 func Classify(k ErrorKind) RetryClass {
 	switch k {
-	case KindEarlyEOF, KindStalled, KindConnectFailed, KindListenTimeout,
+	case KindEarlyEOF, KindStalled, KindConnectFailed, KindListenTimeout, KindListenFailed,
 		KindLinkLost, KindClosingConnection, KindOfferTimeout,
 		KindAlreadyRequested, KindLinkStalled, KindMailboxOverflow,
 		KindAcceptTimeout:

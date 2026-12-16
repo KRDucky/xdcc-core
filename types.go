@@ -26,6 +26,7 @@ const (
 	KindAcceptTimeout         = machine.KindAcceptTimeout
 	KindConnectFailed         = machine.KindConnectFailed
 	KindListenTimeout         = machine.KindListenTimeout
+	KindListenFailed          = machine.KindListenFailed
 	KindStalled               = machine.KindStalled
 	KindEarlyEOF              = machine.KindEarlyEOF
 	KindOverrun               = machine.KindOverrun

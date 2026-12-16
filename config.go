@@ -26,6 +26,7 @@ type Timeouts struct {
 	DrainGrace time.Duration // after the last byte, waiting for EOF, default 10 s
 	Checkpoint time.Duration // periodic checkpoint, default 30 s
 	Decision   time.Duration // a pending resume decision (ResumeAsk), default 300 s
+	Listen     time.Duration // a passive listener's window, default 60 s
 }
 
 // RetryPolicy is the §7.8 retry engine's configuration.
@@ -44,6 +45,9 @@ type SecurityPolicy struct {
 	// AllowUnknownSize accepts the legacy offer shape without a size. It is
 	// refused by default: without a size, completion cannot be established.
 	AllowUnknownSize bool
+	// Passive configures passive DCC. The zero value refuses passive
+	// offers (SECURITY.md §7).
+	Passive PassivePolicy
 }
 
 // DefaultSecurityPolicy is the strict default.
@@ -109,6 +113,7 @@ func (c *Config) params() machine.Params {
 	set(&p.QueueWait, t.Queue)
 	set(&p.AcceptWait, t.Accept)
 	set(&p.ConnectWait, t.Connect)
+	set(&p.ListenWait, t.Listen)
 	set(&p.StallWait, t.Stall)
 	set(&p.DrainGrace, t.DrainGrace)
 	set(&p.CheckpointGap, t.Checkpoint)
@@ -123,6 +128,9 @@ func (c *Config) withDefaults() (Config, error) {
 	}
 	if out.DownloadDir == "" {
 		return out, errors.New("xdcc: Config.DownloadDir is required")
+	}
+	if err := out.Security.Passive.validate(); err != nil {
+		return out, err
 	}
 	if out.Retry == (RetryPolicy{}) {
 		out.Retry = DefaultRetryPolicy()

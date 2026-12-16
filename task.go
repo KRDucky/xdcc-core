@@ -3,6 +3,7 @@
 package xdcc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math/rand/v2"
@@ -143,6 +144,11 @@ type timerFire struct {
 type dialResult struct {
 	conn net.Conn
 	err  error
+	// Passive only: the connecting address, and whether it differed from
+	// the offer's (mismatch) or was closed for that (refused).
+	source   netip.AddrPort
+	mismatch bool
+	refused  bool
 }
 
 // attempt is one attempt's I/O around the machine.
@@ -169,6 +175,7 @@ type attempt struct {
 	fires   chan timerFire
 	dials   chan dialResult
 	conn    net.Conn
+	ln      *net.TCPListener // the passive listener, until it accepts or the attempt ends
 	reads   chan readResult
 	readEnd chan struct{} // closed to stop the reader
 	ack     *ackWriter
@@ -393,8 +400,7 @@ func (a *attempt) act(act machine.Action) {
 	case machine.ActConnect:
 		a.connect()
 	case machine.ActListen:
-		// Passive DCC is M8; checkOffer refuses passive offers first.
-		a.step(machine.Input{Kind: machine.InSocketFailed})
+		a.listen()
 	case machine.ActCloseSocket:
 		a.closeSocket()
 	case machine.ActSetTimer:
@@ -649,6 +655,11 @@ func (a *attempt) mail(m mail) {
 		a.offerMail(m.offer)
 	case mailAccept:
 		in := machine.Input{Kind: machine.InAccept, Port: m.accept.Tail.Port, Position: m.accept.Position}
+		if !bytes.Equal(m.accept.Tail.Token.Bytes(), a.offer.Endpoint.Token.Bytes()) {
+			// The machine compares tokens as numbers; the engine compares
+			// the bytes, echoed verbatim (PROTOCOL_SPEC.md §8).
+			in.Token = 1
+		}
 		a.t.emit(Event{Kind: EventResumeAccepted, Position: m.accept.Position})
 		a.step(in)
 	case mailNotice:
@@ -752,8 +763,12 @@ func (a *attempt) checkOffer() {
 	case !a.haveName:
 		refuse(machine.KindPolicyRefused) // the offered name could not be made safe
 		return
-	case o.Endpoint.Kind == proto.EndpointPassive:
-		refuse(machine.KindPolicyRefused) // passive DCC is M8
+	case o.Endpoint.Kind == proto.EndpointPassive && !a.c.cfg.Security.Passive.Enabled:
+		refuse(machine.KindPolicyRefused) // passive is off by default (SECURITY.md §7)
+		return
+	case o.Endpoint.Kind == proto.EndpointPassive && a.c.cfg.Security.Passive.SourceCheck == SourceCheckRequireMatch &&
+		!func() bool { _, ok := usableClaim(o.Endpoint.Addr); return ok }():
+		refuse(machine.KindPolicyRefused) // no address to require a match with
 		return
 	case !o.HasSize:
 		refuse(machine.KindPolicyRefused)
@@ -765,12 +780,15 @@ func (a *attempt) checkOffer() {
 		refuse(machine.KindSizeChanged)
 		return
 	}
-	approved, err := a.c.net.Check(o.Endpoint.Addr, o.Endpoint.Port)
-	if err != nil {
-		refuse(machine.KindPolicyRefused)
-		return
+	if o.Endpoint.Kind == proto.EndpointActive {
+		// SEC-2. A passive offer's address is never connected to.
+		approved, err := a.c.net.Check(o.Endpoint.Addr, o.Endpoint.Port)
+		if err != nil {
+			refuse(machine.KindPolicyRefused)
+			return
+		}
+		a.approved = approved
 	}
-	a.approved = approved
 	req := store.Request{Name: a.name, Network: a.c.cfg.Network, Bot: string(a.t.req.bot.Bytes()),
 		Pack: a.t.req.pack.Value, WireName: o.WireName.Bytes(), Size: o.Size, Overlap: a.params.Overlap}
 	if !a.c.reserveWorker() {
@@ -835,9 +853,13 @@ func (a *attempt) bestEffort(kind proto.XdccCommandKind) {
 }
 
 func (a *attempt) sendResume(pos uint64) {
+	tail := proto.ReplyTail{Kind: proto.ReplyTailActive, Port: a.offer.Endpoint.Port}
+	if a.offer.Endpoint.Kind == proto.EndpointPassive {
+		tail = proto.ReplyTail{Kind: proto.ReplyTailPassive, Token: a.offer.Endpoint.Token}
+	}
 	msg := proto.DccMessage{Kind: proto.DccMessageResume, Resume: proto.DccResume{
 		WireName: a.offer.WireName,
-		Tail:     proto.ReplyTail{Kind: proto.ReplyTailActive, Port: a.offer.Endpoint.Port},
+		Tail:     tail,
 		Position: pos,
 	}}
 	body, err := msg.Encode()
@@ -915,7 +937,7 @@ func (a *attempt) connect() {
 		}()
 		conn, err := dial(dctx, "tcp", addr.String())
 		select {
-		case dials <- dialResult{conn, err}:
+		case dials <- dialResult{conn: conn, err: err}:
 		case <-done:
 			if conn != nil {
 				conn.Close()
@@ -925,6 +947,12 @@ func (a *attempt) connect() {
 }
 
 func (a *attempt) dialed(d dialResult) {
+	if d.refused || d.mismatch {
+		a.t.emit(Event{Kind: EventSourceMismatch, Peer: d.source, Refused: d.refused})
+		if d.refused {
+			return // the listener keeps listening
+		}
+	}
 	if d.err != nil {
 		if a.t.ctx.Err() != nil {
 			// Cancelling the transfer cancels the dial too, and this result
@@ -936,10 +964,11 @@ func (a *attempt) dialed(d dialResult) {
 		a.step(machine.Input{Kind: machine.InSocketFailed})
 		return
 	}
-	if k := a.s.Kind(); k != machine.StateConnecting {
+	if k := a.s.Kind(); k != machine.StateConnecting && k != machine.StateListening {
 		d.conn.Close() // the attempt moved on
 		return
 	}
+	a.ln = nil // acceptPassive closed it on accepting
 	a.conn = d.conn
 	a.reads = make(chan readResult, 1)
 	a.readEnd = make(chan struct{})
@@ -965,6 +994,7 @@ func (a *attempt) read(r readResult) {
 }
 
 func (a *attempt) closeSocket() {
+	a.closeListener()
 	if a.conn == nil {
 		return
 	}

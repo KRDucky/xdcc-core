@@ -1106,3 +1106,35 @@ func parseReply(args []byte, c *Ctcp, pending ReplyTailKind) (WireName, ReplyTai
 	}
 	return name, rt, position, nil
 }
+
+// EncodePassiveReply encodes the receiver's answer to a passive offer,
+// "DCC SEND <name> <addr> <port> <size> <token>" (PROTOCOL_SPEC.md §8): the
+// address and port it listens on, with the offer's name, size and token
+// echoed. Errors are *DccEncodeError.
+//
+// ParseDcc refuses this shape, which only a sender reads, so it is not a
+// DccMessage and has no round trip.
+func EncodePassiveReply(name WireName, addr netip.Addr, port uint16, size uint64, token Token) ([]byte, error) {
+	if name.IsZero() || port == 0 || token.IsZero() {
+		return nil, dccEncodeError(DccEncodeInvalidValue)
+	}
+	if err := checkAddress(addr); err != nil {
+		return nil, err
+	}
+	args := make([]byte, 0, MaxMessageLen)
+	args = append(args, "SEND "...)
+	args = append(args, name.Bytes()...)
+	args = append(args, ' ')
+	args = pushAddress(args, addr)
+	args = append(args, ' ')
+	args = strconv.AppendUint(args, uint64(port), 10)
+	args = append(args, ' ')
+	args = strconv.AppendUint(args, size, 10)
+	args = append(args, ' ')
+	args = append(args, token.Bytes()...)
+	body, err := EncodeCtcp([]byte("DCC"), args)
+	if err != nil {
+		return nil, dccEncodeError(DccEncodeTooLong)
+	}
+	return body, nil
+}
