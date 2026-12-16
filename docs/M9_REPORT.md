@@ -194,9 +194,20 @@ Every failure named a specific kind; no `Completed` had the wrong length or
 was unpublished, none for an unsized offer, and no `EndedUnverified` was
 published. Heap, goroutines and descriptors were flat over the hour.
 
-**24-hour run:** started 2026-12-16T04:12:41Z from the same binary, expected to
-end about 2026-12-17T04:13Z. Its log is kept with the evidence; the result is
-not part of this report.
+**24-hour run: failed, test fault, not met yet.** Started 2026-12-16T04:12:41Z
+from the same binary. It stopped after 2 h 25 min and 78,178 runs because one
+run had no outcome within its 2-minute deadline. Heap stayed at 2.1–2.4 MiB,
+goroutines at 6 and descriptors at 7 throughout; nothing grew.
+
+The run that failed was unfinishable by construction. Its file was 4 MiB, with
+a same-length corruption and a trickle of 61 bytes per millisecond from byte
+179,885. One trickled pass takes at least 66 s, and the corruption forces a
+second full pass, so it could not end inside 2 minutes. The client was still
+receiving on attempt 4, at 3.1 MB. The scenario generator now draws the
+trickle's chunk size at least `size/5000+1`, so one pass takes about 5 s at most.
+
+The 24-hour acceptance criterion is therefore **not yet met**. It will be rerun
+on main after M10 merges, and the result recorded here.
 
 Reproduce: `XDCC_SOAK=1h go test -run '^TestSoak$' -v -timeout 0 .`
 
