@@ -524,7 +524,12 @@ func (d *driver) runOne(c Cell, n cellNet, cellDir string, i int, packs map[stri
 	runDir := filepath.Join(cellDir, fmt.Sprintf("run-%d", i))
 	outDir := filepath.Join(runDir, "out")
 	dlDir := filepath.Join(d.data, "dl", fmt.Sprintf("%s-%s-%d", d.label, c.ID, i))
-	os.RemoveAll(dlDir)
+	// The receiver runs as root and gives its files to the owner only when
+	// it ends, so an interrupted session can leave a partial here that
+	// RemoveAll cannot delete; the next run would resume from it.
+	if err := os.RemoveAll(dlDir); err != nil {
+		return Record{}, fmt.Errorf("clear %s (files left by an interrupted run?): %w", dlDir, err)
+	}
 	for _, p := range []string{outDir, dlDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			return Record{}, err
