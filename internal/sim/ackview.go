@@ -25,6 +25,8 @@ type ackView struct {
 	npending      int
 	keep          bool     // record each decoded value
 	values        []uint64 // high-water mark after each frame, when keep is set
+	judged        bool     // the high-water mark has reached size once
+	early         bool     // it reached size too early (judge)
 }
 
 const u32Max = 1<<32 - 1
@@ -95,6 +97,20 @@ func (v *ackView) narrow(value uint64) bool {
 	// count implies.
 	v.highwater = value
 	return true
+}
+
+// judge is called after each read of ACK bytes, with the position up to
+// which data had been handed to the socket. The first time the high-water
+// mark reaches size it decides whether that came too early, the third
+// column of the §11.3 table: an honest receiver never acknowledges more
+// than size, nor more than was sent, so a mark above size, or at size
+// before all of it was sent, is a misread.
+func (v *ackView) judge(written uint64) {
+	if v.judged || v.highwater < v.size || v.size == 0 {
+		return
+	}
+	v.judged = true
+	v.early = v.highwater > v.size || written < v.size
 }
 
 func be32(b []byte) uint32 {

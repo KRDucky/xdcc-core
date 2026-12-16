@@ -66,6 +66,30 @@ type BotConfig struct {
 	TraceAcks bool
 }
 
+// AckReport is what the sender believed about a transfer's ACKs when it
+// ended: the three columns of PROTOCOL_SPEC.md §11.3, and more.
+type AckReport struct {
+	Transfer int    // the transfer's id, as in the trace
+	Attempt  int    // counted from 1 per nick and pack, as Fault.Attempt
+	Start    uint64 // the resume position, 0 for a fresh transfer
+	Sent     uint64 // bytes written in this transfer
+	Size     uint64
+	Acked    uint64 // the high-water mark at the end: iroffer's lastack
+	// GuessedWide: the first 4-byte value made the sender switch to
+	// 8-byte frames (B2), the "Forced 8-byte" column. It stays false when
+	// Mirc64 configured the width.
+	GuessedWide bool
+	Wide        bool // the sender read 8-byte frames at the end
+	// Early: the high-water mark reached the size before the receiver
+	// could have received it all, the "lastack >= size too early" column.
+	Early  bool
+	Reason string // why the transfer ended, as in the trace's "end" event
+}
+
+// FinalCorrect reports whether the sender's final state was right, the
+// "Final state correct" column of §11.3: lastack equals the size.
+func (r AckReport) FinalCorrect() bool { return r.Acked == r.Size }
+
 // Event is one entry in a bot's trace.
 type Event struct {
 	Kind string // "recv", "send", "listen", "connect", "resume", "data", "ack", "end"
@@ -86,6 +110,7 @@ type Bot struct {
 
 	mu    sync.Mutex
 	trace []Event
+	acks  []AckReport
 
 	// actor state
 	nextID    int
@@ -143,6 +168,14 @@ func (b *Bot) Trace() []Event {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]Event(nil), b.trace...)
+}
+
+// AckReports returns a copy of the ACK reports of the transfers that have
+// ended, in the order they ended.
+func (b *Bot) AckReports() []AckReport {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]AckReport(nil), b.acks...)
 }
 
 func (b *Bot) record(kind, text string) {
@@ -664,6 +697,10 @@ func (b *Bot) handleTransfer(ev transferEvent) {
 		b.record("ack", fmt.Sprintf("#%d %d", t.id, ev.n))
 	case evEnded:
 		b.record("data", fmt.Sprintf("#%d sent %d acked %d wide-guess %v", t.id, ev.sent, ev.n, ev.guessed))
+		b.mu.Lock()
+		b.acks = append(b.acks, AckReport{Transfer: t.id, Attempt: t.attempt, Start: ev.start, Sent: ev.sent, Size: t.size,
+			Acked: ev.n, GuessedWide: ev.guessed, Wide: ev.wide, Early: ev.early, Reason: ev.reason})
+		b.mu.Unlock()
 		b.record("end", fmt.Sprintf("#%d %s", t.id, ev.reason))
 		if ev.reason == "completed" {
 			sum := ev.md5
@@ -705,7 +742,17 @@ func b2i(b bool) int {
 }
 
 // digestMD5 is the MD5 iroffer reports in its completion notice [I1 §6].
+// Seeded content computes it once: a 17 GiB pack is not hashed again for
+// every transfer of it.
 func digestMD5(c Content) [16]byte {
+	if s, ok := c.(*seeded); ok {
+		s.md5Once.Do(func() { s.md5Sum = computeMD5(c) })
+		return s.md5Sum
+	}
+	return computeMD5(c)
+}
+
+func computeMD5(c Content) [16]byte {
 	h := md5.New()
 	buf := make([]byte, seededBlock)
 	for off := uint64(0); off < c.Size(); {
