@@ -2,6 +2,17 @@
 
 package policy
 
+// Fingerprinter, NewOfferRateLimiterWithFingerprinter and
+// ErrNilFingerprinter let tests build a limiter with fixed fingerprints.
+// They were public until the M10 API freeze (GO_PORT.md GD-10).
+type Fingerprinter = fingerprinter
+
+// NewOfferRateLimiterWithFingerprinter builds a limiter with f.
+var NewOfferRateLimiterWithFingerprinter = newOfferRateLimiter
+
+// ErrNilFingerprinter reports a nil Fingerprinter.
+var ErrNilFingerprinter = errNilFingerprinter
+
 // FNV is the fixed fingerprint the Rust tests, fuzz target and golden exporter
 // use: Rust's Hasher::write_usize(len) (eight little-endian bytes on 64-bit)
 // then each folded byte, through FNV-1a with an initial state of 0 (Rust's

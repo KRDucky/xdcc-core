@@ -68,8 +68,8 @@ after v1:
   security defect. The release notes say so.
 
 Adding a method to an exported interface is breaking, because it breaks
-other implementations. The API has one exported interface,
-`policy.Fingerprinter`.
+other implementations. The API has no exported interface, so no
+implementation outside the module depends on one.
 
 ## Rules before v1
 

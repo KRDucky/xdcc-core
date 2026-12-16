@@ -138,9 +138,6 @@ func (e RateConfigError) Error() string {
 // maphash.MakeSeed.
 var ErrZeroSeed = errors.New("policy: maphash seed is not initialised")
 
-// ErrNilFingerprinter reports a nil Fingerprinter.
-var ErrNilFingerprinter = errors.New("policy: fingerprinter is nil")
-
 // ErrZeroLimiter reports a call on a nil or zero OfferRateLimiter.
 var ErrZeroLimiter = errors.New("policy: rate limiter was not built by a constructor")
 
@@ -236,14 +233,16 @@ func (d RateDecision) String() string {
 	}
 }
 
-// Fingerprinter maps a nick, already folded under the active casemapping, to a
-// 64-bit fingerprint. It must not retain or modify folded, and it must not
+// errNilFingerprinter reports a nil fingerprinter.
+var errNilFingerprinter = errors.New("policy: fingerprinter is nil")
+
+// fingerprinter maps a nick, already folded under the active casemapping, to
+// a 64-bit fingerprint. It must not retain or modify folded, and it must not
 // allocate if the limiter is to stay allocation-free after construction.
 //
-// A fingerprinter a remote party can predict lets it aim nicks at one probe
-// window. Use [NewOfferRateLimiter], which keys maphash with a caller seed,
-// unless a test needs a fixed function.
-type Fingerprinter interface {
+// Only tests choose one (export_test.go), for fixed fingerprints: one a
+// remote party could predict would let it aim nicks at one probe window.
+type fingerprinter interface {
 	Fingerprint(folded []byte) uint64 // the fingerprint of one folded nick
 }
 
@@ -274,7 +273,7 @@ const (
 // not safe for concurrent use. A nil or zero OfferRateLimiter refuses every
 // offer.
 type OfferRateLimiter struct {
-	fingerprinter Fingerprinter
+	fingerprinter fingerprinter
 	slots         []slot
 	sharedTAT     uint64
 	emission      uint64
@@ -296,14 +295,13 @@ func NewOfferRateLimiter(config RateConfig, seed maphash.Seed) (*OfferRateLimite
 	if seed == (maphash.Seed{}) {
 		return nil, ErrZeroSeed
 	}
-	return NewOfferRateLimiterWithFingerprinter(config, maphashFingerprinter{seed})
+	return newOfferRateLimiter(config, maphashFingerprinter{seed})
 }
 
-// NewOfferRateLimiterWithFingerprinter builds a limiter with a chosen
-// fingerprint function, for deterministic tests.
-func NewOfferRateLimiterWithFingerprinter(config RateConfig, f Fingerprinter) (*OfferRateLimiter, error) {
+// newOfferRateLimiter builds a limiter with a chosen fingerprint function.
+func newOfferRateLimiter(config RateConfig, f fingerprinter) (*OfferRateLimiter, error) {
 	if f == nil {
-		return nil, ErrNilFingerprinter
+		return nil, errNilFingerprinter
 	}
 	emission, err := config.emissionMS()
 	if err != nil {
@@ -375,7 +373,7 @@ func (l *OfferRateLimiter) String() string {
 
 // Check decides one offer from nick, at now since the caller's origin.
 //
-// It allocates nothing beyond what the Fingerprinter allocates. A nil or zero
+// It allocates nothing. A nil or zero
 // limiter returns RateLimited.
 func (l *OfferRateLimiter) Check(nick []byte, now time.Duration) RateDecision {
 	if !l.valid() {
