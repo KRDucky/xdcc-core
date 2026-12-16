@@ -1222,7 +1222,7 @@ These partials have no transfer and no outcome, so a recovery job's results appe
 
 | Environment | File sync | Directory sync | No-replace publish | Claim |
 |---|---|---|---|---|
-| Linux, local journaling filesystem | `os.File.Sync` (fsync), `unix.Fdatasync` | `Sync()` on a directory's `*os.File` (fsync on a directory fd) | `RENAME_NOREPLACE` | Designed for. Claimed only for filesystems tested at level L3. |
+| Linux, local journaling filesystem | `os.File.Sync` (fsync), `unix.Fdatasync` | `Sync()` on a directory's `*os.File` (fsync on a directory fd) | `RENAME_NOREPLACE` | Designed for. Claimed only for filesystems tested at level L3: ext4 (`data=ordered` and `data=writeback`) and xfs, default mkfs options, Linux 6.8 (M9, `M9_REPORT.md`). Other filesystems, kernels and options are untested. |
 | NFS, SMB, FUSE, overlay | Server or driver dependent | Varies | May return `EINVAL` | No power-loss claim. Must fail explicitly. |
 | Device that ignores flushes | Cannot be detected | Cannot be detected | n/a | No guarantee is possible |
 
@@ -1237,6 +1237,8 @@ These partials have no transfer and no outcome, so a recovery job's results appe
 | ZFS (OpenZFS) | ok | `EEXIST` | ok | `EEXIST` | ok | yes | `ENOENT` | `ELOOP` | `EXDEV` | pass |
 
 None of these returned `EINVAL` for `RENAME_NOREPLACE`, so the hard-link path is tested by failpoint, not by a real filesystem. FA-1 and FA-2 are not observable on local filesystems by these tests; they remain assumptions, and network and FUSE filesystems remain untested.
+
+**Measured in M9, level L3** (`tools/l3replay`, Linux 6.8, 2026-12-16): dm-log-writes replay of a store workload to every log entry after mkfs, 769 points on ext4 and 270 on xfs, with recovery, convergence and the `durable_offset` check at each. All passed; details in `M9_REPORT.md`.
 
 `fsync(2)` itself notes that some older kernels and less-used filesystems may not flush disk caches. Durability here means "subject to the platform honouring its sync calls".
 
