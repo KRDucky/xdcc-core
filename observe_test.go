@@ -242,7 +242,7 @@ func TestCancelInEachState(t *testing.T) {
 			client := r.c
 			if !c.pump {
 				// A link the host never makes ready.
-				irc, _ := link.New(link.LinkConfig{})
+				irc, _ := link.New(link.Config{})
 				cfg := r.cfg
 				cfg.Link, cfg.DownloadDir = irc, testDir(t)
 				var err error

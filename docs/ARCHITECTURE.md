@@ -228,7 +228,7 @@ A task here is one goroutine with one job.
 ```mermaid
 flowchart LR
     Client -- commands --> Session
-    Pump[Host or built-in pump] -- LinkEvent --> Session
+    Pump[Host or built-in pump] -- link.Event --> Session
     Session -- OutboundItem --> Pump
     Session -- mailbox, non-blocking send --> T1[Transfer task]
     T1 -- line requests --> Session
@@ -310,33 +310,33 @@ An earlier design had one link object whose send and receive both needed exclusi
 ```go
 // Package link.
 
-// LinkEpoch identifies one IRC connection. The host increments it on each connection.
-type LinkEpoch uint64
+// Epoch identifies one IRC connection. The host increments it on each connection.
+type Epoch uint64
 
-type LinkEventKind uint8
+type EventKind uint8
 
 const (
-	LinkReady LinkEventKind = iota
+	LinkReady EventKind = iota
 	LinkLine
 	LinkNickChanged
 	LinkDown
 )
 
-func (k LinkEventKind) String() string
+func (k EventKind) String() string
 
-// LinkEvent is one item from the host. Kind says which fields are set.
-type LinkEvent struct {
-	Kind        LinkEventKind
-	Epoch       LinkEpoch
+// Event is one item from the host. Kind says which fields are set.
+type Event struct {
+	Kind        EventKind
+	Epoch       Epoch
 	OwnNick     []byte            // LinkReady
 	CaseMapping proto.CaseMapping // LinkReady
 	Line        InboundLine       // LinkLine
 	Nick        []byte            // LinkNickChanged
-	Reason      LinkDownReason    // LinkDown
+	Reason      DownReason    // LinkDown
 }
 
 type OutboundItem struct {
-	Epoch LinkEpoch
+	Epoch Epoch
 	Line  proto.OutboundLine
 	Class LineClass
 }
@@ -352,14 +352,14 @@ type HostLink struct {
 	Outbound *OutboundRx
 }
 
-func New(config LinkConfig) (*IrcLink, HostLink)
+func New(config Config) (*IrcLink, HostLink)
 
 // Deliver waits for capacity, for ctx, or for the link to close.
 // Safe for concurrent use.
-func (tx *InboundTx) Deliver(ctx context.Context, ev LinkEvent) error
+func (tx *InboundTx) Deliver(ctx context.Context, ev Event) error
 
-// TryDeliver never waits. It returns ErrFull or ErrLinkClosed.
-func (tx *InboundTx) TryDeliver(ev LinkEvent) error
+// TryDeliver never waits. It returns ErrFull or ErrClosed.
+func (tx *InboundTx) TryDeliver(ev Event) error
 
 // Close reports that the host will deliver nothing more. Idempotent.
 func (tx *InboundTx) Close()
@@ -407,7 +407,7 @@ func (rx *OutboundRx) Close()
 | Retry after `LinkDown` | Waits for the next `LinkReady`, within the retry budget |
 | `InboundTx.Close` | Treated as a permanent `LinkDown`. New requests fail with `LinkClosed`. Active `Data` transfers finish. Go has no destructor, so a host that abandons `InboundTx` without closing it looks like a quiet link. |
 | `OutboundRx.Close` | The session treats it as permanent `LinkDown`. |
-| `Client` shut down | The session closes the outbound channel after its queued items, so a `range` over `C()` ends after them. `Deliver` returns `ErrLinkClosed`. |
+| `Client` shut down | The session closes the outbound channel after its queued items, so a `range` over `C()` ends after them. `Deliver` returns `ErrClosed`. |
 
 ### Storage worker and publication
 
@@ -696,7 +696,7 @@ flowchart TB
     TE --> Retry{RetryClass}
     Retry -- Resumable --> Backoff[Backoff and retry]
     Retry -- Never --> Failed[Terminal Failed]
-    SE[LinkEvent LinkDown] -- negotiating attempts fail --> TE
+    SE[link.Event LinkDown] -- negotiating attempts fail --> TE
 ```
 
 Rules:
@@ -754,7 +754,7 @@ stateDiagram-v2
     Listening --> Cancelled: cancel
 ```
 
-`P` is defined in §7.6. A complete partial with overlap disabled skips the network and sends best-effort `XDCC CANCEL`. A `LinkEvent` of kind `LinkDown` fails any non-terminal negotiation state with `LinkLost`.
+`P` is defined in §7.6. A complete partial with overlap disabled skips the network and sends best-effort `XDCC CANCEL`. A `link.Event` of kind `LinkDown` fails any non-terminal negotiation state with `LinkLost`.
 
 | State | Valid inputs | Invalid inputs, ignored and counted |
 |---|---|---|
@@ -1270,7 +1270,7 @@ Everything below is a proposal, except §8.3, which is implemented. Names may ch
 | `TransferError`, `ErrorKind`, `RetryClass` | Sidecar internals |
 | `Config`, `SecurityPolicy`, `policy.NetPolicy`, `RetryPolicy` | ACK writer |
 | `profile.BotProfile`, `profile.ID` | Exact profile values, which are documented but can change |
-| `link.IrcLink`, `HostLink`, `InboundTx`, `OutboundRx`, `LinkEvent` | Built-in client internals |
+| `link.IrcLink`, `HostLink`, `InboundTx`, `OutboundRx`, `link.Event` | Built-in client internals |
 | `proto.DccMessage`, `proto.DccOffer`, `proto.XdccCommand`, parse functions | Line-buffer details |
 
 Adding a constant to an exported enum type, or a field to an exported struct, is allowed in a minor release. So host code gives every `switch` over a library enum a `default` case, and writes struct literals with field names. Inside the library, switches stay exhaustive (GO_PORT.md §3). The ACK default was decided after E1, as D9: 8 bytes above 4 GiB.
@@ -1487,7 +1487,7 @@ outcome, err := transfer.Wait(ctx)
 Embedded in an existing IRC application, the host keeps its own connection. The contract is in §6.
 
 ```go
-irc, host := link.New(link.LinkConfig{})
+irc, host := link.New(link.Config{})
 client, err := xdcc.NewClient(ctx, xdcc.Config{Link: irc, DownloadDir: dir})
 if err != nil {
 	return err
@@ -1500,7 +1500,7 @@ go func() { // host read path
 		if err != nil {
 			continue
 		}
-		ev := link.LinkEvent{Kind: link.LinkLine, Epoch: epoch, Line: line}
+		ev := link.Event{Kind: link.LinkLine, Epoch: epoch, Line: line}
 		if err := host.Inbound.Deliver(ctx, ev); err != nil {
 			return
 		}

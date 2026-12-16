@@ -213,7 +213,7 @@ func TestAckPolicyValidation(t *testing.T) {
 	if DefaultAckPolicy() != (AckPolicy{}) {
 		t.Fatal("the default is the zero value")
 	}
-	irc, _ := link.New(link.LinkConfig{})
+	irc, _ := link.New(link.Config{})
 	if _, err := NewClient(context.Background(), Config{Link: irc, DownloadDir: testDir(t), Ack: AckPolicy{Width: 3}}); err == nil {
 		t.Fatal("NewClient took an unknown width")
 	}

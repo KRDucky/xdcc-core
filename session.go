@@ -44,7 +44,7 @@ const (
 // which nothing modifies after delivery.
 type mail struct {
 	kind   mailKind
-	epoch  link.LinkEpoch
+	epoch  link.Epoch
 	offer  proto.DccOffer
 	accept proto.DccAccept
 	text   []byte
@@ -123,7 +123,7 @@ type session struct {
 	stop   chan struct{} // closed by Shutdown
 	exited chan struct{}
 
-	epoch  link.LinkEpoch
+	epoch  link.Epoch
 	ready  bool
 	closed bool // permanently down
 	own    []byte
@@ -203,7 +203,7 @@ func (s *session) flush() {
 	s.out = nil
 }
 
-func (s *session) event(ev link.LinkEvent) {
+func (s *session) event(ev link.Event) {
 	if s.closed {
 		return
 	}

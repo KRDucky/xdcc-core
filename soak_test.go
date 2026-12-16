@@ -268,7 +268,7 @@ func (s *soak) open(bc sim.BotConfig, opts ...rigOpt) (*soakNet, error) {
 		n.close()
 		return nil, err
 	}
-	irc, host := link.New(link.LinkConfig{})
+	irc, host := link.New(link.Config{})
 	cfg := Config{
 		Link: irc, Network: "sim", DownloadDir: n.dir,
 		Security: SecurityPolicy{Net: loopbackPolicy(s.t)},
