@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/KRDucky/xdcc-core/internal/machine"
+	"github.com/KRDucky/xdcc-core/policy"
 )
 
 // TestRecoveryCleanupFailures: a failed step during recovery's cleanup
@@ -223,5 +224,121 @@ func TestInspect(t *testing.T) {
 	sh.commit(machine.Outcome{Kind: machine.TerminalCancelled}, "")
 	if len(got) != 1 {
 		t.Fatal("Committed must run once")
+	}
+}
+
+// Restart deletes an ordinary partial and its sidecar, and refuses, changing
+// nothing, in every case a host decision is still needed.
+func TestRestart(t *testing.T) {
+	e := newEnv(t)
+	w, _, _ := e.begin(e.req("x.bin", 1000))
+	feed(w, content(40, 1000)[:300], 0, 100)
+
+	// Busy while the worker holds the lock.
+	before := e.listing()
+	if err := e.s.Restart(safe(t, "x.bin")); KindOf(err) != KindHeld || HeldOf(err) != HeldBusy {
+		t.Fatalf("busy: %v", err)
+	}
+	close(w.Jobs())
+	<-w.Exited()
+	if len(e.listing()) != len(before) {
+		t.Fatal("a refused restart changed files")
+	}
+	if err := e.s.Restart(safe(t, "x.bin")); err != nil {
+		t.Fatal(err)
+	}
+	if e.exists("x.bin.xdccpart") || e.exists("x.bin.xdccmeta") {
+		t.Fatalf("left behind: %v", e.listing())
+	}
+	if _, ok := e.s.Inspect(safe(t, "x.bin")); ok {
+		t.Fatal("still inspectable")
+	}
+
+	// Nothing there, or a sidecar alone: both end with nothing.
+	if err := e.s.Restart(safe(t, "none.bin")); err != nil {
+		t.Fatal(err)
+	}
+	e.write("s.bin.xdccmeta", []byte("{}"))
+	if err := e.s.Restart(safe(t, "s.bin")); err != nil || e.exists("s.bin.xdccmeta") {
+		t.Fatalf("sidecar alone: %v", err)
+	}
+
+	// A partial with a second hard link is held.
+	w, _, _ = e.begin(e.req("l.bin", 1000))
+	feed(w, content(41, 1000)[:200], 0, 100)
+	close(w.Jobs())
+	<-w.Exited()
+	if err := os.Link(filepath.Join(e.dir, "l.bin.xdccpart"), filepath.Join(e.dir, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Restart(safe(t, "l.bin")); HeldOf(err) != HeldUnexpectedLinks || !e.exists("l.bin.xdccpart") {
+		t.Fatalf("links: %v", err)
+	}
+
+	// A symlink in the partial's place is not followed.
+	if err := os.Symlink("other", filepath.Join(e.dir, "y.bin.xdccpart")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Restart(safe(t, "y.bin")); HeldOf(err) != HeldNotRegular {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	// Publication unknown: refused.
+	data := content(42, 1500)
+	finalizing(t, e, data) // crashed at F2: the sidecar says finalizing
+	if err := e.s.Restart(safe(t, "c.bin")); HeldOf(err) != HeldPublicationUnknown {
+		t.Fatalf("finalizing: %v", err)
+	}
+	if err := e.s.Restart(policy.SafeName{}); KindOf(err) != KindInvalid {
+		t.Fatal("zero name accepted")
+	}
+}
+
+// TestRestartSidecarUnreadable: a sidecar that cannot be read for a reason
+// other than its version or corruption may record a finalisation, so Restart
+// refuses with an I/O error and deletes nothing.
+func TestRestartSidecarUnreadable(t *testing.T) {
+	e := newEnv(t)
+	w, _, _ := e.begin(e.req("x.bin", 1000))
+	noErr(t, feed(w, content(43, 1000)[:300], 0, 100))
+	close(w.Jobs())
+	<-w.Exited()
+	before := e.listing()
+	e.arm(Failpoint{Step: StepReadSidecar, Mode: FailBefore, Err: syscall.EIO})
+	if err := e.s.Restart(safe(t, "x.bin")); KindOf(err) != KindIO {
+		t.Fatalf("unreadable sidecar: %v", err)
+	}
+	if after := e.listing(); len(after) != len(before) || !e.exists("x.bin.xdccpart") || !e.exists("x.bin.xdccmeta") {
+		t.Fatalf("a refused restart changed files: %v", names(after))
+	}
+}
+
+// TestRestartFinalizingMeanwhile: a sidecar that turns finalizing before
+// Restart holds the partial's lock is seen, because Restart reads it under
+// the lock; a read taken before the lock would delete a file whose
+// publication is unknown.
+func TestRestartFinalizingMeanwhile(t *testing.T) {
+	e := newEnv(t)
+	finalizing(t, e, content(44, 1500))
+	meta := filepath.Join(e.dir, "c.bin.xdccmeta")
+	fin, err := os.ReadFile(meta)
+	noErr(t, err)
+	sc, err := decodeSidecar(fin)
+	noErr(t, err)
+	sc.Phase = PhaseReceiving
+	noErr(t, os.WriteFile(meta, sc.encode(), 0o600))
+
+	release, entered := make(chan struct{}), make(chan struct{})
+	e.arm(Failpoint{Step: StepLock, Mode: FailBlock, Times: 1, Release: release, Entered: entered})
+	done := make(chan error, 1)
+	go func() { done <- e.s.Restart(safe(t, "c.bin")) }()
+	<-entered
+	noErr(t, os.WriteFile(meta, fin, 0o600)) // the finaliser records F1 meanwhile
+	close(release)
+	if err := <-done; HeldOf(err) != HeldPublicationUnknown {
+		t.Fatalf("finalizing meanwhile: %v", err)
+	}
+	if !e.exists("c.bin.xdccpart") || !e.exists("c.bin.xdccmeta") {
+		t.Fatalf("a refused restart changed files: %v", names(e.listing()))
 	}
 }

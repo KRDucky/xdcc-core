@@ -45,6 +45,8 @@ func (t *Transfer) run() {
 	defer t.c.sessionSend(context.Background(), sessionReq{kind: reqUnregister, t: t})
 
 	var retry machine.RetryState
+	restartNext := false // the bot did not answer RESUME: start from zero
+	var furthest uint64  // the furthest position any attempt reached
 	for attempt := uint32(1); ; attempt++ {
 		t.mu.Lock()
 		t.attempts = attempt
@@ -52,6 +54,7 @@ func (t *Transfer) run() {
 		t.status.update(func(s *Status) { s.Attempt = attempt })
 		t.emit(Event{Kind: EventRequested, Attempt: attempt})
 		a := newAttempt(t, attempt)
+		a.fromZero = restartNext
 		end := a.run()
 		if end.handedOff || end.final {
 			return
@@ -63,13 +66,26 @@ func (t *Transfer) run() {
 		o := end.outcome
 		var delay time.Duration
 		ok := false
+		// Progress for the retry budget is only what no earlier attempt
+		// reached: an attempt that restarts from zero and fails at the
+		// same place again has made none, however many bytes it moved.
+		gain := uint64(0)
+		if pos := t.Status().Progress.Position; pos > furthest {
+			gain, furthest = pos-furthest, pos
+		}
 		if !t.c.cfg.NoRetry && o.Retry != machine.RetryNever && t.sh.Gate.Load() == machine.GateOpen && !end.linkClosed {
-			retry, delay, ok = t.c.cfg.Retry.NextRetry(retry, o.Failure, end.w, rand.Uint32())
+			retry, delay, ok = t.c.cfg.Retry.NextRetry(retry, o.Failure, min(end.w, gain), rand.Uint32())
 		}
 		if !ok {
 			t.commit(o)
 			return
 		}
+		// A sender without RESUME (the 1994 DCC) never answers it, so the
+		// partial can never be resumed from it: the next attempt deletes
+		// it and downloads from the start. Nothing unverified is kept.
+		// Kept for the rest of the transfer, so later attempts do not each
+		// wait for an ACCEPT that will not come.
+		restartNext = restartNext || o.Failure == machine.KindAcceptTimeout
 		t.status.update(func(s *Status) { s.State = StateRetryWait })
 		t.emit(Event{Kind: EventRetrying, Attempt: attempt + 1, After: delay, Cause: o.Failure})
 		timer := time.NewTimer(delay)
@@ -157,6 +173,9 @@ type attempt struct {
 	readEnd chan struct{} // closed to stop the reader
 	ack     *ackWriter
 
+	choice   *pendingChoice // a resume decision the attempt waits for
+	fromZero bool           // delete the partial and start from zero
+
 	linkClosed bool
 	cancelCh   <-chan struct{} // the transfer's ctx.Done, nil once the gate is claimed
 	done       chan struct{}   // closed when the attempt ends: timers and dialers stop posting
@@ -166,7 +185,7 @@ type attempt struct {
 
 func newAttempt(t *Transfer, n uint32) *attempt {
 	return &attempt{
-		t: t, c: t.c, n: n, params: t.c.params, s: machine.NewState(n), start: time.Now(),
+		t: t, c: t.c, n: n, params: t.c.paramsFor(t.req), s: machine.NewState(n), start: time.Now(),
 		results:  make(chan store.Result, store.JobQueue+4),
 		fires:    make(chan timerFire, 16),
 		dials:    make(chan dialResult, 1),
@@ -186,6 +205,7 @@ func (a *attempt) now() time.Duration { return time.Since(a.start) }
 
 func (a *attempt) run() attemptEnd {
 	defer close(a.done)
+	defer a.clearChoice()
 	defer a.closeSocket()
 	defer a.stopTimers()
 	defer a.releaseWorker()
@@ -200,7 +220,15 @@ func (a *attempt) run() attemptEnd {
 		if a.worker != nil {
 			exited = a.worker.Exited()
 		}
+		var decide, decideTimeout chan struct{}
+		if a.choice != nil {
+			decide, decideTimeout = a.t.decide, a.choice.fire
+		}
 		select {
+		case <-decide:
+			a.decided(false)
+		case <-decideTimeout:
+			a.decided(true)
 		case ex := <-exited:
 			// The worker stopped by itself: it panicked or crashed.
 			a.worker = nil
@@ -262,6 +290,37 @@ func (a *attempt) preflight() {
 			a.setName(known) // known from an earlier attempt's offer
 		}
 	}
+	if a.haveName && a.fromZero {
+		a.t.needsChoice() // decided: this transfer restarts its own partial
+		if a.restartFromZero(func(k machine.ErrorKind) {
+			a.step(machine.Input{Kind: machine.InPreflight, OK: false, Err: k})
+		}) {
+			a.step(a.preflightInput())
+		}
+		return
+	}
+	if a.haveName && a.t.needsChoice() {
+		if p, exists := a.c.store.Inspect(a.name); exists && a.t.askable(p) {
+			preflightFail := func(k machine.ErrorKind) {
+				a.step(machine.Input{Kind: machine.InPreflight, OK: false, Err: k})
+			}
+			a.choose(p, func(d ResumeDecision) {
+				switch d {
+				case DecideResume:
+					a.step(a.preflightInput())
+				case DecideRestartFromZero:
+					if a.restartFromZero(preflightFail) {
+						a.step(a.preflightInput())
+					}
+				case DecideAbort:
+					a.t.cancel(false)
+				default:
+					preflightFail(machine.KindHeld)
+				}
+			}, func() { preflightFail(machine.KindResumeDecisionTimeout) })
+			return
+		}
+	}
 	a.step(a.preflightInput())
 }
 
@@ -306,6 +365,9 @@ func (a *attempt) step(in machine.Input) {
 func (a *attempt) publishStatus() {
 	acct := a.s.Accounting()
 	st := publicState(a.s)
+	if a.choice != nil {
+		st = StateAwaitingDecision
+	}
 	a.t.status.update(func(s *Status) {
 		s.State = st
 		s.Progress = Progress{Position: max(acct.E, acct.A()), Size: acct.Z,
@@ -611,24 +673,53 @@ func (a *attempt) mail(m mail) {
 func (a *attempt) offerMail(o proto.DccOffer) {
 	k := a.s.Kind()
 	first := k == machine.StateAwaitingOffer || k == machine.StateQueued
+	if a.choice != nil {
+		return // a resume decision is pending: the held offer is the one used
+	}
+	info := machine.OfferInfo{Name: string(o.WireName.Bytes()), Addr: o.Endpoint.Addr, Port: o.Endpoint.Port,
+		Size: o.Size, Passive: o.Endpoint.Kind == proto.EndpointPassive}
+	offer := func() { a.step(machine.Input{Kind: machine.InOffer, Offer: info, FromBot: true}) }
 	if first {
 		a.offer = o
 		if !a.haveName {
 			name, err := policy.SafeNameFromWire(o.WireName)
 			if err == nil {
 				a.setName(name)
+				choice := a.t.needsChoice()
 				if p, exists := a.c.store.Inspect(name); exists {
 					// A partial exists under the offered name: preflight
-					// again with it, as if the name had been known (§7.2).
-					a.sidecar = true
-					a.restart(p)
+					// again with it, as if the name had been known (§7.2),
+					// after the resume policy allows it.
+					resume := func() {
+						a.sidecar = true
+						a.restart(p)
+						offer()
+					}
+					if !choice || !a.t.askable(p) {
+						resume()
+						return
+					}
+					abort := func(k machine.ErrorKind) { a.step(machine.Input{Kind: machine.InAbort, Err: k}) }
+					a.choose(p, func(d ResumeDecision) {
+						switch d {
+						case DecideResume:
+							resume()
+						case DecideRestartFromZero:
+							if a.restartFromZero(abort) {
+								offer()
+							}
+						case DecideAbort:
+							a.t.cancel(false)
+						default:
+							abort(machine.KindHeld)
+						}
+					}, func() { abort(machine.KindResumeDecisionTimeout) })
+					return
 				}
 			}
 		}
 	}
-	info := machine.OfferInfo{Name: string(o.WireName.Bytes()), Addr: o.Endpoint.Addr, Port: o.Endpoint.Port,
-		Size: o.Size, Passive: o.Endpoint.Kind == proto.EndpointPassive}
-	a.step(machine.Input{Kind: machine.InOffer, Offer: info, FromBot: true})
+	offer()
 }
 
 // restart replays preflight and the sent request with the partial's state.

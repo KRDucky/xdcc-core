@@ -68,6 +68,15 @@ const (
 	ConflictRename                       // "name (1).ext", through the same no-replace path
 )
 
+var conflictNames = [...]string{"fail", "rename"}
+
+func (c ConflictPolicy) String() string {
+	if int(c) < len(conflictNames) {
+		return conflictNames[c]
+	}
+	return "unknown conflict policy"
+}
+
 // maxRename bounds the rename candidates tried.
 const maxRename = 99
 

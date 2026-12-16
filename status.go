@@ -23,6 +23,7 @@ const (
 	StateFinalizing                            // publishing the file
 	StatePublicationUnknown                    // publication could not be established (§6)
 	StateRetryWait                             // waiting before the next attempt
+	StateAwaitingDecision                      // waiting for the host's resume decision
 	StateCompleted
 	StateFailed
 	StateCancelled
@@ -32,7 +33,7 @@ const (
 var publicStateNames = [...]string{
 	"waiting", "requesting", "awaiting offer", "queued", "negotiating", "connecting",
 	"receiving", "verifying", "finalizing", "publication unknown", "retry wait",
-	"completed", "failed", "cancelled",
+	"awaiting decision", "completed", "failed", "cancelled",
 }
 
 func (s PublicState) String() string {
@@ -89,6 +90,9 @@ type Status struct {
 	Attempt  uint32
 	Name     string // the final name, once known
 	Progress Progress
+	// Decision is the partial a pending resume decision is about, while
+	// State is StateAwaitingDecision (ResumeAsk).
+	Decision PartialInfo
 }
 
 // statusCell is the latest-value cell of §6: the writer never waits, and

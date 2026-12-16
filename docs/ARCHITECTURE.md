@@ -999,6 +999,7 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Queue full, slots full | `AfterDelay` | Long delay |
 | Invalid pack, denied, locked | `Never` | Terminal |
 | ACCEPT position mismatch | `Never` | Terminal for automatic retry |
+| No ACCEPT in time | `Resumable` | New request. The sender is taken not to support RESUME (the 1994 DCC has none), so this and every later attempt of the transfer deletes its own partial and starts from zero. |
 | Overlap mismatch, hash mismatch | `Never` | Terminal, keep partial for inspection |
 | Link stalled, mailbox overflow | `Resumable` | New request |
 | Sync failure (`DurabilityFailed`) | `Never` | Terminal. See §7.9. |
@@ -1012,6 +1013,8 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Overrun | `Never` | Terminal |
 
 Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot budget bounds total retries across transfers. Progress resets the attempt count only after `W` reaches 1 MiB in an attempt, which stops a bot that disconnects instantly from causing an infinite loop. Jitter is drawn by the engine and passed to the machine, which reads no randomness.
+
+Progress counts only new ground: the bytes by which an attempt's final position passes the furthest position any earlier attempt of the transfer reached, capped at its `W`. An attempt that restarts from zero and fails where the last one failed has moved bytes but made no progress. Without this rule, a sender with no RESUME that resets at the same offset every time looped for ever (found in M7, `TestNoRetryLoopWithoutResume`).
 
 ### 7.9 Sidecar and checkpoints
 
@@ -1528,6 +1531,12 @@ func (t *Transfer) DecideResume(d ResumeDecision)
 ```
 
 The policy is a struct with constructors rather than a struct with exported fields, because an overlap of 0 is a valid setting (§7.6, "Overlap off") and so cannot also mean "default". A pending decision appears in `Status`, and `DecisionTimeout` applies (OE-13).
+
+The policy applies to a partial that existed before the transfer started. A transfer always resumes the partial its own earlier attempts left. It is set on `Config.Resume` and overridden per request with `PackRequest.WithResumePolicy`. A decision given before one is asked for is kept and used.
+
+**Held partials.** Under `ResumeAsk`, a held partial (§7.9) also goes to the host, with `PartialInfo.Held` set, if restarting it is safe: `Orphan`, `CorruptSidecar`, `ShorterThanCheckpoint`, `LongerThanSize`, `IdentityMismatch` or `PartialMissing`. The host may restart or abort; `DecideResume` fails the transfer with `Held` and leaves the partial unchanged. A busy, foreign, non-regular, multiply linked, unknown-version or publishing partial is never offered. Under `ResumeAuto` and `ResumeNever` a held partial stays held. This is how a host recovers from a process kill during creation, which leaves `Held(Orphan)` (§7.9). The hold reasons are exported as `HeldNone` to `HeldForeignOwner`.
+
+**Restart.** `DecideRestartFromZero` deletes the partial, its sidecar and any temporary sidecar, through `Store.Restart`, which refuses the same cases. It also refuses, as a storage error, a sidecar it cannot read, since that sidecar may record a finalisation. It reads the sidecar while it holds the partial's lock, so a finalisation recorded before the lock is seen. It unlinks the partial only if the name still holds the locked file. That check and the unlink are separate calls by name, because Linux has no unlink by descriptor, so a local actor that renames another file onto the name between them gets that file deleted. This residual race needs write access to the directory, which already allows deleting the file (SECURITY.md T14). `CancelAndDiscard` deletes the same way. If the sidecar's removal fails after the partial's, what is left is a sidecar alone, held as `PartialMissing`, which a later restart removes.
 
 ### 8.6 Events
 

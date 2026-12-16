@@ -67,7 +67,7 @@ func (p *pump) connect() {
 func (p *pump) reader(conn net.Conn, epoch link.LinkEpoch) {
 	defer p.wg.Done()
 	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 16<<10), 16<<10)
+	sc.Buffer(make([]byte, 16<<10), link.MaxInboundLineLen+2)
 	ctx := context.Background()
 	for sc.Scan() {
 		raw := sc.Bytes()
@@ -186,12 +186,19 @@ func loopbackPolicy(t *testing.T) *policy.NetPolicy {
 	return np
 }
 
+// testDir is a download directory inside a parent of its own, so a test
+// that lists the parent (TestContainment) sees only what this test made,
+// not other tests or processes sharing TMPDIR.
 func testDir(t *testing.T) string {
-	dir, err := os.MkdirTemp(os.Getenv("TMPDIR"), "xdcc-engine-")
+	parent, err := os.MkdirTemp(os.Getenv("TMPDIR"), "xdcc-engine-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() { os.RemoveAll(parent) })
+	dir := filepath.Join(parent, "dl")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -302,6 +309,49 @@ func (r *rig) mustComplete(tr *Transfer, content sim.Content) TerminalState {
 		r.t.Fatalf("content differs: %d bytes", len(data))
 	}
 	return o
+}
+
+// botEnded waits until the bot has ended n transfers. A transfer the client
+// cancelled can stay open on the bot for a moment, and iroffer answers a
+// new request for the same pack meanwhile with "You already requested that
+// pack" (AlreadyRequested), as the simulator does.
+func (r *rig) botEnded(n int) {
+	r.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		ended := 0
+		for _, e := range r.bot.Trace() {
+			if e.Kind == "end" {
+				ended++
+			}
+		}
+		if ended >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatalf("the bot ended %d transfers, want %d", ended, n)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// drained waits until the session has handled every line the server sent
+// before now: the pump answers a PING only after delivering what came
+// before it, and the session takes the next request only after the line it
+// is handling. Lines injected earlier can then no longer reach a transfer
+// requested later.
+func (r *rig) drained(token string) {
+	r.t.Helper()
+	if !r.srv.InjectRaw("me", []byte("PING :"+token+"\r\n")) {
+		r.t.Fatal("no client to ping")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !r.srv.Ponged(token) || len(r.c.sess.l.Events()) > 0 {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("lines before %q were never handled", token)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func (r *rig) listing() []string {

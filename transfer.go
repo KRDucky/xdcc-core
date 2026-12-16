@@ -42,6 +42,12 @@ type Transfer struct {
 	attempts  uint32
 	discarded PartialDisposition
 
+	decide        chan struct{} // capacity 1: wakes the task after DecideResume
+	decision      ResumeDecision
+	hasDecision   bool
+	resumeChecked bool         // the first look for an existing partial is done
+	failPartial   *PartialInfo // the partial a failure leaves, for TransferError
+
 	taskDone   chan struct{} // closed when the transfer task returns
 	workerBusy atomic.Bool   // a storage job is running
 	handedOff  atomic.Bool   // a reconciliation record holds the slot
@@ -148,6 +154,9 @@ func (t *Transfer) onCommit(o machine.Outcome, final string) {
 			Publication: o.Publication, CleanupPending: o.CleanupPending, Attempts: attempts}
 	case machine.TerminalFailed:
 		e := &TransferError{Kind: o.Failure, Retry: o.Retry, IntentPersisted: o.IntentPersisted}
+		t.mu.Lock()
+		e.Partial = t.failPartial
+		t.mu.Unlock()
 		ts.Failure = e
 	case machine.TerminalCancelled:
 		ts.Partial = disc
@@ -175,6 +184,15 @@ func (t *Transfer) commit(o machine.Outcome) bool {
 }
 
 func (t *Transfer) emit(ev Event) { t.hub.publish(ev) }
+
+// setFailurePartial records the partial a failure leaves in place, for
+// TransferError.Partial.
+func (t *Transfer) setFailurePartial(p store.Partial) {
+	info := partialInfo(p)
+	t.mu.Lock()
+	t.failPartial = &info
+	t.mu.Unlock()
+}
 
 // setUnresolved records who owns an unknown publication. NextStartup is
 // final: once shutdown has closed the record, a late write from the task or
