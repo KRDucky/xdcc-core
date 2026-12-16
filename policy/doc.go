@@ -48,7 +48,7 @@
 //   - The metadata list is best-effort and not exhaustive. Each entry comes from
 //     that vendor's documentation, listed in docs/SECURITY.md §4.
 //   - Parsing an offer never produces an [ApprovedAddr]. Nothing here accepts a
-//     DccOffer or OfferEndpoint, and a passive offer has no peer to approve.
+//     DCCOffer or OfferEndpoint, and a passive offer has no peer to approve.
 //   - An IPv6 zone is not part of the decision, and the approved address has
 //     none.
 //

@@ -53,7 +53,7 @@ Forces:
 - Hosts on another runtime must use the pure layer or run a Tokio runtime alongside.
 - Partial-file storage does not use `tokio::fs`. Its operations outlive cancelled futures, and tokio recommends dedicated threads for long-lived blocking work. Each transfer has one storage worker thread (`ARCHITECTURE.md` §6). This costs a thread per active transfer, bounded by the transfer limit, plus one reconciler thread per client while it has reconciliation or recovery work.
 - The MSRV is relatively recent.
-- `IrcLink` is a pair of bounded Tokio-backed channels rather than a trait (`ARCHITECTURE.md` §6). Hosts must run a small pump, but reads and writes cannot block each other, and `Client` needs no generic parameter.
+- `link.Link` is a pair of bounded Tokio-backed channels rather than a trait (`ARCHITECTURE.md` §6). Hosts must run a small pump, but reads and writes cannot block each other, and `Client` needs no generic parameter.
 
 ## Verification
 

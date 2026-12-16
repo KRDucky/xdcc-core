@@ -57,6 +57,52 @@ jobs:
           CGO_ENABLED: "1"
         run: go test -count=1 -race -short -timeout 30m ./...
 
+  api:
+    # Compares each public package's API with its baseline in docs/api
+    # (docs/VERSIONING.md, "Checking compatibility"). Before v1 it only
+    # reports; once a v1 or later tag exists, an incompatible change
+    # fails the job. The baseline is regenerated when a release is tagged.
+    name: API compatibility (apidiff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release tags decide whether a break fails
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+      - name: Compare with the baseline
+        run: |
+          go install golang.org/x/exp/cmd/apidiff@v0.0.0-20261214193729-c46b427933ef
+          latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+          case "$latest" in
+            "" | v0.*) strict=false ;;
+            *) strict=true ;;
+          esac
+          echo "latest release: ${latest:-none}; incompatible changes fail: $strict"
+          mod=$(go list -m)
+          broken=""
+          for pkg in $(go list ./... | grep -v -e '/internal/' -e '/internal$' -e '/tools/'); do
+            rel=${pkg#"$mod"}
+            name=$(echo "${rel#/}" | tr / _)
+            name=${name:-root}
+            echo "::group::$pkg"
+            if [ -f "docs/api/$name.export" ]; then
+              "$(go env GOPATH)/bin/apidiff" "docs/api/$name.export" "$pkg"
+              if [ -n "$("$(go env GOPATH)/bin/apidiff" -incompatible "docs/api/$name.export" "$pkg")" ]; then
+                broken="$broken $pkg"
+              fi
+            else
+              echo "new package: no baseline in docs/api/$name.export"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$broken" ]; then
+            echo "::warning::incompatible API changes in:$broken"
+            if [ "$strict" = true ]; then exit 1; fi
+          fi
+
   acceptance:
     # DEVELOPMENT_PLAN.md §4 at the plan's counts (10,000 fault runs, 1,000
     # resumes, 200 process kills, a 1 GiB transfer). Too long for every

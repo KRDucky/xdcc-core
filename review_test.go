@@ -75,7 +75,7 @@ func TestShutdownDeadlineBoundsEveryTransfer(t *testing.T) {
 // A NewClient that fails after claiming the link leaves it free, so the
 // host can retry with the same link.
 func TestNewClientFailureReleasesLink(t *testing.T) {
-	irc, _ := link.New(link.LinkConfig{})
+	irc, _ := link.New(link.Config{})
 	bad := Config{Link: irc, DownloadDir: filepath.Join(testDir(t), "missing")}
 	if _, err := NewClient(context.Background(), bad); err == nil {
 		t.Fatal("NewClient opened a missing directory")
@@ -94,7 +94,7 @@ func TestNewClientFailureReleasesLink(t *testing.T) {
 // AllowUnknownSize is implemented since M9 (§7.4): NewClient accepts it.
 // TestUnknownSize covers what it does.
 func TestAllowUnknownSizeAccepted(t *testing.T) {
-	irc, _ := link.New(link.LinkConfig{})
+	irc, _ := link.New(link.Config{})
 	cfg := Config{Link: irc, DownloadDir: testDir(t), Security: SecurityPolicy{AllowUnknownSize: true}}
 	c, err := NewClient(context.Background(), cfg)
 	if err != nil {
@@ -207,7 +207,7 @@ func TestResumeSendFailures(t *testing.T) {
 			r.p.mu.Lock()
 			epoch := r.p.epoch
 			r.p.mu.Unlock()
-			r.p.host.Inbound.Deliver(context.Background(), link.LinkEvent{Kind: link.LinkDown, Epoch: epoch})
+			r.p.host.Inbound.Deliver(context.Background(), link.Event{Kind: link.EventDown, Epoch: epoch})
 			waitSession(t, r.c, errLinkDown)
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -301,7 +301,7 @@ func TestShutdownDuringReconcilerProbe(t *testing.T) {
 
 // Request's ctx bounds only the call: an ended ctx starts nothing.
 func TestRequestWithEndedContext(t *testing.T) {
-	irc, _ := link.New(link.LinkConfig{})
+	irc, _ := link.New(link.Config{})
 	c, err := NewClient(context.Background(), Config{Link: irc, DownloadDir: testDir(t)})
 	if err != nil {
 		t.Fatal(err)

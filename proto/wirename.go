@@ -39,7 +39,7 @@ func (k NameErrorKind) String() string {
 // NameError reports a filename field that is not valid in its wire form.
 // Returned errors are shared values and must not be modified.
 type NameError struct {
-	Kind NameErrorKind
+	Kind NameErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.

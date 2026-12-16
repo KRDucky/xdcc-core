@@ -28,10 +28,10 @@ type pump struct {
 	t    *testing.T
 	addr string
 	nick string
-	host link.HostLink
+	host link.Host
 
 	mu    sync.Mutex
-	epoch link.LinkEpoch
+	epoch link.Epoch
 	conn  net.Conn
 	wg    sync.WaitGroup
 	quit  chan struct{}
@@ -39,7 +39,7 @@ type pump struct {
 	gate  chan struct{} // the writer reads outbound only while this is closed
 }
 
-func newPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
+func newPump(t *testing.T, addr, nick string, host link.Host) *pump {
 	p := startPump(t, addr, nick, host)
 	t.Cleanup(p.close)
 	return p
@@ -47,7 +47,7 @@ func newPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
 
 // startPump is newPump for a caller that closes the pump itself, such as
 // the soak test, which must not pile up cleanups for hours.
-func startPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
+func startPump(t *testing.T, addr, nick string, host link.Host) *pump {
 	p := &pump{t: t, addr: addr, nick: nick, host: host, quit: make(chan struct{}), gate: make(chan struct{})}
 	close(p.gate)
 	p.wg.Add(1)
@@ -71,7 +71,7 @@ func (p *pump) connect() {
 	go p.reader(conn, epoch)
 }
 
-func (p *pump) reader(conn net.Conn, epoch link.LinkEpoch) {
+func (p *pump) reader(conn net.Conn, epoch link.Epoch) {
 	defer p.wg.Done()
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 16<<10), link.MaxInboundLineLen+2)
@@ -86,7 +86,7 @@ func (p *pump) reader(conn net.Conn, epoch link.LinkEpoch) {
 			conn.Write([]byte("JOIN #chan\r\n"))
 			continue
 		case strings.Contains(string(raw), " 366 "):
-			p.host.Inbound.Deliver(ctx, link.LinkEvent{Kind: link.LinkReady, Epoch: epoch,
+			p.host.Inbound.Deliver(ctx, link.Event{Kind: link.EventReady, Epoch: epoch,
 				OwnNick: []byte(p.nick), CaseMapping: proto.CaseMappingRFC1459})
 			continue
 		}
@@ -94,11 +94,11 @@ func (p *pump) reader(conn net.Conn, epoch link.LinkEpoch) {
 		if err != nil {
 			continue
 		}
-		if p.host.Inbound.Deliver(ctx, link.LinkEvent{Kind: link.LinkLine, Epoch: epoch, Line: l}) != nil {
+		if p.host.Inbound.Deliver(ctx, link.Event{Kind: link.EventLine, Epoch: epoch, Line: l}) != nil {
 			return
 		}
 	}
-	p.host.Inbound.Deliver(ctx, link.LinkEvent{Kind: link.LinkDown, Epoch: epoch, Reason: link.DownConnectionLost})
+	p.host.Inbound.Deliver(ctx, link.Event{Kind: link.EventDown, Epoch: epoch, Reason: link.DownConnectionLost})
 }
 
 func (p *pump) writer() {
@@ -237,7 +237,7 @@ func newRig(t *testing.T, bc sim.BotConfig, opts ...rigOpt) *rig {
 	}
 	t.Cleanup(bot.Stop)
 	r := &rig{t: t, srv: srv, bot: bot, dir: testDir(t)}
-	irc, host := link.New(link.LinkConfig{})
+	irc, host := link.New(link.Config{})
 	r.cfg = Config{
 		Link: irc, Network: "sim", DownloadDir: r.dir,
 		Security: SecurityPolicy{Net: loopbackPolicy(t)},
@@ -262,7 +262,7 @@ func newRig(t *testing.T, bc sim.BotConfig, opts ...rigOpt) *rig {
 // second is another client on the same download directory, with its own
 // IRC connection: a second process.
 func (r *rig) second(nick string) *Client {
-	irc, host := link.New(link.LinkConfig{})
+	irc, host := link.New(link.Config{})
 	cfg := r.cfg
 	cfg.Link, cfg.failpoints, cfg.taskHook = irc, nil, nil
 	c, err := NewClient(context.Background(), cfg)

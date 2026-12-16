@@ -29,7 +29,7 @@ func NewLineContext(messageLen int) LineContext {
 }
 
 // LineContextOf reads the length from a parsed message.
-func LineContextOf(m *IrcMessage) LineContext { return NewLineContext(m.MessageLen()) }
+func LineContextOf(m *IRCMessage) LineContext { return NewLineContext(m.MessageLen()) }
 
 // WithThreshold replaces the threshold. A negative threshold counts as 0.
 func (c LineContext) WithThreshold(threshold int) LineContext {
@@ -40,69 +40,69 @@ func (c LineContext) WithThreshold(threshold int) LineContext {
 // NearLimit reports whether the line reached the threshold. Tags never count.
 func (c LineContext) NearLimit() bool { return c.messageLen >= c.threshold }
 
-// CtcpErrorKind says why a message body is not usable CTCP.
-type CtcpErrorKind uint8
+// CTCPErrorKind says why a message body is not usable CTCP.
+type CTCPErrorKind uint8
 
 const (
-	// CtcpNotCtcp: the first byte is not 0x01. An embedded delimiter is plain text.
-	CtcpNotCtcp CtcpErrorKind = iota
-	// CtcpEmptyTag: there is no tag after the delimiter.
-	CtcpEmptyTag
-	// CtcpForbiddenByte: the body contains CR, LF, or NUL.
-	CtcpForbiddenByte
-	// CtcpTooLong: the body exceeds MaxMessageLen.
-	CtcpTooLong
+	// CTCPNotCTCP: the first byte is not 0x01. An embedded delimiter is plain text.
+	CTCPNotCTCP CTCPErrorKind = iota
+	// CTCPEmptyTag: there is no tag after the delimiter.
+	CTCPEmptyTag
+	// CTCPForbiddenByte: the body contains CR, LF, or NUL.
+	CTCPForbiddenByte
+	// CTCPTooLong: the body exceeds MaxMessageLen.
+	CTCPTooLong
 )
 
 // String returns the kind's name, as in the Rust implementation.
-func (k CtcpErrorKind) String() string {
+func (k CTCPErrorKind) String() string {
 	switch k {
-	case CtcpNotCtcp:
+	case CTCPNotCTCP:
 		return "NotCtcp"
-	case CtcpEmptyTag:
+	case CTCPEmptyTag:
 		return "EmptyTag"
-	case CtcpForbiddenByte:
+	case CTCPForbiddenByte:
 		return "ForbiddenByte"
-	case CtcpTooLong:
+	case CTCPTooLong:
 		return "TooLong"
 	default:
 		return "Invalid"
 	}
 }
 
-// CtcpError reports why a message body is not usable CTCP. Use errors.As with
-// a *CtcpError target. Returned errors are shared values and must not be
+// CTCPError reports why a message body is not usable CTCP. Use errors.As with
+// a *CTCPError target. Returned errors are shared values and must not be
 // modified.
-type CtcpError struct {
-	Kind CtcpErrorKind
+type CTCPError struct {
+	Kind CTCPErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *CtcpError) Error() string {
+func (e *CTCPError) Error() string {
 	switch e.Kind {
-	case CtcpNotCtcp:
+	case CTCPNotCTCP:
 		return "not a CTCP message"
-	case CtcpEmptyTag:
+	case CTCPEmptyTag:
 		return "empty CTCP tag"
-	case CtcpForbiddenByte:
+	case CTCPForbiddenByte:
 		return "CTCP body contains CR, LF, or NUL"
-	case CtcpTooLong:
+	case CTCPTooLong:
 		return "CTCP body is too long"
 	default:
 		return "invalid CTCP message"
 	}
 }
 
-var ctcpErrors = [...]CtcpError{{CtcpNotCtcp}, {CtcpEmptyTag}, {CtcpForbiddenByte}, {CtcpTooLong}}
+var ctcpErrors = [...]CTCPError{{CTCPNotCTCP}, {CTCPEmptyTag}, {CTCPForbiddenByte}, {CTCPTooLong}}
 
-func ctcpError(k CtcpErrorKind) error { return &ctcpErrors[k] }
+func ctcpError(k CTCPErrorKind) error { return &ctcpErrors[k] }
 
-// Ctcp is one CTCP message.
+// CTCP is one CTCP message.
 //
 // Its byte slices are subslices of the parsed body. The caller must not modify
-// the body while the value is in use. Only ParseCtcp makes a meaningful Ctcp;
-// the zero value has an empty tag, which ParseDcc refuses as not DCC.
-type Ctcp struct {
+// the body while the value is in use. Only ParseCTCP makes a meaningful CTCP;
+// the zero value has an empty tag, which ParseDCC refuses as not DCC.
+type CTCP struct {
 	tag            []byte
 	args           []byte
 	finalDelimiter bool
@@ -110,32 +110,32 @@ type Ctcp struct {
 }
 
 // Tag returns the tag, in the case received. Compare it ignoring ASCII case.
-func (c Ctcp) Tag() []byte { return c.tag }
+func (c CTCP) Tag() []byte { return c.tag }
 
 // Args returns the bytes after the tag and its separating space.
-func (c Ctcp) Args() []byte { return c.args }
+func (c CTCP) Args() []byte { return c.args }
 
 // FinalDelimiter reports whether the closing 0x01 was present.
-func (c Ctcp) FinalDelimiter() bool { return c.finalDelimiter }
+func (c CTCP) FinalDelimiter() bool { return c.finalDelimiter }
 
 // NearLimit reports whether the carrying line reached the truncation threshold.
-func (c Ctcp) NearLimit() bool { return c.nearLimit }
+func (c CTCP) NearLimit() bool { return c.nearLimit }
 
-// ParseCtcp parses a PRIVMSG or NOTICE body.
+// ParseCTCP parses a PRIVMSG or NOTICE body.
 //
 // The body ends at the next 0x01 or at the end of the message, and anything
 // after that delimiter is ignored. Low-level and CTCP-level quoting are not
-// applied. Errors are *CtcpError.
-func ParseCtcp(body []byte, line LineContext) (Ctcp, error) {
+// applied. Errors are *CTCPError.
+func ParseCTCP(body []byte, line LineContext) (CTCP, error) {
 	if len(body) == 0 || body[0] != ctcpDelimiter {
-		return Ctcp{}, ctcpError(CtcpNotCtcp)
+		return CTCP{}, ctcpError(CTCPNotCTCP)
 	}
 	if len(body) > MaxMessageLen {
-		return Ctcp{}, ctcpError(CtcpTooLong)
+		return CTCP{}, ctcpError(CTCPTooLong)
 	}
 	for _, b := range body {
 		if b == '\r' || b == '\n' || b == 0 {
-			return Ctcp{}, ctcpError(CtcpForbiddenByte)
+			return CTCP{}, ctcpError(CTCPForbiddenByte)
 		}
 	}
 	rest := body[1:]
@@ -149,81 +149,81 @@ func ParseCtcp(body []byte, line LineContext) (Ctcp, error) {
 		tag, args = content[:space], content[space+1:]
 	}
 	if len(tag) == 0 {
-		return Ctcp{}, ctcpError(CtcpEmptyTag)
+		return CTCP{}, ctcpError(CTCPEmptyTag)
 	}
-	return Ctcp{tag: tag, args: args, finalDelimiter: end >= 0, nearLimit: line.NearLimit()}, nil
+	return CTCP{tag: tag, args: args, finalDelimiter: end >= 0, nearLimit: line.NearLimit()}, nil
 }
 
-// CtcpEncodeErrorKind says why a CTCP body cannot be built.
-type CtcpEncodeErrorKind uint8
+// CTCPEncodeErrorKind says why a CTCP body cannot be built.
+type CTCPEncodeErrorKind uint8
 
 const (
-	// CtcpEncodeBadTag: the tag is empty or contains a space.
-	CtcpEncodeBadTag CtcpEncodeErrorKind = iota
-	// CtcpEncodeForbiddenByte: a field contains 0x01, CR, LF, or NUL.
-	CtcpEncodeForbiddenByte
-	// CtcpEncodeTooLong: the body would exceed MaxMessageLen.
-	CtcpEncodeTooLong
+	// CTCPEncodeBadTag: the tag is empty or contains a space.
+	CTCPEncodeBadTag CTCPEncodeErrorKind = iota
+	// CTCPEncodeForbiddenByte: a field contains 0x01, CR, LF, or NUL.
+	CTCPEncodeForbiddenByte
+	// CTCPEncodeTooLong: the body would exceed MaxMessageLen.
+	CTCPEncodeTooLong
 )
 
 // String returns the kind's name, as in the Rust implementation.
-func (k CtcpEncodeErrorKind) String() string {
+func (k CTCPEncodeErrorKind) String() string {
 	switch k {
-	case CtcpEncodeBadTag:
+	case CTCPEncodeBadTag:
 		return "BadTag"
-	case CtcpEncodeForbiddenByte:
+	case CTCPEncodeForbiddenByte:
 		return "ForbiddenByte"
-	case CtcpEncodeTooLong:
+	case CTCPEncodeTooLong:
 		return "TooLong"
 	default:
 		return "Invalid"
 	}
 }
 
-// CtcpEncodeError reports why a CTCP body cannot be built. Use errors.As with
-// a *CtcpEncodeError target. Returned errors are shared values and must not
+// CTCPEncodeError reports why a CTCP body cannot be built. Use errors.As with
+// a *CTCPEncodeError target. Returned errors are shared values and must not
 // be modified.
-type CtcpEncodeError struct {
-	Kind CtcpEncodeErrorKind
+type CTCPEncodeError struct {
+	Kind CTCPEncodeErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *CtcpEncodeError) Error() string {
+func (e *CTCPEncodeError) Error() string {
 	switch e.Kind {
-	case CtcpEncodeBadTag:
+	case CTCPEncodeBadTag:
 		return "invalid CTCP tag"
-	case CtcpEncodeForbiddenByte:
+	case CTCPEncodeForbiddenByte:
 		return "CTCP field contains a forbidden byte"
-	case CtcpEncodeTooLong:
+	case CTCPEncodeTooLong:
 		return "CTCP body is too long"
 	default:
 		return "invalid CTCP field"
 	}
 }
 
-var ctcpEncodeErrors = [...]CtcpEncodeError{{CtcpEncodeBadTag}, {CtcpEncodeForbiddenByte}, {CtcpEncodeTooLong}}
+var ctcpEncodeErrors = [...]CTCPEncodeError{{CTCPEncodeBadTag}, {CTCPEncodeForbiddenByte}, {CTCPEncodeTooLong}}
 
-func ctcpEncodeError(k CtcpEncodeErrorKind) error { return &ctcpEncodeErrors[k] }
+func ctcpEncodeError(k CTCPEncodeErrorKind) error { return &ctcpEncodeErrors[k] }
 
 func ctcpForbidden(b byte) bool {
 	return b == ctcpDelimiter || b == '\r' || b == '\n' || b == 0
 }
 
-// EncodeCtcp builds 0x01 tag [SPACE args] 0x01, always with the closing
+// EncodeCTCP builds 0x01 tag [SPACE args] 0x01, always with the closing
 // delimiter. It returns a new slice, and allocates nothing for a refused
-// value. Errors are *CtcpEncodeError.
-func EncodeCtcp(tag, args []byte) ([]byte, error) {
+// value. Errors are *CTCPEncodeError.
+func EncodeCTCP(tag, args []byte) ([]byte, error) {
 	if len(tag) == 0 || indexByte(tag, ' ') >= 0 {
-		return nil, ctcpEncodeError(CtcpEncodeBadTag)
+		return nil, ctcpEncodeError(CTCPEncodeBadTag)
 	}
 	for _, b := range tag {
 		if ctcpForbidden(b) {
-			return nil, ctcpEncodeError(CtcpEncodeForbiddenByte)
+			return nil, ctcpEncodeError(CTCPEncodeForbiddenByte)
 		}
 	}
 	for _, b := range args {
 		if ctcpForbidden(b) {
-			return nil, ctcpEncodeError(CtcpEncodeForbiddenByte)
+			return nil, ctcpEncodeError(CTCPEncodeForbiddenByte)
 		}
 	}
 	separator := 0
@@ -232,7 +232,7 @@ func EncodeCtcp(tag, args []byte) ([]byte, error) {
 	}
 	if len(tag) > MaxMessageLen || len(args) > MaxMessageLen ||
 		len(tag)+len(args)+separator+2 > MaxMessageLen {
-		return nil, ctcpEncodeError(CtcpEncodeTooLong)
+		return nil, ctcpEncodeError(CTCPEncodeTooLong)
 	}
 	body := make([]byte, 0, len(tag)+len(args)+separator+2)
 	body = append(body, ctcpDelimiter)
@@ -244,82 +244,82 @@ func EncodeCtcp(tag, args []byte) ([]byte, error) {
 	return append(body, ctcpDelimiter), nil
 }
 
-// CtcpCarrier is the IRC command that carried a CTCP message.
-type CtcpCarrier uint8
+// CTCPCarrier is the IRC command that carried a CTCP message.
+type CTCPCarrier uint8
 
 const (
-	// CtcpCarrierPrivmsg: a query.
-	CtcpCarrierPrivmsg CtcpCarrier = iota
-	// CtcpCarrierNotice: a reply.
-	CtcpCarrierNotice
+	// CTCPCarrierPrivmsg: a query.
+	CTCPCarrierPrivmsg CTCPCarrier = iota
+	// CTCPCarrierNotice: a reply.
+	CTCPCarrierNotice
 )
 
 // String returns the variant's name, as in the Rust implementation.
-func (c CtcpCarrier) String() string {
+func (c CTCPCarrier) String() string {
 	switch c {
-	case CtcpCarrierPrivmsg:
+	case CTCPCarrierPrivmsg:
 		return "Privmsg"
-	case CtcpCarrierNotice:
+	case CTCPCarrierNotice:
 		return "Notice"
 	default:
 		return "Invalid"
 	}
 }
 
-// InboundCtcp is a CTCP message with the IRC context needed to judge it.
+// InboundCTCP is a CTCP message with the IRC context needed to judge it.
 //
 // Its byte slices are subslices of the parsed line. The caller must not modify
 // the line while the value is in use.
-type InboundCtcp struct {
+type InboundCTCP struct {
 	// Carrier is the command that carried it.
-	Carrier CtcpCarrier
+	Carrier CTCPCarrier
 	// Target is the first parameter, as received.
 	Target []byte
 	// Sender is the sending nick, if HasSender is set.
 	Sender []byte
 	// HasSender reports whether the message had a source.
 	HasSender bool
-	// Ctcp is the CTCP message.
-	Ctcp Ctcp
+	// CTCP is the CTCP message.
+	CTCP CTCP
 }
 
-// MayCarryDccOffer reports true only for a PRIVMSG addressed to ownNick.
+// MayCarryDCCOffer reports true only for a PRIVMSG addressed to ownNick.
 //
 // A DCC offer sent any other way must be logged and ignored
 // (PROTOCOL_SPEC.md §4 rule 5).
-func (c *InboundCtcp) MayCarryDccOffer(ownNick []byte, mapping CaseMapping) bool {
-	return c.Carrier == CtcpCarrierPrivmsg && mapping.Equal(c.Target, ownNick)
+func (c *InboundCTCP) MayCarryDCCOffer(ownNick []byte, mapping CaseMapping) bool {
+	return c.Carrier == CTCPCarrierPrivmsg && mapping.Equal(c.Target, ownNick)
 }
 
-// ExtractCtcp extracts CTCP from a PRIVMSG or NOTICE. It is the Rust
+// ExtractCTCP extracts CTCP from a PRIVMSG or NOTICE. It is the Rust
 // inbound_ctcp.
 //
 // ok is false for any other command, for a message without exactly a target
 // and a body, or for plain text, including text with an embedded 0x01. When ok
-// is true, err is nil or a *CtcpError for a body that starts like CTCP but is
+// is true, err is nil or a *CTCPError for a body that starts like CTCP but is
 // not usable.
-func ExtractCtcp(m *IrcMessage) (c InboundCtcp, ok bool, err error) {
-	var carrier CtcpCarrier
+func ExtractCTCP(m *IRCMessage) (c InboundCTCP, ok bool, err error) {
+	var carrier CTCPCarrier
 	switch {
 	case asciiEqualFold(m.Command(), []byte("PRIVMSG")):
-		carrier = CtcpCarrierPrivmsg
+		carrier = CTCPCarrierPrivmsg
 	case asciiEqualFold(m.Command(), []byte("NOTICE")):
-		carrier = CtcpCarrierNotice
+		carrier = CTCPCarrierNotice
 	default:
-		return InboundCtcp{}, false, nil
+		return InboundCTCP{}, false, nil
 	}
 	if m.NumParams() != 2 {
-		return InboundCtcp{}, false, nil
+		return InboundCTCP{}, false, nil
 	}
-	parsed, perr := ParseCtcp(m.Param(1), LineContextOf(m))
+	parsed, perr := ParseCTCP(m.Param(1), LineContextOf(m))
 	if perr != nil {
-		if e, isCtcp := perr.(*CtcpError); isCtcp && e.Kind == CtcpNotCtcp {
-			return InboundCtcp{}, false, nil
+		if e, isCtcp := perr.(*CTCPError); isCtcp && e.Kind == CTCPNotCTCP {
+			return InboundCTCP{}, false, nil
 		}
-		return InboundCtcp{}, true, perr
+		return InboundCTCP{}, true, perr
 	}
 	sender, hasSender := m.SourceNick()
-	return InboundCtcp{Carrier: carrier, Target: m.Param(0), Sender: sender, HasSender: hasSender, Ctcp: parsed}, true, nil
+	return InboundCTCP{Carrier: carrier, Target: m.Param(0), Sender: sender, HasSender: hasSender, CTCP: parsed}, true, nil
 }
 
 // asciiEqualFold compares ignoring ASCII case only. bytes.EqualFold also

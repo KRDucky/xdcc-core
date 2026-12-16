@@ -107,7 +107,7 @@ func TestResumeAsk(t *testing.T) {
 				r, content := resumeRig(t, func(c *Config) { c.Resume = ResumeAsk() })
 				var tr *Transfer
 				if known {
-					tr = r.request(1, func(p PackRequest) PackRequest { return p.WithFileName([]byte("file.bin")) })
+					tr = r.request(1, func(p PackRequest) PackRequest { return p.WithFileName("file.bin") })
 				} else {
 					tr = r.request(1)
 				}

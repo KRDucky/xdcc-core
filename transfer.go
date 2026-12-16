@@ -135,7 +135,7 @@ func (t *Transfer) cancel(discard bool) CancelDisposition {
 	if d == machine.CancelAccepted {
 		t.stop()
 	}
-	return d
+	return CancelDisposition(d)
 }
 
 // onCommit runs once, in whichever goroutine committed the outcome: the
@@ -144,16 +144,16 @@ func (t *Transfer) onCommit(o machine.Outcome, final string) {
 	t.mu.Lock()
 	name, size, attempts, disc := t.name, t.size, t.attempts, t.discarded
 	t.mu.Unlock()
-	ts := TerminalState{Kind: o.Kind}
+	ts := TerminalState{Kind: TerminalKind(o.Kind)}
 	switch o.Kind {
 	case machine.TerminalCompleted:
 		if final == "" {
 			final = string(name.Bytes())
 		}
-		ts.Completed = Completed{Path: final, Size: size, Integrity: o.Integrity,
-			Publication: o.Publication, CleanupPending: o.CleanupPending, Attempts: attempts}
+		ts.Completed = Completed{Path: final, Size: size, Integrity: IntegrityLevel(o.Integrity),
+			Publication: Publication(o.Publication), CleanupPending: o.CleanupPending, Attempts: attempts}
 	case machine.TerminalFailed:
-		e := &TransferError{Kind: o.Failure, Retry: o.Retry, IntentPersisted: o.IntentPersisted}
+		e := &TransferError{Kind: ErrorKind(o.Failure), Retry: RetryClass(o.Retry), IntentPersisted: o.IntentPersisted}
 		t.mu.Lock()
 		e.Partial = t.failPartial
 		t.mu.Unlock()
@@ -206,7 +206,7 @@ func (t *Transfer) setUnresolved(owner ResolutionOwner, cause UnresolvedCause) {
 		t.mu.Unlock()
 		return
 	}
-	u := UnresolvedTransfer{ID: t.id, Stage: t.sh.Ledger.Load(), FinalName: string(t.name.Bytes()),
+	u := UnresolvedTransfer{ID: t.id, Stage: PublicationStage(t.sh.Ledger.Load()), FinalName: string(t.name.Bytes()),
 		Owner: owner, Cause: cause, Attempts: t.attempts}
 	t.unresolved.Store(&u)
 	t.mu.Unlock()

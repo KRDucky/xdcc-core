@@ -44,7 +44,7 @@ func (s SourceCheck) String() string {
 // PortRange is an inclusive range of TCP ports. The zero value means any
 // free port the system picks.
 type PortRange struct {
-	First, Last uint16
+	First, Last uint16 // the lowest and highest port, both included
 }
 
 // PassivePolicy configures passive (reverse) DCC, in which the bot offers
@@ -219,7 +219,7 @@ func (a *attempt) listen() {
 	body, err := proto.EncodePassiveReply(o.WireName, pp.Advertise, port, o.Size, o.Endpoint.Token)
 	if err == nil {
 		var line proto.OutboundLine
-		if line, err = proto.CtcpPrivmsg(a.t.req.bot, body, proto.DefaultLineBudget()); err == nil {
+		if line, err = proto.CTCPPrivmsg(a.t.req.bot, body, proto.DefaultLineBudget()); err == nil {
 			err = a.c.sendLine(a.t.ctx, line, link.ClassReply, false)
 		}
 	}

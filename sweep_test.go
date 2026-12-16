@@ -128,7 +128,7 @@ func TestFaultSweep(t *testing.T) {
 			switch o.Kind {
 			case TerminalCompleted:
 				got := checkCompleted(t, r.dir, o, size)
-				if digest && (sha256.Sum256(got) != want || o.Completed.Integrity != IntegritySha256HostSupplied) {
+				if digest && (sha256.Sum256(got) != want || o.Completed.Integrity != IntegritySHA256HostSupplied) {
 					t.Fatalf("%v %v: Completed at %v with the wrong content", prof, faults, o.Completed.Integrity)
 				}
 			case TerminalFailed:
@@ -169,7 +169,7 @@ func TestTrustedDigest(t *testing.T) {
 				Faults: faults}, fastTimers)
 			o := wait(t, r.request(1, func(p PackRequest) PackRequest { return p.WithExpectedSHA256(digestOf(content)) }), time.Minute)
 			if clean {
-				if o.Kind != TerminalCompleted || o.Completed.Integrity != IntegritySha256HostSupplied {
+				if o.Kind != TerminalCompleted || o.Completed.Integrity != IntegritySHA256HostSupplied {
 					t.Fatalf("clean: %v %v %v", o.Kind, o.Completed.Integrity, o.Err())
 				}
 				checkCompleted(t, r.dir, o, size)

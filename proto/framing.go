@@ -71,7 +71,7 @@ type Step struct {
 // LineFramer splits a byte stream into lines, using one fixed buffer.
 //
 // LF ends a line, and one CR before it is removed. A CR elsewhere is not a
-// terminator, so it stays in the line for ParseIrcMessage to refuse. Empty
+// terminator, so it stays in the line for ParseIRCMessage to refuse. Empty
 // lines are skipped. Frames do not depend on how the stream was chunked.
 //
 // # Oversized lines

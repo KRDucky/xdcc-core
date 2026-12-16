@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KRDucky/xdcc-core/internal/linkside"
 	"github.com/KRDucky/xdcc-core/link"
 	"github.com/KRDucky/xdcc-core/policy"
 	"github.com/KRDucky/xdcc-core/proto"
@@ -44,9 +45,9 @@ const (
 // which nothing modifies after delivery.
 type mail struct {
 	kind   mailKind
-	epoch  link.LinkEpoch
-	offer  proto.DccOffer
-	accept proto.DccAccept
+	epoch  link.Epoch
+	offer  proto.DCCOffer
+	accept proto.DCCAccept
 	text   []byte
 }
 
@@ -118,12 +119,12 @@ type route struct {
 }
 
 type session struct {
-	l      *link.IrcLink
+	l      *linkCore
 	reqs   chan sessionReq
 	stop   chan struct{} // closed by Shutdown
 	exited chan struct{}
 
-	epoch  link.LinkEpoch
+	epoch  link.Epoch
 	ready  bool
 	closed bool // permanently down
 	own    []byte
@@ -143,7 +144,18 @@ type session struct {
 	start time.Time
 }
 
-func newSession(l *link.IrcLink) *session {
+// linkCore is the library side of a link (internal/linkside).
+type linkCore = linkside.Core[link.Event, link.OutboundItem]
+
+// libraryEnd returns l's library side, or nil for a nil or zero link.
+func libraryEnd(l *link.Link) *linkCore {
+	if l == nil {
+		return nil
+	}
+	return linkside.Of[link.Event, link.OutboundItem](l)
+}
+
+func newSession(l *linkCore) *session {
 	return &session{
 		l:      l,
 		reqs:   make(chan sessionReq, sessionReqSize),
@@ -203,18 +215,18 @@ func (s *session) flush() {
 	s.out = nil
 }
 
-func (s *session) event(ev link.LinkEvent) {
+func (s *session) event(ev link.Event) {
 	if s.closed {
 		return
 	}
 	switch ev.Kind {
-	case link.LinkReady:
+	case link.EventReady:
 		if ev.Epoch < s.epoch || ev.Epoch == s.epoch && s.ready {
 			return // stale or repeated
 		}
 		if s.ready {
 			// A new connection means the old one is gone, even if its
-			// LinkDown has not arrived: requests sent on it are lost.
+			// EventDown has not arrived: requests sent on it are lost.
 			s.goDown(false)
 		}
 		s.epoch, s.ready = ev.Epoch, true
@@ -227,15 +239,15 @@ func (s *session) event(ev link.LinkEvent) {
 		for _, r := range held {
 			s.queue(r)
 		}
-	case link.LinkNickChanged:
+	case link.EventNickChanged:
 		if ev.Epoch == s.epoch {
 			s.own = append([]byte(nil), ev.Nick...)
 		}
-	case link.LinkDown:
+	case link.EventDown:
 		if ev.Epoch == s.epoch {
 			s.goDown(false)
 		}
-	case link.LinkLine:
+	case link.EventLine:
 		if ev.Epoch == s.epoch && s.ready {
 			s.line(ev.Line)
 		}
@@ -312,7 +324,7 @@ func (s *session) request(r sessionReq) {
 }
 
 // hold keeps a request until the link is ready. The held list is bounded by
-// sessionQueueSize, the most that LinkReady could queue anyway (SEC-7).
+// sessionQueueSize, the most that EventReady could queue anyway (SEC-7).
 // Requests the transfer abandoned, after LineSendTimeout, are dropped first;
 // if the list is still full, the new request fails as a full queue does.
 func (s *session) hold(r *lineReq) {
@@ -351,7 +363,7 @@ func (s *session) queue(r *lineReq) {
 
 // line routes one inbound line. Parse failures change nothing (§6, rule 1).
 func (s *session) line(l link.InboundLine) {
-	msg, err := proto.ParseIrcMessage(l.Bytes())
+	msg, err := proto.ParseIRCMessage(l.Bytes())
 	if err != nil {
 		s.ignored.Add(1)
 		return
@@ -366,17 +378,17 @@ func (s *session) line(l link.InboundLine) {
 		s.nickChange(sender, msg.Param(0))
 		return
 	}
-	c, isCtcp, cerr := proto.ExtractCtcp(&msg)
+	c, isCtcp, cerr := proto.ExtractCTCP(&msg)
 	if isCtcp {
-		if cerr != nil || !c.MayCarryDccOffer(s.own, s.cm) {
+		if cerr != nil || !c.MayCarryDCCOffer(s.own, s.cm) {
 			s.ignored.Add(1) // §4 rule 5: DCC only by PRIVMSG to us
 			return
 		}
 		// An offer parses without a pending tail; ACCEPT needs the
 		// route's tail kind, so it is parsed per candidate.
-		if m, err := proto.ParseDcc(c.Ctcp, proto.ReplyTailNone); err == nil {
+		if m, err := proto.ParseDCC(c.CTCP, proto.ReplyTailNone); err == nil {
 			rt := (*route)(nil)
-			if m.Kind == proto.DccMessageSend {
+			if m.Kind == proto.DCCMessageSend {
 				rt = s.pick(sender, func(rt *route) (bool, uint8) {
 					name := m.Offer.WireName.Bytes()
 					return true, b2u(!(rt.name != nil && bytes.Equal(rt.name, name)))*4 + uint8(rt.phase)
@@ -402,13 +414,13 @@ func (s *session) line(l link.InboundLine) {
 			rt.t.deliver(mail{kind: mailOffer, epoch: s.epoch, offer: m.Offer})
 			return
 		}
-		var acc proto.DccAccept
+		var acc proto.DCCAccept
 		rt := s.pick(sender, func(rt *route) (bool, uint8) {
 			if rt.tail.Kind == proto.ReplyTailNone {
 				return false, 0
 			}
-			m, err := proto.ParseDcc(c.Ctcp, rt.tail.Kind)
-			if err != nil || m.Kind != proto.DccMessageAccept {
+			m, err := proto.ParseDCC(c.CTCP, rt.tail.Kind)
+			if err != nil || m.Kind != proto.DCCMessageAccept {
 				return false, 0
 			}
 			return true, b2u(!tailMatches(rt.tail, m.Accept.Tail))
@@ -417,7 +429,7 @@ func (s *session) line(l link.InboundLine) {
 			s.ignored.Add(1)
 			return
 		}
-		if m, err := proto.ParseDcc(c.Ctcp, rt.tail.Kind); err == nil {
+		if m, err := proto.ParseDCC(c.CTCP, rt.tail.Kind); err == nil {
 			acc = m.Accept
 		}
 		rt.t.deliver(mail{kind: mailAccept, epoch: s.epoch, accept: acc})

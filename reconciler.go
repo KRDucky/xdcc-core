@@ -79,7 +79,7 @@ func (r *reconciler) rearm() {
 	for _, rc := range r.recs {
 		held[rc.rec.Final()] = true // a partial with a record never gets a recovery job
 	}
-	for _, e := range r.c.RecoveryReport().Entries {
+	for _, e := range r.c.recoveryEntries() {
 		if (e.Row == store.RowUnknown || e.Row == store.RowCleanupBlocked) && !r.inQ[e.Name] && !held[e.Name] {
 			r.inQ[e.Name] = true
 			r.queue = append(r.queue, e.Name)

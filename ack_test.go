@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/KRDucky/xdcc-core/internal/sim"
 	"github.com/KRDucky/xdcc-core/link"
+	"github.com/KRDucky/xdcc-core/policy"
 )
 
 // ackFaultConn fails the first failWrites ACK writes. A timeout first
@@ -213,7 +215,7 @@ func TestAckPolicyValidation(t *testing.T) {
 	if DefaultAckPolicy() != (AckPolicy{}) {
 		t.Fatal("the default is the zero value")
 	}
-	irc, _ := link.New(link.LinkConfig{})
+	irc, _ := link.New(link.Config{})
 	if _, err := NewClient(context.Background(), Config{Link: irc, DownloadDir: testDir(t), Ack: AckPolicy{Width: 3}}); err == nil {
 		t.Fatal("NewClient took an unknown width")
 	}
@@ -249,5 +251,19 @@ func TestAckPolicyOnTheWire(t *testing.T) {
 	rep := r.bot.AckReports()
 	if len(rep) != 1 || !rep[0].FinalCorrect() || rep[0].Early || rep[0].GuessedWide {
 		t.Fatalf("sender's view: %+v", rep)
+	}
+}
+
+// WithFileName takes a string and Request refuses a name that cannot be made
+// safe, with the policy's refusal as the cause.
+func TestWithFileNameRefused(t *testing.T) {
+	r := newRig(t, sim.BotConfig{})
+	for _, name := range []string{"x.xdccpart", "...", strings.Repeat("a", 64<<10)} {
+		_, err := r.c.Request(context.Background(), botRequest(t, 1).WithFileName(name))
+		var te *TransferError
+		var nr policy.NameRefusal
+		if !errors.As(err, &te) || te.Kind != KindPolicyRefused || !errors.As(err, &nr) {
+			t.Errorf("Request took file name %.20q: %v", name, err)
+		}
 	}
 }

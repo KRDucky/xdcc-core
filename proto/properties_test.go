@@ -107,9 +107,9 @@ func genAddress() *rapid.Generator[netip.Addr] {
 
 func genPort() *rapid.Generator[uint16] { return rapid.Uint16Range(1, 65535) }
 
-func genOffer() *rapid.Generator[proto.DccOffer] {
-	return rapid.Custom(func(t *rapid.T) proto.DccOffer {
-		o := proto.DccOffer{WireName: genWireName().Draw(t, "name")}
+func genOffer() *rapid.Generator[proto.DCCOffer] {
+	return rapid.Custom(func(t *rapid.T) proto.DCCOffer {
+		o := proto.DCCOffer{WireName: genWireName().Draw(t, "name")}
 		if rapid.Bool().Draw(t, "active") {
 			o.Endpoint = proto.OfferEndpoint{Kind: proto.EndpointActive, Addr: genAddress().Draw(t, "addr"), Port: genPort().Draw(t, "port")}
 			o.HasSize = rapid.Bool().Draw(t, "hasSize")
@@ -124,7 +124,7 @@ func genOffer() *rapid.Generator[proto.DccOffer] {
 			o.Size, o.HasSize = rapid.Uint64().Draw(t, "size"), true
 		}
 		return o
-	}).Filter(func(o proto.DccOffer) bool {
+	}).Filter(func(o proto.DCCOffer) bool {
 		// The parser refuses this shape on purpose, so it has no encoding.
 		return o.HasSize || o.WireName.IsQuoted() || !bytes.Contains(o.WireName.Bytes(), []byte(" "))
 	})
@@ -139,19 +139,19 @@ func genTail() *rapid.Generator[proto.ReplyTail] {
 	)
 }
 
-func parseBack(t *rapid.T, body []byte, line proto.LineContext, pending proto.ReplyTailKind) proto.DccMessage {
-	c, err := proto.ParseCtcp(body, line)
+func parseBack(t *rapid.T, body []byte, line proto.LineContext, pending proto.ReplyTailKind) proto.DCCMessage {
+	c, err := proto.ParseCTCP(body, line)
 	if err != nil {
 		t.Fatalf("%q: %v", body, err)
 	}
-	m, err := proto.ParseDcc(c, pending)
+	m, err := proto.ParseDCC(c, pending)
 	if err != nil {
 		t.Fatalf("%q: %v", body, err)
 	}
 	return m
 }
 
-func mustEncode(t *rapid.T, m *proto.DccMessage) []byte {
+func mustEncode(t *rapid.T, m *proto.DCCMessage) []byte {
 	body, err := m.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -161,9 +161,9 @@ func mustEncode(t *rapid.T, m *proto.DccMessage) []byte {
 
 func TestOffersRoundTrip(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		m := proto.DccMessage{Kind: proto.DccMessageSend, Offer: genOffer().Draw(t, "offer")}
+		m := proto.DCCMessage{Kind: proto.DCCMessageSend, Offer: genOffer().Draw(t, "offer")}
 		body := mustEncode(t, &m)
-		c, _ := proto.ParseCtcp(body, pShort)
+		c, _ := proto.ParseCTCP(body, pShort)
 		if !c.FinalDelimiter() {
 			t.Fatal("no delimiter")
 		}
@@ -179,9 +179,9 @@ func TestResumeAndAcceptRoundTrip(t *testing.T) {
 		name := genWireName().Draw(t, "name")
 		tail := genTail().Draw(t, "tail")
 		position := rapid.Uint64().Draw(t, "position")
-		for _, m := range []proto.DccMessage{
-			{Kind: proto.DccMessageResume, Resume: proto.DccResume{WireName: name, Tail: tail, Position: position}},
-			{Kind: proto.DccMessageAccept, Accept: proto.DccAccept{WireName: name, Tail: tail, Position: position}},
+		for _, m := range []proto.DCCMessage{
+			{Kind: proto.DCCMessageResume, Resume: proto.DCCResume{WireName: name, Tail: tail, Position: position}},
+			{Kind: proto.DCCMessageAccept, Accept: proto.DCCAccept{WireName: name, Tail: tail, Position: position}},
 		} {
 			got := parseBack(t, mustEncode(t, &m), pShort, tail.Kind)
 			if !got.Equal(&m) {
@@ -201,7 +201,7 @@ func TestNormalisedFieldsReachAFixedPoint(t *testing.T) {
 		args := slices.Concat([]byte("\x01DCC SEND "), name.Bytes(),
 			fmt.Appendf(nil, "  8.8.8.8  %s%d  %s%d \x01", pad, value, pad, size))
 		first := parseBack(t, args, pShort, proto.ReplyTailNone)
-		if first.Kind != proto.DccMessageSend || !first.Offer.WireName.Equal(name) || !first.Offer.HasSize || first.Offer.Size != size {
+		if first.Kind != proto.DCCMessageSend || !first.Offer.WireName.Equal(name) || !first.Offer.HasSize || first.Offer.Size != size {
 			t.Fatal("not the offer")
 		}
 		body := mustEncode(t, &first)
@@ -224,30 +224,30 @@ func TestCorruptingOneNumberIsRefusedAndNeverReinterpreted(t *testing.T) {
 		field := rapid.IntRange(0, 1).Draw(t, "field")
 		type tc struct {
 			tail string
-			want proto.DccParseErrorKind
+			want proto.DCCParseErrorKind
 		}
 		var cases []tc
 		if field == 0 {
-			cases = append(cases, tc{fmt.Sprintf("%d %s %d", addr, bad, size), proto.DccParseBadPort})
+			cases = append(cases, tc{fmt.Sprintf("%d %s %d", addr, bad, size), proto.DCCParseBadPort})
 			// Legacy cannot carry an unquoted multi-word name, so such a string was
 			// never a legacy offer. "a 2024 0 <addr> 70000" is a passive offer.
 			if name.IsQuoted() || !bytes.Contains(name.Bytes(), []byte(" ")) {
-				cases = append(cases, tc{fmt.Sprintf("%d %s", addr, bad), proto.DccParseBadPort})
+				cases = append(cases, tc{fmt.Sprintf("%d %s", addr, bad), proto.DCCParseBadPort})
 			}
 		} else if bad == "70000" {
 			return // 70000 is a legal size
 		} else {
 			cases = append(cases,
-				tc{fmt.Sprintf("%d %d %s", addr, port, bad), proto.DccParseBadSize},
-				tc{fmt.Sprintf("%d 0 %s %s", addr, bad, tok.Bytes()), proto.DccParseBadSize})
+				tc{fmt.Sprintf("%d %d %s", addr, port, bad), proto.DCCParseBadSize},
+				tc{fmt.Sprintf("%d 0 %s %s", addr, bad, tok.Bytes()), proto.DCCParseBadSize})
 		}
 		for _, c := range cases {
 			body := slices.Concat([]byte("\x01DCC SEND "), name.Bytes(), []byte(" "+c.tail+"\x01"))
-			ctcp, err := proto.ParseCtcp(body, pShort)
+			ctcp, err := proto.ParseCTCP(body, pShort)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = proto.ParseDcc(ctcp, proto.ReplyTailNone)
+			_, err = proto.ParseDCC(ctcp, proto.ReplyTailNone)
 			if k, ok := parseKind(err); !ok || k != c.want {
 				t.Fatalf("%q: %v", body, err)
 			}
@@ -257,15 +257,15 @@ func TestCorruptingOneNumberIsRefusedAndNeverReinterpreted(t *testing.T) {
 
 func TestMissingDelimiterNearTheLimitIsAlwaysSuspected(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		m := proto.DccMessage{Kind: proto.DccMessageSend, Offer: genOffer().Draw(t, "offer")}
+		m := proto.DCCMessage{Kind: proto.DCCMessageSend, Offer: genOffer().Draw(t, "offer")}
 		body := mustEncode(t, &m)
 		body = body[:len(body)-1]
-		c, err := proto.ParseCtcp(body, proto.NewLineContext(480))
+		c, err := proto.ParseCTCP(body, proto.NewLineContext(480))
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = proto.ParseDcc(c, proto.ReplyTailNone)
-		if k, ok := parseKind(err); !ok || k != proto.DccParseSuspectedTruncation {
+		_, err = proto.ParseDCC(c, proto.ReplyTailNone)
+		if k, ok := parseKind(err); !ok || k != proto.DCCParseSuspectedTruncation {
 			t.Fatal(err)
 		}
 	})
@@ -332,7 +332,7 @@ func TestFramedLinesAlwaysMeetTheParserBudgets(t *testing.T) {
 			if len(line) > proto.MaxLineLen+1 {
 				t.Fatal("line over budget")
 			}
-			if m, err := proto.ParseIrcMessage(line); err == nil && m.MessageLen() > proto.MaxMessageLen {
+			if m, err := proto.ParseIRCMessage(line); err == nil && m.MessageLen() > proto.MaxMessageLen {
 				t.Fatal("message over budget")
 			}
 		}
@@ -344,16 +344,16 @@ var pendings = []proto.ReplyTailKind{proto.ReplyTailNone, proto.ReplyTailActive,
 func TestParsersNeverPanic(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		input := rapid.SliceOfN(rapid.Byte(), 0, 699).Draw(t, "input")
-		if m, err := proto.ParseIrcMessage(input); err == nil {
+		if m, err := proto.ParseIRCMessage(input); err == nil {
 			tags := m.Tags()
 			for _, ok := tags.Next(); ok; _, ok = tags.Next() {
 			}
-			_, _, _ = proto.ExtractCtcp(&m)
+			_, _, _ = proto.ExtractCTCP(&m)
 		}
 		for _, p := range pendings {
 			body := slices.Concat([]byte("\x01DCC "), input)
-			if c, err := proto.ParseCtcp(body, proto.NewLineContext(len(input))); err == nil {
-				_, _ = proto.ParseDcc(c, p)
+			if c, err := proto.ParseCTCP(body, proto.NewLineContext(len(input))); err == nil {
+				_, _ = proto.ParseDCC(c, p)
 			}
 		}
 	})
@@ -371,11 +371,11 @@ func TestArbitraryDccArgsNeverPanic(t *testing.T) {
 		kind := rapid.SampledFrom([]string{"SEND", "RESUME", "ACCEPT"}).Draw(t, "kind")
 		body := []byte(fmt.Sprintf("\x01DCC %s %s\x01", kind, strings.Join(words, " ")))
 		for _, p := range pendings {
-			c, err := proto.ParseCtcp(body, pShort)
+			c, err := proto.ParseCTCP(body, pShort)
 			if err != nil {
 				t.Fatal(err)
 			}
-			m, err := proto.ParseDcc(c, p)
+			m, err := proto.ParseDCC(c, p)
 			if err != nil {
 				continue
 			}
@@ -394,11 +394,11 @@ func TestCtcpRoundTripsBytes(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		tag := rapid.SliceOfN(rapid.SampledFrom(letters), 1, 8).Draw(t, "tag")
 		args := rapid.SliceOfN(argByte, 0, 199).Draw(t, "args")
-		body, err := proto.EncodeCtcp(tag, args)
+		body, err := proto.EncodeCTCP(tag, args)
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := proto.ParseCtcp(body, pShort)
+		c, err := proto.ParseCTCP(body, pShort)
 		if err != nil || !bytes.Equal(c.Tag(), tag) || !bytes.Equal(c.Args(), args) || !c.FinalDelimiter() {
 			t.Fatal(err)
 		}
@@ -424,21 +424,21 @@ func TestOutboundDccLinesParseBack(t *testing.T) {
 	bot, _ := proto.ParseBotNick([]byte("Bot"))
 	rapid.Check(t, func(t *rapid.T) {
 		tail := genTail().Draw(t, "tail")
-		m := proto.DccMessage{Kind: proto.DccMessageResume, Resume: proto.DccResume{
+		m := proto.DCCMessage{Kind: proto.DCCMessageResume, Resume: proto.DCCResume{
 			WireName: genWireName().Draw(t, "name"), Tail: tail, Position: rapid.Uint64().Draw(t, "position")}}
-		line, err := proto.CtcpPrivmsg(bot, mustEncode(t, &m), proto.DefaultLineBudget())
+		line, err := proto.CTCPPrivmsg(bot, mustEncode(t, &m), proto.DefaultLineBudget())
 		if err != nil {
 			t.Fatal(err)
 		}
-		parsed, err := proto.ParseIrcMessage(line.Bytes())
+		parsed, err := proto.ParseIRCMessage(line.Bytes())
 		if err != nil {
 			t.Fatal(err)
 		}
-		in, ok, err := proto.ExtractCtcp(&parsed)
+		in, ok, err := proto.ExtractCTCP(&parsed)
 		if !ok || err != nil {
 			t.Fatal(err)
 		}
-		got, err := proto.ParseDcc(in.Ctcp, tail.Kind)
+		got, err := proto.ParseDCC(in.CTCP, tail.Kind)
 		if err != nil || !got.Equal(&m) {
 			t.Fatal(err)
 		}
@@ -450,27 +450,27 @@ func TestXdccRequestsAreOnePlainPrivmsg(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		pack := proto.PackRef{Kind: proto.PackNumber, Value: rapid.Uint32Range(1, ^uint32(0)).Draw(t, "number")}
 		if rapid.Bool().Draw(t, "useCrc") {
-			pack = proto.PackRef{Kind: proto.PackCrc32, Value: rapid.Uint32().Draw(t, "crc")}
+			pack = proto.PackRef{Kind: proto.PackCRC32, Value: rapid.Uint32().Draw(t, "crc")}
 		}
-		style := proto.XdccStyle{}
+		style := proto.XDCCStyle{}
 		if rapid.Bool().Draw(t, "lower") {
-			style.Case = proto.XdccLower
+			style.Case = proto.XDCCLower
 		}
 		if rapid.Bool().Draw(t, "get") {
-			style.Verb = proto.XdccVerbGet
+			style.Verb = proto.XDCCVerbGet
 		}
 		if rapid.Bool().Draw(t, "bare") {
-			style.PackForm = proto.XdccPackBare
+			style.PackForm = proto.XDCCPackBare
 		}
-		line, err := proto.XdccCommand{Kind: proto.XdccSend, Pack: pack}.ToLine(bot, style, proto.DefaultLineBudget())
+		line, err := proto.XDCCCommand{Kind: proto.XDCCSend, Pack: pack}.ToLine(bot, style, proto.DefaultLineBudget())
 		if err != nil {
 			t.Fatal(err)
 		}
-		parsed, err := proto.ParseIrcMessage(line.Bytes())
+		parsed, err := proto.ParseIRCMessage(line.Bytes())
 		if err != nil || string(parsed.Command()) != "PRIVMSG" || parsed.NumParams() != 2 {
 			t.Fatal(err)
 		}
-		if _, ok, _ := proto.ExtractCtcp(&parsed); ok {
+		if _, ok, _ := proto.ExtractCTCP(&parsed); ok {
 			t.Fatal("request read as CTCP")
 		}
 	})

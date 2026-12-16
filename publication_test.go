@@ -160,7 +160,7 @@ func TestPublicationNeverResolvable(t *testing.T) {
 		t.Fatal("shutdown committed an unknown publication")
 	}
 	// The next startup settles it from the disk.
-	irc, _ := link.New(link.LinkConfig{})
+	irc, _ := link.New(link.Config{})
 	cfg := r.cfg
 	cfg.Link, cfg.failpoints = irc, nil
 	c2, err := NewClient(context.Background(), cfg)

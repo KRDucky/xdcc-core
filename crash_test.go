@@ -43,8 +43,8 @@ const (
 var crashContent = sim.Seeded(80, 1<<20)
 
 // crashConfig is the client configuration both processes use.
-func crashConfig(t *testing.T, dir string) (Config, link.HostLink) {
-	irc, host := link.New(link.LinkConfig{})
+func crashConfig(t *testing.T, dir string) (Config, link.Host) {
+	irc, host := link.New(link.Config{})
 	return Config{
 		Link: irc, Network: "sim", DownloadDir: dir,
 		Security: SecurityPolicy{Net: loopbackPolicy(t)},

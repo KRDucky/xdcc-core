@@ -242,7 +242,7 @@ func TestCancelInEachState(t *testing.T) {
 			client := r.c
 			if !c.pump {
 				// A link the host never makes ready.
-				irc, _ := link.New(link.LinkConfig{})
+				irc, _ := link.New(link.Config{})
 				cfg := r.cfg
 				cfg.Link, cfg.DownloadDir = irc, testDir(t)
 				var err error
@@ -319,8 +319,8 @@ func TestCancelAndDiscard(t *testing.T) {
 	}
 }
 
-// LT-8: LinkDown during negotiation fails the attempt with LinkLost and the
-// retry succeeds; LinkDown during Data lets the transfer finish. LT-7: no
+// LT-8: EventDown during negotiation fails the attempt with LinkLost and the
+// retry succeeds; EventDown during Data lets the transfer finish. LT-7: no
 // XDCC SEND crosses a reconnect.
 func TestLinkDown(t *testing.T) {
 	content := sim.Seeded(1, 300_000)

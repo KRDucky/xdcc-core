@@ -166,9 +166,9 @@ type IntegrityLevel uint8
 
 const (
 	IntegritySizeOnly IntegrityLevel = iota
-	IntegrityCrc32Filename
-	IntegrityMd5BotSupplied
-	IntegritySha256HostSupplied
+	IntegrityCRC32Filename
+	IntegrityMD5BotSupplied
+	IntegritySHA256HostSupplied
 	integrityCount
 )
 

@@ -150,7 +150,7 @@ func TestHashMismatchNeverPublishes(t *testing.T) {
 	}
 	ok := wait(t, newRig(t, sim.BotConfig{Profile: sim.IrofferLike}).request(1,
 		func(p PackRequest) PackRequest { return p.WithExpectedSHA256(content.SHA256()) }), 30*time.Second)
-	if ok.Kind != TerminalCompleted || ok.Completed.Integrity != IntegritySha256HostSupplied {
+	if ok.Kind != TerminalCompleted || ok.Completed.Integrity != IntegritySHA256HostSupplied {
 		t.Fatalf("%+v %v", ok, ok.Err())
 	}
 }

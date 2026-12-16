@@ -38,15 +38,36 @@ type Timeouts struct {
 // attempt fails with KindTooSlow, which is retried like a stall. Zero
 // BytesPerSec, the default, disables it; zero Window means 60 s.
 type MinRate struct {
-	BytesPerSec uint64
-	Window      time.Duration
+	BytesPerSec uint64        // the minimum average rate; 0 turns the check off
+	Window      time.Duration // the averaging window, default 60 s
 }
 
-// RetryPolicy is the §7.8 retry engine's configuration.
-type RetryPolicy = machine.RetryPolicy
+// RetryPolicy is how failed attempts are retried (ARCHITECTURE.md §7.8).
+// Delays use full jitter: each is a random duration up to the computed one.
+// The zero value means DefaultRetryPolicy; to turn retries off, set
+// Config.NoRetry.
+type RetryPolicy struct {
+	Base        time.Duration // first delay before jitter, doubled for each failure
+	Cap         time.Duration // largest delay before jitter
+	MaxAttempts uint32        // failed attempts allowed before the failure is final
+	// ProgressReset is the number of new bytes an attempt must write for the
+	// failure count to start again. Resumed overlap bytes never count, so a
+	// sender that delivers only the overlap makes no progress.
+	ProgressReset uint64
+	// AfterDelayBase is the first delay for RetryAfterDelay failures, such as
+	// a full queue.
+	AfterDelayBase time.Duration
+	// BotBudget bounds the automatic retries of all transfers from one bot
+	// within BotWindow (SECURITY.md T19). Once it is spent, a retryable
+	// failure is final. 0 turns the budget off.
+	BotBudget uint32
+	// BotWindow is the budget's window; 0 means 1 h.
+	BotWindow time.Duration
+}
 
-// DefaultRetryPolicy is 30 s doubling to 10 min with full jitter, 5 attempts.
-func DefaultRetryPolicy() RetryPolicy { return machine.DefaultRetryPolicy() }
+// DefaultRetryPolicy is 30 s doubling to 10 min with full jitter, 5 attempts,
+// 10 min after a full queue, and 20 retries per bot per hour.
+func DefaultRetryPolicy() RetryPolicy { return RetryPolicy(machine.DefaultRetryPolicy()) }
 
 // SecurityPolicy is what offers the client accepts (SECURITY.md).
 type SecurityPolicy struct {
@@ -73,11 +94,15 @@ type SecurityPolicy struct {
 // DefaultSecurityPolicy is the strict default.
 func DefaultSecurityPolicy() SecurityPolicy { return SecurityPolicy{} }
 
-// Config configures a Client. The built-in IRC client is M10; until then
-// Link is required.
+// Config configures a Client. Link and DownloadDir are required; every
+// other field has a documented default, and its zero value selects it.
+// Write Config literals with field names: fields may be added in a minor
+// release (docs/VERSIONING.md).
 type Config struct {
-	// Link is the library end of an IRC link (package link).
-	Link *link.IrcLink
+	// Link is the library end of an IRC link (package link), whose host
+	// end is driven by the host's own IRC connection or by the built-in
+	// client. A link serves one Client.
+	Link *link.Link
 	// Network names the IRC network in sidecars, so a partial is only
 	// resumed from the same network.
 	Network string
@@ -86,9 +111,14 @@ type Config struct {
 	// FileMode is the final file permission, default 0640.
 	FileMode os.FileMode
 
+	// Security is what offers the client accepts, default
+	// DefaultSecurityPolicy.
 	Security SecurityPolicy
+	// Timeouts are the transfer timers. Zero fields take their defaults.
 	Timeouts Timeouts
-	Retry    RetryPolicy // zero value means DefaultRetryPolicy
+	// Retry configures automatic retries. The zero value means
+	// DefaultRetryPolicy.
+	Retry RetryPolicy
 	// NoRetry disables retries: every failure is terminal.
 	NoRetry bool
 	// MinRate is the optional minimum rate, off by default.
@@ -104,10 +134,12 @@ type Config struct {
 	// request.
 	Ack AckPolicy
 
-	// XdccStyle is how XDCC requests are written, default "XDCC SEND #n".
-	XdccStyle proto.XdccStyle
+	// XDCCStyle is how XDCC requests are written, default "XDCC SEND #n".
+	XDCCStyle proto.XDCCStyle
 
-	// Limits caps concurrency. Zero fields take policy.DefaultLimits.
+	// MaxConcurrentTransfers caps the transfers that hold a slot at once.
+	// Zero means policy.DefaultLimitsConfig().MaxConcurrentTransfers; above
+	// policy.MaxConcurrentTransfers, NewClient fails.
 	MaxConcurrentTransfers int
 
 	// OfferRate limits the repeat offers a requested bot may send for a
@@ -180,8 +212,8 @@ func rateBytes(perSec uint64, window time.Duration) uint64 {
 
 func (c *Config) withDefaults() (Config, error) {
 	out := *c
-	if out.Link == nil {
-		return out, errors.New("xdcc: Config.Link is required until the built-in client (M10)")
+	if libraryEnd(out.Link) == nil {
+		return out, errors.New("xdcc: Config.Link is required, from link.New")
 	}
 	if out.DownloadDir == "" {
 		return out, errors.New("xdcc: Config.DownloadDir is required")

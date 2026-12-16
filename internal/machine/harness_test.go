@@ -332,7 +332,7 @@ func (w *world) verifyResult() Input {
 	case !w.digest:
 		in.Digest = DigestNone
 	case bytes.Equal(w.disk, w.src):
-		in.Digest, in.Integrity = DigestMatch, IntegritySha256HostSupplied
+		in.Digest, in.Integrity = DigestMatch, IntegritySHA256HostSupplied
 	default:
 		in.Digest = DigestMismatch
 	}
@@ -458,7 +458,7 @@ func (w *world) transfer(maxAttempts uint32) (Outcome, uint32) {
 func (w *world) checkCompleted(o Outcome) {
 	w.t.Helper()
 	honest := !w.tainted && !w.bitrot
-	if (honest || o.Integrity == IntegritySha256HostSupplied) && !bytes.Equal(w.disk, w.src) {
+	if (honest || o.Integrity == IntegritySHA256HostSupplied) && !bytes.Equal(w.disk, w.src) {
 		t := w.t
 		t.Fatalf("Completed (integrity %v, tainted %v) with bytes that differ from the source", o.Integrity, w.tainted)
 	}

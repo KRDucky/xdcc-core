@@ -76,7 +76,7 @@ var columns = []column{
 	{"checkpoint skipped", func(*world) Input { return Input{Kind: InCheckpointDone, Checkpoint: CheckpointSkipped} }},
 	{"checkpoint sync failed", func(*world) Input { return Input{Kind: InCheckpointDone, Checkpoint: CheckpointSyncFailed} }},
 	{"verify ok", func(w *world) Input {
-		return Input{Kind: InVerifyDone, OK: true, Length: w.z(), Digest: DigestMatch, Integrity: IntegritySha256HostSupplied}
+		return Input{Kind: InVerifyDone, OK: true, Length: w.z(), Digest: DigestMatch, Integrity: IntegritySHA256HostSupplied}
 	}},
 	{"verify short", func(w *world) Input {
 		return Input{Kind: InVerifyDone, OK: true, Length: w.z() - 1, Digest: DigestMatch}

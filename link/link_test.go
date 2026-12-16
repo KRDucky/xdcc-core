@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KRDucky/xdcc-core/internal/linkside"
 	"github.com/KRDucky/xdcc-core/proto"
 )
 
@@ -73,27 +74,27 @@ func TestInboundLine(t *testing.T) {
 
 // LT-5: FIFO in each direction.
 func TestFIFO(t *testing.T) {
-	l, h := New(LinkConfig{InboundCapacity: 4, OutboundCapacity: 4})
+	l, h := New(Config{InboundCapacity: 4, OutboundCapacity: 4})
 	ctx := context.Background()
 	go func() {
 		for i := range 1000 {
-			h.Inbound.Deliver(ctx, LinkEvent{Kind: LinkLine, Epoch: LinkEpoch(i)})
+			h.Inbound.Deliver(ctx, Event{Kind: EventLine, Epoch: Epoch(i)})
 		}
 	}()
 	go func() {
 		for i := range 1000 {
-			l.Outbound() <- OutboundItem{Epoch: LinkEpoch(i)}
+			l.core.Outbound() <- OutboundItem{Epoch: Epoch(i)}
 		}
-		l.Close()
+		l.core.Close()
 	}()
 	for i := range 1000 {
-		if ev := <-l.Events(); ev.Epoch != LinkEpoch(i) {
+		if ev := <-l.core.Events(); ev.Epoch != Epoch(i) {
 			t.Fatalf("inbound %d got %d", i, ev.Epoch)
 		}
 	}
 	i := 0
 	for it := range h.Outbound.C() {
-		if it.Epoch != LinkEpoch(i) {
+		if it.Epoch != Epoch(i) {
 			t.Fatalf("outbound %d got %d", i, it.Epoch)
 		}
 		i++
@@ -107,20 +108,20 @@ func TestFIFO(t *testing.T) {
 // no reader does not stop inbound delivery, and a pending inbound read does
 // not stop outbound sends.
 func TestIndependentDirections(t *testing.T) {
-	l, h := New(LinkConfig{InboundCapacity: 2, OutboundCapacity: 2})
-	l.Outbound() <- OutboundItem{}
-	l.Outbound() <- OutboundItem{} // full, nobody reading
+	l, h := New(Config{InboundCapacity: 2, OutboundCapacity: 2})
+	l.core.Outbound() <- OutboundItem{}
+	l.core.Outbound() <- OutboundItem{} // full, nobody reading
 	for i := range 10 {
-		if err := h.Inbound.Deliver(context.Background(), LinkEvent{Epoch: LinkEpoch(i)}); err != nil {
+		if err := h.Inbound.Deliver(context.Background(), Event{Epoch: Epoch(i)}); err != nil {
 			t.Fatal(err)
 		}
-		<-l.Events()
+		<-l.core.Events()
 	}
-	got := make(chan LinkEvent)
-	go func() { got <- <-l.Events() }() // pending inbound read
+	got := make(chan Event)
+	go func() { got <- <-l.core.Events() }() // pending inbound read
 	<-h.Outbound.C()
-	l.Outbound() <- OutboundItem{}
-	h.Inbound.Deliver(context.Background(), LinkEvent{Epoch: 99})
+	l.core.Outbound() <- OutboundItem{}
+	h.Inbound.Deliver(context.Background(), Event{Epoch: 99})
 	if ev := <-got; ev.Epoch != 99 {
 		t.Fatal(ev)
 	}
@@ -128,67 +129,67 @@ func TestIndependentDirections(t *testing.T) {
 
 // LT-6 in part: TryDeliver returns ErrFull and never waits.
 func TestTryDeliver(t *testing.T) {
-	l, h := New(LinkConfig{InboundCapacity: 1})
-	if err := h.Inbound.TryDeliver(LinkEvent{}); err != nil {
+	l, h := New(Config{InboundCapacity: 1})
+	if err := h.Inbound.TryDeliver(Event{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Inbound.TryDeliver(LinkEvent{}); !errors.Is(err, ErrFull) {
+	if err := h.Inbound.TryDeliver(Event{}); !errors.Is(err, ErrFull) {
 		t.Fatal(err)
 	}
-	<-l.Events()
-	l.Close()
-	if err := h.Inbound.TryDeliver(LinkEvent{}); !errors.Is(err, ErrLinkClosed) {
+	<-l.core.Events()
+	l.core.Close()
+	if err := h.Inbound.TryDeliver(Event{}); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
 	}
 }
 
 // Deliver gives up on ctx or close, and then the event was not delivered.
 func TestDeliverCancellation(t *testing.T) {
-	l, h := New(LinkConfig{InboundCapacity: 1})
-	h.Inbound.TryDeliver(LinkEvent{Epoch: 1})
+	l, h := New(Config{InboundCapacity: 1})
+	h.Inbound.TryDeliver(Event{Epoch: 1})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := h.Inbound.Deliver(ctx, LinkEvent{Epoch: 2}); !errors.Is(err, context.DeadlineExceeded) {
+	if err := h.Inbound.Deliver(ctx, Event{Epoch: 2}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	done := make(chan error)
-	go func() { done <- h.Inbound.Deliver(context.Background(), LinkEvent{Epoch: 3}) }()
+	go func() { done <- h.Inbound.Deliver(context.Background(), Event{Epoch: 3}) }()
 	time.Sleep(10 * time.Millisecond)
-	l.Close()
-	if err := <-done; !errors.Is(err, ErrLinkClosed) {
+	l.core.Close()
+	if err := <-done; !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
 	}
-	if ev := <-l.Events(); ev.Epoch != 1 {
+	if ev := <-l.core.Events(); ev.Epoch != 1 {
 		t.Fatal("an abandoned delivery reached the library")
 	}
 	select {
-	case ev := <-l.Events():
+	case ev := <-l.core.Events():
 		t.Fatalf("unexpected %v", ev)
 	default:
 	}
 }
 
 func TestHostClose(t *testing.T) {
-	l, h := New(LinkConfig{})
+	l, h := New(Config{})
 	h.Inbound.Close()
 	h.Inbound.Close()
 	select {
-	case <-l.HostClosed():
+	case <-l.core.HostClosed():
 	default:
 		t.Fatal("HostClosed")
 	}
-	if err := h.Inbound.Deliver(context.Background(), LinkEvent{}); !errors.Is(err, ErrLinkClosed) {
+	if err := h.Inbound.Deliver(context.Background(), Event{}); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
 	}
 	h.Outbound.Close()
 	h.Outbound.Close()
 	select {
-	case <-l.ReaderClosed():
+	case <-l.core.ReaderClosed():
 	default:
 		t.Fatal("ReaderClosed")
 	}
-	l.Close()
-	l.Close()
+	l.core.Close()
+	l.core.Close()
 	if _, ok := <-h.Outbound.C(); ok {
 		t.Fatal("outbound not closed")
 	}
@@ -197,13 +198,13 @@ func TestHostClose(t *testing.T) {
 // LT-3: a receive from C() that loses a select consumes nothing, 10,000
 // times over.
 func TestReceiveCancelledInSelect(t *testing.T) {
-	l, h := New(LinkConfig{OutboundCapacity: 64})
+	l, h := New(Config{OutboundCapacity: 64})
 	const n = 10000
 	go func() {
 		for i := range n {
-			l.Outbound() <- OutboundItem{Epoch: LinkEpoch(i)}
+			l.core.Outbound() <- OutboundItem{Epoch: Epoch(i)}
 		}
-		l.Close()
+		l.core.Close()
 	}()
 	other := make(chan struct{}, 1)
 	next := 0
@@ -214,7 +215,7 @@ func TestReceiveCancelledInSelect(t *testing.T) {
 			if !ok {
 				t.Fatalf("closed at %d", next)
 			}
-			if it.Epoch != LinkEpoch(next) {
+			if it.Epoch != Epoch(next) {
 				t.Fatalf("got %d, want %d", it.Epoch, next)
 			}
 			next++
@@ -225,8 +226,8 @@ func TestReceiveCancelledInSelect(t *testing.T) {
 }
 
 func TestClaimAndConcurrentDelivery(t *testing.T) {
-	l, h := New(LinkConfig{})
-	if !l.Claim() || l.Claim() {
+	l, h := New(Config{})
+	if !l.core.Claim() || l.core.Claim() {
 		t.Fatal("claim")
 	}
 	var wg sync.WaitGroup
@@ -235,12 +236,12 @@ func TestClaimAndConcurrentDelivery(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 100 {
-				h.Inbound.Deliver(context.Background(), LinkEvent{Epoch: LinkEpoch(g)})
+				h.Inbound.Deliver(context.Background(), Event{Epoch: Epoch(g)})
 			}
 		}()
 	}
 	for range 800 {
-		<-l.Events()
+		<-l.core.Events()
 	}
 	wg.Wait()
 	_ = outLine(t, "PRIVMSG a :b")
@@ -260,7 +261,7 @@ func TestNames(t *testing.T) {
 	for k := range inboundLineErrorKindCount + 1 {
 		_ = k.String()
 	}
-	if LinkLine.String() != "Line" || ClassBestEffort.String() != "BestEffort" {
+	if EventLine.String() != "Line" || ClassBestEffort.String() != "BestEffort" {
 		t.Fatal("names")
 	}
 }
@@ -268,20 +269,37 @@ func TestNames(t *testing.T) {
 // A host may reuse its buffers once Deliver or TryDeliver returns: the nick
 // slices of a delivered event are the link's own copies.
 func TestDeliveredNicksAreCopied(t *testing.T) {
-	l, host := New(LinkConfig{})
+	l, host := New(Config{})
 	own, nick := []byte("me"), []byte("you")
-	if err := host.Inbound.Deliver(context.Background(), LinkEvent{Kind: LinkReady, OwnNick: own}); err != nil {
+	if err := host.Inbound.Deliver(context.Background(), Event{Kind: EventReady, OwnNick: own}); err != nil {
 		t.Fatal(err)
 	}
-	if err := host.Inbound.TryDeliver(LinkEvent{Kind: LinkNickChanged, Nick: nick}); err != nil {
+	if err := host.Inbound.TryDeliver(Event{Kind: EventNickChanged, Nick: nick}); err != nil {
 		t.Fatal(err)
 	}
 	copy(own, "XX")
 	copy(nick, "XXX")
-	if ev := <-l.Events(); string(ev.OwnNick) != "me" {
+	if ev := <-l.core.Events(); string(ev.OwnNick) != "me" {
 		t.Fatalf("OwnNick %q after the host reused its buffer", ev.OwnNick)
 	}
-	if ev := <-l.Events(); string(ev.Nick) != "you" {
+	if ev := <-l.core.Events(); string(ev.Nick) != "you" {
 		t.Fatalf("Nick %q after the host reused its buffer", ev.Nick)
+	}
+}
+
+// The library side is reachable only through internal/linkside, and only
+// for a link made by New.
+func TestLibrarySideOf(t *testing.T) {
+	l, _ := New(Config{})
+	if linkside.Of[Event, OutboundItem](l) != l.core {
+		t.Fatal("Of does not return the link's core")
+	}
+	for _, x := range []any{&Link{}, (*Link)(nil), nil, "link"} {
+		if linkside.Of[Event, OutboundItem](x) != nil {
+			t.Fatalf("Of(%#v) is not nil", x)
+		}
+	}
+	if linkside.Of[Event, int](l) != nil {
+		t.Fatal("Of with other type parameters is not nil")
 	}
 }

@@ -24,10 +24,10 @@ const (
 	StatePublicationUnknown                    // publication could not be established (§6)
 	StateRetryWait                             // waiting before the next attempt
 	StateAwaitingDecision                      // waiting for the host's resume decision
-	StateCompleted
-	StateFailed
-	StateCancelled
-	StateEndedUnverified // an offer without a size ended; see Unverified
+	StateCompleted                             // terminal: the file is published; see Completed
+	StateFailed                                // terminal: see TransferError
+	StateCancelled                             // terminal: Cancel or Shutdown stopped it
+	StateEndedUnverified                       // an offer without a size ended; see Unverified
 	publicStateCount
 )
 
@@ -37,6 +37,7 @@ var publicStateNames = [...]string{
 	"awaiting decision", "completed", "failed", "cancelled", "ended unverified",
 }
 
+// String returns the state's name, for logs and diagnostics.
 func (s PublicState) String() string {
 	if s < publicStateCount {
 		return publicStateNames[s]
@@ -81,18 +82,18 @@ func publicState(s machine.State) PublicState {
 
 // Progress is a transfer's byte counts (§7.6).
 type Progress struct {
-	Position        uint64 // max(E, A), never moves backwards within an attempt
-	Size            uint64 // 0 for an offer without a size
-	OverlapVerified uint64 // V
-	NewBytes        uint64 // W
+	Position        uint64 // bytes known to be in the file, max(E, A); never moves backwards within an attempt
+	Size            uint64 // the offered size; 0 for an offer without a size
+	OverlapVerified uint64 // resumed bytes re-read and found equal (V)
+	NewBytes        uint64 // bytes written by this attempt beyond the resume point (W)
 }
 
 // Status is a transfer's latest state.
 type Status struct {
-	State    PublicState
-	Attempt  uint32
-	Name     string // the final name, once known
-	Progress Progress
+	State    PublicState // where the transfer is
+	Attempt  uint32      // the current attempt, from 1; 0 before the first
+	Name     string      // the final name, once known
+	Progress Progress    // the byte counts of the current attempt
 	// Decision is the partial a pending resume decision is about, while
 	// State is StateAwaitingDecision (ResumeAsk).
 	Decision PartialInfo

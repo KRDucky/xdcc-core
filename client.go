@@ -18,7 +18,9 @@ import (
 	"github.com/KRDucky/xdcc-core/proto"
 )
 
-// Client downloads packs over one IRC link into one directory.
+// Client downloads packs over one IRC link into one directory. It is safe
+// for concurrent use. Shutdown stops it; Request and Shutdown called
+// afterwards return ErrClientClosed.
 type Client struct {
 	cfg    Config
 	params machine.Params
@@ -39,7 +41,7 @@ type Client struct {
 	doneFIFO []TransferID
 	bots     map[string]*botGate
 	budget   *botBudget // per-bot retries (§7.8)
-	recovery RecoveryReport
+	recovery store.RecoveryReport
 
 	// Storage workers begun and not yet exited, so that a record handed
 	// off after the reconciler stopped is still closed (§6, "Shutdown").
@@ -50,8 +52,14 @@ type Client struct {
 
 // NewClient opens the download directory, runs finalisation recovery
 // (§7.10), and starts the session on cfg.Link. A partial held as
-// PublicationUnknown does not fail NewClient.
+// PublicationUnknown does not fail NewClient. ctx bounds only this call,
+// as with Request: one that has already ended returns its error before
+// anything is opened, recovery once begun is not interrupted, and the
+// Client is not tied to ctx; Shutdown stops it.
 func NewClient(ctx context.Context, cfg Config) (*Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cfg, err := cfg.withDefaults()
 	if err != nil {
 		return nil, err
@@ -74,7 +82,8 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	// Claim last: a claim cannot be undone, so nothing after it may fail,
 	// or the host could not retry with the same link.
-	if !cfg.Link.Claim() {
+	lc := libraryEnd(cfg.Link)
+	if !lc.Claim() {
 		st.Close()
 		return nil, errors.New("xdcc: the link already belongs to a client")
 	}
@@ -83,7 +92,7 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		params:  cfg.params(),
 		store:   st,
 		net:     np,
-		sess:    newSession(cfg.Link),
+		sess:    newSession(lc),
 		slots:   make(chan struct{}, cfg.MaxConcurrentTransfers),
 		hard:    make(chan struct{}),
 		handoff: make(chan *store.Record, cfg.MaxConcurrentTransfers),
@@ -123,7 +132,7 @@ func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error
 		return nil, &TransferError{Kind: KindPolicyRefused, op: "ack policy", err: err}
 	}
 	if len(req.fileName) > 0 {
-		if _, err := policy.SafeNameFromBytes(req.fileName); err != nil {
+		if _, err := policy.SafeNameFromBytes([]byte(req.fileName)); err != nil {
 			return nil, &TransferError{Kind: KindPolicyRefused, op: "file name", err: err}
 		}
 	}
@@ -272,9 +281,14 @@ func (c *Client) Partials(ctx context.Context) ([]PartialInfo, error) {
 func (c *Client) RecoveryReport() RecoveryReport {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	rep := c.recovery
-	rep.Entries = slices.Clone(rep.Entries)
-	return rep
+	return recoveryReport(c.recovery)
+}
+
+// recoveryEntries returns a copy of the store's recovery entries.
+func (c *Client) recoveryEntries() []store.RecoveryEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.recovery.Entries)
 }
 
 // ReconcileUnresolved gives each dormant reconciliation record one more

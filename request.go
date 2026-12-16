@@ -11,7 +11,7 @@ import (
 type PackRequest struct {
 	bot         proto.BotNick
 	pack        proto.PackRef
-	fileName    []byte
+	fileName    string
 	sha256      *[32]byte
 	size        uint64
 	hasSize     bool
@@ -28,10 +28,12 @@ func NewPackRequest(bot proto.BotNick, pack proto.PackRef) PackRequest {
 	return PackRequest{bot: bot, pack: pack}
 }
 
-// WithFileName sets the final name, sanitised at Request. Without one, the
-// name comes from the bot's offer.
-func (r PackRequest) WithFileName(name []byte) PackRequest {
-	r.fileName = append([]byte(nil), name...)
+// WithFileName sets the final name. Request sanitises it as it does a name
+// from an offer (policy.SafeNameFromBytes) and refuses a name that cannot be
+// made safe with KindPolicyRefused. Without one, or with "", the name comes
+// from the bot's offer.
+func (r PackRequest) WithFileName(name string) PackRequest {
+	r.fileName = name
 	return r
 }
 
@@ -42,7 +44,8 @@ func (r PackRequest) WithExpectedSHA256(digest [32]byte) PackRequest {
 	return r
 }
 
-// WithExpectedSize refuses an offer of any other size.
+// WithExpectedSize refuses an offer of any other size, or without one,
+// with KindSizeChanged.
 func (r PackRequest) WithExpectedSize(size uint64) PackRequest {
 	r.size, r.hasSize = size, true
 	return r

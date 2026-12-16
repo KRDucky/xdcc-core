@@ -61,7 +61,7 @@ Removing either close alone was not caught: each path has two, by design, and ei
 | Port exhaustion | `KindListenFailed`, retried like other resumable failures | A port is often free again after a short wait. Reported apart from `ConnectFailed`, so hosts can tell their own network from the bot's. |
 | Events | `EventListening` and `EventSourceMismatch`, not the sketched `EventWarning` | `EventWarning` was never implemented in M6. Typed events are easier to handle than a warning enum. Open for the owner's API review. |
 | IPv6 zones in the source check | Ignored, except that a listener bound to a scoped address requires its own interface | The zone is a local interface, not part of the peer's address, and an offer's address parsed from the wire never has one. Comparing with it refused every link-local peer. |
-| Reply encoder | `proto.EncodePassiveReply`, not a `DccMessage` kind | Parse and encode round-trip for every `DccMessage`. The parser refuses this shape (D16), and only a sender reads it. |
+| Reply encoder | `proto.EncodePassiveReply`, not a `DCCMessage` kind | Parse and encode round-trip for every `DCCMessage`. The parser refuses this shape (D16), and only a sender reads it. |
 
 ## Review fixes
 

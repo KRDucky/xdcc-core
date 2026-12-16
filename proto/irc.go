@@ -4,65 +4,65 @@ package proto
 
 import "iter"
 
-// IrcErrorKind says why a line is not a message.
-type IrcErrorKind uint8
+// IRCErrorKind says why a line is not a message.
+type IRCErrorKind uint8
 
 const (
-	// IrcForbiddenByte: the line contains CR, LF, or NUL.
-	IrcForbiddenByte IrcErrorKind = iota
-	// IrcTagsTooLong: the tag section exceeds MaxTagSectionLen.
-	IrcTagsTooLong
-	// IrcMessageTooLong: the part after the tags exceeds MaxMessageLen.
-	IrcMessageTooLong
-	// IrcEmptyPrefix: a ':' was not followed by a source.
-	IrcEmptyPrefix
-	// IrcMissingCommand: there is no command.
-	IrcMissingCommand
-	// IrcBadCommand: the command is not letters or exactly three digits.
-	IrcBadCommand
+	// IRCForbiddenByte: the line contains CR, LF, or NUL.
+	IRCForbiddenByte IRCErrorKind = iota
+	// IRCTagsTooLong: the tag section exceeds MaxTagSectionLen.
+	IRCTagsTooLong
+	// IRCMessageTooLong: the part after the tags exceeds MaxMessageLen.
+	IRCMessageTooLong
+	// IRCEmptyPrefix: a ':' was not followed by a source.
+	IRCEmptyPrefix
+	// IRCMissingCommand: there is no command.
+	IRCMissingCommand
+	// IRCBadCommand: the command is not letters or exactly three digits.
+	IRCBadCommand
 )
 
 // String returns the kind's name, as in the Rust implementation.
-func (k IrcErrorKind) String() string {
+func (k IRCErrorKind) String() string {
 	switch k {
-	case IrcForbiddenByte:
+	case IRCForbiddenByte:
 		return "ForbiddenByte"
-	case IrcTagsTooLong:
+	case IRCTagsTooLong:
 		return "TagsTooLong"
-	case IrcMessageTooLong:
+	case IRCMessageTooLong:
 		return "MessageTooLong"
-	case IrcEmptyPrefix:
+	case IRCEmptyPrefix:
 		return "EmptyPrefix"
-	case IrcMissingCommand:
+	case IRCMissingCommand:
 		return "MissingCommand"
-	case IrcBadCommand:
+	case IRCBadCommand:
 		return "BadCommand"
 	default:
 		return "Invalid"
 	}
 }
 
-// IrcError reports why a line is not a message. Use errors.As with a
-// *IrcError target. Returned errors are shared values and must not be
+// IRCError reports why a line is not a message. Use errors.As with a
+// *IRCError target. Returned errors are shared values and must not be
 // modified.
-type IrcError struct {
-	Kind IrcErrorKind
+type IRCError struct {
+	Kind IRCErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *IrcError) Error() string {
+func (e *IRCError) Error() string {
 	switch e.Kind {
-	case IrcForbiddenByte:
+	case IRCForbiddenByte:
 		return "line contains CR, LF, or NUL"
-	case IrcTagsTooLong:
+	case IRCTagsTooLong:
 		return "tag section is too long"
-	case IrcMessageTooLong:
+	case IRCMessageTooLong:
 		return "message is too long"
-	case IrcEmptyPrefix:
+	case IRCEmptyPrefix:
 		return "empty message source"
-	case IrcMissingCommand:
+	case IRCMissingCommand:
 		return "message has no command"
-	case IrcBadCommand:
+	case IRCBadCommand:
 		return "invalid command"
 	default:
 		return "invalid IRC message"
@@ -70,10 +70,10 @@ func (e *IrcError) Error() string {
 }
 
 // Static values, so a refused line allocates nothing.
-var ircErrors = [...]IrcError{{IrcForbiddenByte}, {IrcTagsTooLong}, {IrcMessageTooLong},
-	{IrcEmptyPrefix}, {IrcMissingCommand}, {IrcBadCommand}}
+var ircErrors = [...]IRCError{{IRCForbiddenByte}, {IRCTagsTooLong}, {IRCMessageTooLong},
+	{IRCEmptyPrefix}, {IRCMissingCommand}, {IRCBadCommand}}
 
-func ircError(k IrcErrorKind) error { return &ircErrors[k] }
+func ircError(k IRCErrorKind) error { return &ircErrors[k] }
 
 // Tag is one IRCv3 tag, with its value still escaped as received.
 //
@@ -128,12 +128,12 @@ func (t Tags) All() iter.Seq[Tag] {
 	}
 }
 
-// IrcMessage is one parsed message, without its terminator.
+// IRCMessage is one parsed message, without its terminator.
 //
 // Every byte slice it returns is a subslice of the parsed line. Parsing does
 // not copy, and the caller must not modify the line while the message is in
 // use. The zero value is not a parsed message.
-type IrcMessage struct {
+type IRCMessage struct {
 	tags       []byte
 	hasTags    bool
 	source     []byte
@@ -144,52 +144,52 @@ type IrcMessage struct {
 	messageLen int
 }
 
-// ParseIrcMessage parses a line with no terminator.
+// ParseIRCMessage parses a line with no terminator.
 //
 // The tag and message budgets are independent, so spare tag space cannot
 // lengthen a message. Spaces between fields may repeat. Bytes need not be
-// UTF-8. Errors are *IrcError.
-func ParseIrcMessage(line []byte) (IrcMessage, error) {
+// UTF-8. Errors are *IRCError.
+func ParseIRCMessage(line []byte) (IRCMessage, error) {
 	for _, b := range line {
 		if b == '\r' || b == '\n' || b == 0 {
-			return IrcMessage{}, ircError(IrcForbiddenByte)
+			return IRCMessage{}, ircError(IRCForbiddenByte)
 		}
 	}
-	var m IrcMessage
+	var m IRCMessage
 	message := line
 	if len(line) > 0 && line[0] == '@' {
 		afterAt := line[1:]
 		space := indexByte(afterAt, ' ')
 		if space < 0 {
 			if len(line) > MaxTagSectionLen {
-				return IrcMessage{}, ircError(IrcTagsTooLong)
+				return IRCMessage{}, ircError(IRCTagsTooLong)
 			}
-			return IrcMessage{}, ircError(IrcMissingCommand)
+			return IRCMessage{}, ircError(IRCMissingCommand)
 		}
 		if space+2 > MaxTagSectionLen {
-			return IrcMessage{}, ircError(IrcTagsTooLong)
+			return IRCMessage{}, ircError(IRCTagsTooLong)
 		}
 		m.tags, m.hasTags = afterAt[:space], true
 		message = afterAt[space+1:]
 	}
 	if len(message) > MaxMessageLen {
-		return IrcMessage{}, ircError(IrcMessageTooLong)
+		return IRCMessage{}, ircError(IRCMessageTooLong)
 	}
 	rest := skipSpaces(message)
 	if len(rest) > 0 && rest[0] == ':' {
 		source, after := splitWord(rest[1:])
 		if len(source) == 0 {
-			return IrcMessage{}, ircError(IrcEmptyPrefix)
+			return IRCMessage{}, ircError(IRCEmptyPrefix)
 		}
 		m.source, m.hasSource = source, true
 		rest = skipSpaces(after)
 	}
 	command, after := splitWord(rest)
 	if len(command) == 0 {
-		return IrcMessage{}, ircError(IrcMissingCommand)
+		return IRCMessage{}, ircError(IRCMissingCommand)
 	}
 	if !isCommand(command) {
-		return IrcMessage{}, ircError(IrcBadCommand)
+		return IRCMessage{}, ircError(IRCBadCommand)
 	}
 	m.command = command
 	m.splitParams(after)
@@ -199,13 +199,13 @@ func ParseIrcMessage(line []byte) (IrcMessage, error) {
 
 // Tags returns the tags, in order. Values stay escaped, because no codec here
 // reads them.
-func (m *IrcMessage) Tags() Tags { return Tags{rest: m.tags, more: m.hasTags} }
+func (m *IRCMessage) Tags() Tags { return Tags{rest: m.tags, more: m.hasTags} }
 
 // Source returns the full source, such as "nick!user@host", if present.
-func (m *IrcMessage) Source() ([]byte, bool) { return m.source, m.hasSource }
+func (m *IRCMessage) Source() ([]byte, bool) { return m.source, m.hasSource }
 
 // SourceNick returns the nick or server name part of the source, if present.
-func (m *IrcMessage) SourceNick() ([]byte, bool) {
+func (m *IRCMessage) SourceNick() ([]byte, bool) {
 	if !m.hasSource {
 		return nil, false
 	}
@@ -218,18 +218,18 @@ func (m *IrcMessage) SourceNick() ([]byte, bool) {
 }
 
 // Command returns the command, in the case received.
-func (m *IrcMessage) Command() []byte { return m.command }
+func (m *IRCMessage) Command() []byte { return m.command }
 
 // Params returns the parameters. A trailing parameter is included, without its
 // colon. The returned slice aliases m's storage, so m escapes to the heap if
 // the result does; NumParams and Param avoid that.
-func (m *IrcMessage) Params() [][]byte { return m.params[:m.paramCount] }
+func (m *IRCMessage) Params() [][]byte { return m.params[:m.paramCount] }
 
 // NumParams returns the number of parameters, at most MaxParams.
-func (m *IrcMessage) NumParams() int { return m.paramCount }
+func (m *IRCMessage) NumParams() int { return m.paramCount }
 
 // Param returns parameter i, or nil if there is no such parameter.
-func (m *IrcMessage) Param(i int) []byte {
+func (m *IRCMessage) Param(i int) []byte {
 	if i < 0 || i >= m.paramCount {
 		return nil
 	}
@@ -241,7 +241,7 @@ func (m *IrcMessage) Param(i int) []byte {
 //
 // This is what a server's 512-byte limit acts on, so it is the length to
 // compare with a truncation threshold.
-func (m *IrcMessage) MessageLen() int { return m.messageLen }
+func (m *IRCMessage) MessageLen() int { return m.messageLen }
 
 func indexByte(b []byte, c byte) int {
 	for i, x := range b {
@@ -282,7 +282,7 @@ func isCommand(command []byte) bool {
 	return alpha || digits
 }
 
-func (m *IrcMessage) splitParams(rest []byte) {
+func (m *IRCMessage) splitParams(rest []byte) {
 	count := 0
 	for {
 		rest = skipSpaces(rest)

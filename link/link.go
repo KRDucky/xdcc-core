@@ -6,17 +6,18 @@
 // outbound lines from the other, so reading and writing never block each
 // other.
 //
-// The host owns the IRC socket. It delivers each line as a [LinkEvent]
+// The host owns the IRC socket. It delivers each line as an [Event]
 // through [InboundTx] and writes each [OutboundItem] it reads from
 // [OutboundRx] to the socket, discarding items whose epoch is not current.
-// The library owns the [IrcLink] end, which a Client consumes.
+// The library owns the [Link] end, which a Client consumes; a host only
+// passes it on.
 package link
 
 import (
 	"context"
 	"errors"
-	"sync"
 
+	"github.com/KRDucky/xdcc-core/internal/linkside"
 	"github.com/KRDucky/xdcc-core/proto"
 )
 
@@ -34,44 +35,45 @@ const MaxInboundLineLen = proto.MaxTagSectionLen + 512
 // was not delivered, which is equivalent to a lost IRC message.
 var ErrFull = errors.New("link: inbound queue full")
 
-// ErrLinkClosed reports that the library end is closed, or that the host
+// ErrClosed reports that the library end is closed, or that the host
 // closed its inbound side, so nothing more is accepted.
-var ErrLinkClosed = errors.New("link: closed")
+var ErrClosed = errors.New("link: closed")
 
-// LinkEpoch identifies one IRC connection. The host increments it on each
+// Epoch identifies one IRC connection. The host increments it on each
 // connection.
-type LinkEpoch uint64
+type Epoch uint64
 
-// LinkEventKind says which fields of a [LinkEvent] are set.
-type LinkEventKind uint8
+// EventKind says which fields of an [Event] are set.
+type EventKind uint8
 
 const (
-	// LinkReady: registered and able to send. OwnNick and CaseMapping are set.
-	LinkReady LinkEventKind = iota
-	// LinkLine: one inbound line. Line is set.
-	LinkLine
-	// LinkNickChanged: the host's own nick changed. Nick is set.
-	LinkNickChanged
-	// LinkDown: the connection is gone. Reason is set.
-	LinkDown
+	// EventReady: registered and able to send. OwnNick and CaseMapping are set.
+	EventReady EventKind = iota
+	// EventLine: one inbound line. Line is set.
+	EventLine
+	// EventNickChanged: the host's own nick changed. Nick is set.
+	EventNickChanged
+	// EventDown: the connection is gone. Reason is set.
+	EventDown
 	linkEventKindCount
 )
 
 var linkEventKindNames = [...]string{"Ready", "Line", "NickChanged", "Down"}
 
-func (k LinkEventKind) String() string {
+// String returns the kind's name, for logs and diagnostics.
+func (k EventKind) String() string {
 	if k < linkEventKindCount {
 		return linkEventKindNames[k]
 	}
 	return "unknown link event"
 }
 
-// LinkDownReason says why a connection went down.
-type LinkDownReason uint8
+// DownReason says why a connection went down.
+type DownReason uint8
 
 const (
 	// DownConnectionLost: the socket failed or timed out.
-	DownConnectionLost LinkDownReason = iota
+	DownConnectionLost DownReason = iota
 	// DownServerClosed: the server closed the connection or sent ERROR.
 	DownServerClosed
 	// DownHostRequest: the host disconnected on purpose.
@@ -81,7 +83,8 @@ const (
 
 var linkDownReasonNames = [...]string{"ConnectionLost", "ServerClosed", "HostRequest"}
 
-func (r LinkDownReason) String() string {
+// String returns the reason's name, for logs and diagnostics.
+func (r DownReason) String() string {
 	if r < linkDownReasonCount {
 		return linkDownReasonNames[r]
 	}
@@ -97,16 +100,16 @@ type InboundLine struct {
 
 // InboundLineError is returned by [NewInboundLine].
 type InboundLineError struct {
-	Kind InboundLineErrorKind
+	Kind InboundLineErrorKind // why the line was refused
 }
 
 // InboundLineErrorKind is the reason a line was refused.
 type InboundLineErrorKind uint8
 
 const (
-	InboundLineEmpty InboundLineErrorKind = iota
-	InboundLineTooLong
-	InboundLineForbiddenByte
+	InboundLineEmpty         InboundLineErrorKind = iota // the line has no bytes
+	InboundLineTooLong                                   // the line is over MaxInboundLineLen
+	InboundLineForbiddenByte                             // the line holds CR, LF or NUL
 	inboundLineErrorKindCount
 )
 
@@ -116,6 +119,7 @@ var inboundLineErrorText = [...]string{
 	"inbound line contains CR, LF or NUL",
 }
 
+// String returns the reason as text, which is also the error's text.
 func (k InboundLineErrorKind) String() string {
 	if k < inboundLineErrorKindCount {
 		return inboundLineErrorText[k]
@@ -123,6 +127,7 @@ func (k InboundLineErrorKind) String() string {
 	return "unknown inbound line error"
 }
 
+// Error returns the kind's text.
 func (e *InboundLineError) Error() string { return e.Kind.String() }
 
 // NewInboundLine copies raw, so the host may reuse its buffer.
@@ -147,21 +152,21 @@ func (l InboundLine) Bytes() []byte { return l.line }
 // IsZero reports whether l is the invalid zero value.
 func (l InboundLine) IsZero() bool { return len(l.line) == 0 }
 
-// LinkEvent is one item from the host. Kind says which fields are set.
+// Event is one item from the host. Kind says which fields are set.
 // Deliver and TryDeliver copy OwnNick and Nick, so the host may reuse those
 // buffers once the call returns, as with [NewInboundLine].
-type LinkEvent struct {
-	Kind        LinkEventKind
-	Epoch       LinkEpoch
-	OwnNick     []byte            // LinkReady
-	CaseMapping proto.CaseMapping // LinkReady
-	Line        InboundLine       // LinkLine
-	Nick        []byte            // LinkNickChanged
-	Reason      LinkDownReason    // LinkDown
+type Event struct {
+	Kind        EventKind         // which fields are set
+	Epoch       Epoch             // the connection the event belongs to
+	OwnNick     []byte            // EventReady
+	CaseMapping proto.CaseMapping // EventReady
+	Line        InboundLine       // EventLine
+	Nick        []byte            // EventNickChanged
+	Reason      DownReason        // EventDown
 }
 
 // owned returns ev with its nick slices copied. Line is already immutable.
-func (ev LinkEvent) owned() LinkEvent {
+func (ev Event) owned() Event {
 	if ev.OwnNick != nil {
 		ev.OwnNick = append([]byte(nil), ev.OwnNick...)
 	}
@@ -186,6 +191,7 @@ const (
 
 var lineClassNames = [...]string{"Request", "Reply", "BestEffort"}
 
+// String returns the class's name, for logs and diagnostics.
 func (c LineClass) String() string {
 	if c < lineClassCount {
 		return lineClassNames[c]
@@ -196,46 +202,51 @@ func (c LineClass) String() string {
 // OutboundItem is one line for the host to send. The host discards it unless
 // Epoch is the current connection's.
 type OutboundItem struct {
-	Epoch LinkEpoch
-	Line  proto.OutboundLine
-	Class LineClass
+	Epoch Epoch              // the connection the line was written for
+	Line  proto.OutboundLine // the line, without CRLF
+	Class LineClass          // how the host may treat it under pressure
 }
 
-// LinkConfig sets the channel capacities. Zero means the default.
-type LinkConfig struct {
-	InboundCapacity  int
-	OutboundCapacity int
+// Config sets the channel capacities. Zero means the default.
+type Config struct {
+	InboundCapacity  int // events, default DefaultInboundCapacity
+	OutboundCapacity int // lines, default DefaultOutboundCapacity
 }
 
-// IrcLink is the library end. A Client consumes it; hosts only pass it on.
-type IrcLink struct {
-	in  chan LinkEvent
-	out chan OutboundItem
-
-	libDone     chan struct{} // closed by Close: Deliver returns ErrLinkClosed
-	libOnce     sync.Once
-	hostInDone  chan struct{} // closed by InboundTx.Close
-	hostInOnce  sync.Once
-	hostOutDone chan struct{} // closed by OutboundRx.Close
-	hostOutOnce sync.Once
-	claimed     sync.Once
+// Link is the library end of a link. A host passes it to the Client, in
+// xdcc.Config.Link, and does nothing else with it: it has no methods, and
+// the Client reaches its channels through an internal package. The zero
+// value, and a nil Link, are refused by the Client.
+type Link struct {
+	core *core
 }
 
-// HostLink is the host end. Its two halves can be used from different
-// goroutines.
-type HostLink struct {
-	Inbound  *InboundTx
-	Outbound *OutboundRx
+type core = linkside.Core[Event, OutboundItem]
+
+func init() {
+	linkside.Register(func(l any) any {
+		if l, ok := l.(*Link); ok && l != nil {
+			return l.core
+		}
+		return nil
+	})
+}
+
+// Host is the host end of a link. Its two halves can be used from
+// different goroutines.
+type Host struct {
+	Inbound  *InboundTx  // where the host delivers events
+	Outbound *OutboundRx // where the host reads lines to send
 }
 
 // InboundTx is the host's sending half. It is safe for concurrent use.
-type InboundTx struct{ l *IrcLink }
+type InboundTx struct{ c *core }
 
 // OutboundRx is the host's receiving half.
-type OutboundRx struct{ l *IrcLink }
+type OutboundRx struct{ c *core }
 
-// New creates a link.
-func New(config LinkConfig) (*IrcLink, HostLink) {
+// New creates a link: the library end, for the Client, and the host end.
+func New(config Config) (*Link, Host) {
 	inCap, outCap := config.InboundCapacity, config.OutboundCapacity
 	if inCap <= 0 {
 		inCap = DefaultInboundCapacity
@@ -243,44 +254,38 @@ func New(config LinkConfig) (*IrcLink, HostLink) {
 	if outCap <= 0 {
 		outCap = DefaultOutboundCapacity
 	}
-	l := &IrcLink{
-		in:          make(chan LinkEvent, inCap),
-		out:         make(chan OutboundItem, outCap),
-		libDone:     make(chan struct{}),
-		hostInDone:  make(chan struct{}),
-		hostOutDone: make(chan struct{}),
-	}
-	return l, HostLink{Inbound: &InboundTx{l}, Outbound: &OutboundRx{l}}
+	c := linkside.New[Event, OutboundItem](inCap, outCap)
+	return &Link{core: c}, Host{Inbound: &InboundTx{c}, Outbound: &OutboundRx{c}}
 }
 
 // Deliver waits for capacity, for ctx, or for the link to close. If it
 // returns an error, the event was not delivered and the caller still holds
 // it. Safe for concurrent use.
-func (tx *InboundTx) Deliver(ctx context.Context, ev LinkEvent) error {
+func (tx *InboundTx) Deliver(ctx context.Context, ev Event) error {
 	if err := tx.closed(); err != nil {
 		return err
 	}
 	ev = ev.owned()
 	select {
-	case tx.l.in <- ev:
+	case tx.c.In <- ev:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-tx.l.libDone:
-		return ErrLinkClosed
-	case <-tx.l.hostInDone:
-		return ErrLinkClosed
+	case <-tx.c.LibDone:
+		return ErrClosed
+	case <-tx.c.HostInDone:
+		return ErrClosed
 	}
 }
 
-// TryDeliver never waits. It returns [ErrFull] or [ErrLinkClosed].
-func (tx *InboundTx) TryDeliver(ev LinkEvent) error {
+// TryDeliver never waits. It returns [ErrFull] or [ErrClosed].
+func (tx *InboundTx) TryDeliver(ev Event) error {
 	if err := tx.closed(); err != nil {
 		return err
 	}
 	ev = ev.owned()
 	select {
-	case tx.l.in <- ev:
+	case tx.c.In <- ev:
 		return nil
 	default:
 		return ErrFull
@@ -289,56 +294,23 @@ func (tx *InboundTx) TryDeliver(ev LinkEvent) error {
 
 func (tx *InboundTx) closed() error {
 	select {
-	case <-tx.l.libDone:
-		return ErrLinkClosed
-	case <-tx.l.hostInDone:
-		return ErrLinkClosed
+	case <-tx.c.LibDone:
+		return ErrClosed
+	case <-tx.c.HostInDone:
+		return ErrClosed
 	default:
 		return nil
 	}
 }
 
 // Close reports that the host will deliver nothing more. The library treats
-// it as a permanent LinkDown. Idempotent.
-func (tx *InboundTx) Close() { tx.l.hostInOnce.Do(func() { close(tx.l.hostInDone) }) }
+// it as a permanent EventDown. Idempotent.
+func (tx *InboundTx) Close() { tx.c.CloseHostIn() }
 
 // C returns the outbound channel. The library closes it after its last item,
 // so a range over it ends when the Client shuts down.
-func (rx *OutboundRx) C() <-chan OutboundItem { return rx.l.out }
+func (rx *OutboundRx) C() <-chan OutboundItem { return rx.c.Out }
 
 // Close reports that the host will read nothing more. The library treats it
-// as a permanent LinkDown. Idempotent.
-func (rx *OutboundRx) Close() { rx.l.hostOutOnce.Do(func() { close(rx.l.hostOutDone) }) }
-
-// The methods below are the library's side, used by the Client that consumed
-// the link. A host has no reason to call them.
-
-// Claim marks the link as consumed. It reports false if it already was, so
-// one link never serves two clients.
-func (l *IrcLink) Claim() bool {
-	ok := false
-	l.claimed.Do(func() { ok = true })
-	return ok
-}
-
-// Events returns the inbound channel. It is never closed; see HostClosed.
-func (l *IrcLink) Events() <-chan LinkEvent { return l.in }
-
-// HostClosed is closed once the host closes its inbound side.
-func (l *IrcLink) HostClosed() <-chan struct{} { return l.hostInDone }
-
-// ReaderClosed is closed once the host stops reading outbound items.
-func (l *IrcLink) ReaderClosed() <-chan struct{} { return l.hostOutDone }
-
-// Outbound returns the outbound channel for the library's single sender.
-func (l *IrcLink) Outbound() chan<- OutboundItem { return l.out }
-
-// Close ends the library side: Deliver returns ErrLinkClosed from now on,
-// and the outbound channel is closed. Only the single outbound sender may
-// call it, after its last send. Idempotent.
-func (l *IrcLink) Close() {
-	l.libOnce.Do(func() {
-		close(l.libDone)
-		close(l.out)
-	})
-}
+// as a permanent EventDown. Idempotent.
+func (rx *OutboundRx) Close() { rx.c.CloseHostOut() }

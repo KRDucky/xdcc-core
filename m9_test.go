@@ -361,7 +361,7 @@ func TestUnknownSize(t *testing.T) {
 				}
 			}
 			p, _ := r.c.Partials(context.Background())
-			if len(p) != 1 || !p[0].Unsized || p[0].Held != HeldNone || p[0].DurableOffset != content.Size() {
+			if len(p) != 1 || !p[0].SizeUnknown || p[0].Held != HeldNone || p[0].DurableOffset != content.Size() {
 				t.Fatalf("partial %+v", p)
 			}
 		})

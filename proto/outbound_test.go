@@ -193,13 +193,13 @@ func TestPrivmsgRefusesControlBytesInText(t *testing.T) {
 }
 
 func TestCtcpBodyMustBeOneDelimitedMessage(t *testing.T) {
-	good, _ := EncodeCtcp([]byte("X"), []byte("y"))
-	line, err := CtcpPrivmsg(bot(t), good, DefaultLineBudget())
+	good, _ := EncodeCTCP([]byte("X"), []byte("y"))
+	line, err := CTCPPrivmsg(bot(t), good, DefaultLineBudget())
 	if err != nil || string(line.Bytes()) != "PRIVMSG Bot :\x01X y\x01" {
 		t.Fatal(err)
 	}
 	for _, body := range []string{"plain", "\x01X", "X\x01", "\x01X\x01Y\x01", "\x01", ""} {
-		if e, _ := outKind(errOf(CtcpPrivmsg(bot(t), []byte(body), DefaultLineBudget()))); e.Kind != OutboundForbiddenByte {
+		if e, _ := outKind(errOf(CTCPPrivmsg(bot(t), []byte(body), DefaultLineBudget()))); e.Kind != OutboundForbiddenByte {
 			t.Fatalf("%q", body)
 		}
 	}

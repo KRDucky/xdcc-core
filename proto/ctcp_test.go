@@ -10,25 +10,25 @@ import (
 
 var short = NewLineContext(50)
 
-func ctcpKind(err error) (CtcpErrorKind, bool) {
-	var e *CtcpError
+func ctcpKind(err error) (CTCPErrorKind, bool) {
+	var e *CTCPError
 	if errors.As(err, &e) {
 		return e.Kind, true
 	}
 	return 0, false
 }
 
-func ctcpEncodeKind(err error) (CtcpEncodeErrorKind, bool) {
-	var e *CtcpEncodeError
+func ctcpEncodeKind(err error) (CTCPEncodeErrorKind, bool) {
+	var e *CTCPEncodeError
 	if errors.As(err, &e) {
 		return e.Kind, true
 	}
 	return 0, false
 }
 
-func mustCtcp(t *testing.T, body string, line LineContext) Ctcp {
+func mustCtcp(t *testing.T, body string, line LineContext) CTCP {
 	t.Helper()
-	c, err := ParseCtcp([]byte(body), line)
+	c, err := ParseCTCP([]byte(body), line)
 	if err != nil {
 		t.Fatalf("%q: %v", body, err)
 	}
@@ -58,7 +58,7 @@ func TestBodyEndsAtTheNextDelimiter(t *testing.T) {
 
 func TestOnlyALeadingDelimiterMakesCtcp(t *testing.T) {
 	for _, body := range []string{"hello \x01DCC SEND a 1 2 3\x01", "", " \x01DCC"} {
-		if k, ok := ctcpKind(errOf(ParseCtcp([]byte(body), short))); !ok || k != CtcpNotCtcp {
+		if k, ok := ctcpKind(errOf(ParseCTCP([]byte(body), short))); !ok || k != CTCPNotCTCP {
 			t.Fatalf("%q", body)
 		}
 	}
@@ -66,7 +66,7 @@ func TestOnlyALeadingDelimiterMakesCtcp(t *testing.T) {
 
 func TestEmptyTagsAreRefused(t *testing.T) {
 	for _, body := range []string{"\x01", "\x01\x01", "\x01 x\x01"} {
-		if k, ok := ctcpKind(errOf(ParseCtcp([]byte(body), short))); !ok || k != CtcpEmptyTag {
+		if k, ok := ctcpKind(errOf(ParseCTCP([]byte(body), short))); !ok || k != CTCPEmptyTag {
 			t.Fatalf("%q", body)
 		}
 	}
@@ -77,7 +77,7 @@ func TestNeitherQuotingLayerIsApplied(t *testing.T) {
 	if string(c.Args()) != "a\\\\b\x10n\\a" {
 		t.Fatalf("%q", c.Args())
 	}
-	body, err := EncodeCtcp([]byte("X"), []byte("a\\\\b\x10n"))
+	body, err := EncodeCTCP([]byte("X"), []byte("a\\\\b\x10n"))
 	if err != nil || string(body) != "\x01X a\\\\b\x10n\x01" {
 		t.Fatalf("%q", body)
 	}
@@ -93,13 +93,13 @@ func TestThresholdIsInclusiveAndConfigurable(t *testing.T) {
 	}
 }
 
-func inbound(t *testing.T, line []byte) InboundCtcp {
+func inbound(t *testing.T, line []byte) InboundCTCP {
 	t.Helper()
-	m, err := ParseIrcMessage(line)
+	m, err := ParseIRCMessage(line)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, ok, err := ExtractCtcp(&m)
+	c, ok, err := ExtractCTCP(&m)
 	if !ok || err != nil {
 		t.Fatalf("%q: %v %v", line, ok, err)
 	}
@@ -108,25 +108,25 @@ func inbound(t *testing.T, line []byte) InboundCtcp {
 
 func TestTagsDoNotCountTowardTheThreshold(t *testing.T) {
 	line := cat([]byte("@"), rep('a', 4000), []byte(" PRIVMSG me :\x01X\x01"))
-	if inbound(t, line).Ctcp.NearLimit() {
+	if inbound(t, line).CTCP.NearLimit() {
 		t.Fatal()
 	}
 }
 
 func TestThePrefixCountsTowardTheThreshold(t *testing.T) {
 	line := cat([]byte(":"), rep('n', 470), []byte(" PRIVMSG me :\x01X"))
-	if !inbound(t, line).Ctcp.NearLimit() {
+	if !inbound(t, line).CTCP.NearLimit() {
 		t.Fatal()
 	}
 }
 
 func TestOversizedAndForbiddenBodiesAreRefused(t *testing.T) {
 	long := cat([]byte{1}, rep('x', MaxMessageLen))
-	if k, _ := ctcpKind(errOf(ParseCtcp(long, short))); k != CtcpTooLong {
+	if k, _ := ctcpKind(errOf(ParseCTCP(long, short))); k != CTCPTooLong {
 		t.Fatal(k)
 	}
 	for _, body := range []string{"\x01A\rb", "\x01A\nb", "\x01A\x00b"} {
-		if k, _ := ctcpKind(errOf(ParseCtcp([]byte(body), short))); k != CtcpForbiddenByte {
+		if k, _ := ctcpKind(errOf(ParseCTCP([]byte(body), short))); k != CTCPForbiddenByte {
 			t.Fatalf("%q", body)
 		}
 	}
@@ -134,26 +134,26 @@ func TestOversizedAndForbiddenBodiesAreRefused(t *testing.T) {
 
 func TestEncoderRefusesInjection(t *testing.T) {
 	for _, tag := range []string{"", "A B"} {
-		if k, ok := ctcpEncodeKind(errOf(EncodeCtcp([]byte(tag), []byte("x")))); !ok || k != CtcpEncodeBadTag {
+		if k, ok := ctcpEncodeKind(errOf(EncodeCTCP([]byte(tag), []byte("x")))); !ok || k != CTCPEncodeBadTag {
 			t.Fatalf("%q", tag)
 		}
 	}
 	for _, bad := range []string{"a\x01b", "a\rb", "a\nb", "a\x00b"} {
-		if k, _ := ctcpEncodeKind(errOf(EncodeCtcp([]byte("X"), []byte(bad)))); k != CtcpEncodeForbiddenByte {
+		if k, _ := ctcpEncodeKind(errOf(EncodeCTCP([]byte("X"), []byte(bad)))); k != CTCPEncodeForbiddenByte {
 			t.Fatalf("%q", bad)
 		}
-		if k, _ := ctcpEncodeKind(errOf(EncodeCtcp([]byte(bad), nil))); k != CtcpEncodeForbiddenByte {
+		if k, _ := ctcpEncodeKind(errOf(EncodeCTCP([]byte(bad), nil))); k != CTCPEncodeForbiddenByte {
 			t.Fatalf("%q", bad)
 		}
 	}
 }
 
 func TestEncoderBoundary(t *testing.T) {
-	body, err := EncodeCtcp([]byte("AB"), rep('x', MaxMessageLen-5))
+	body, err := EncodeCTCP([]byte("AB"), rep('x', MaxMessageLen-5))
 	if err != nil || len(body) != MaxMessageLen {
 		t.Fatal(err)
 	}
-	if k, _ := ctcpEncodeKind(errOf(EncodeCtcp([]byte("AB"), rep('x', MaxMessageLen-4)))); k != CtcpEncodeTooLong {
+	if k, _ := ctcpEncodeKind(errOf(EncodeCTCP([]byte("AB"), rep('x', MaxMessageLen-4)))); k != CTCPEncodeTooLong {
 		t.Fatal(k)
 	}
 }
@@ -161,7 +161,7 @@ func TestEncoderBoundary(t *testing.T) {
 func TestOffersAreEligibleOnlyByPrivmsgToOurNick(t *testing.T) {
 	check := func(line string) bool {
 		c := inbound(t, []byte(line))
-		return c.MayCarryDccOffer([]byte("Me[1]"), CaseMappingRFC1459)
+		return c.MayCarryDCCOffer([]byte("Me[1]"), CaseMappingRFC1459)
 	}
 	if !check(":b!u@h PRIVMSG Me[1] :\x01DCC SEND a 1 2 3\x01") ||
 		!check(":b!u@h privmsg me{1} :\x01DCC SEND a 1 2 3\x01") ||
@@ -175,7 +175,7 @@ func TestOffersAreEligibleOnlyByPrivmsgToOurNick(t *testing.T) {
 func TestInboundIgnoresWhatIsNotCtcp(t *testing.T) {
 	for _, line := range []string{"PING :\x01X\x01", "PRIVMSG me :plain \x01DCC SEND a 1 2 3\x01", "PRIVMSG me", "PRIVMSG"} {
 		m := mustParse(t, line)
-		if _, ok, err := ExtractCtcp(&m); ok || err != nil {
+		if _, ok, err := ExtractCTCP(&m); ok || err != nil {
 			t.Fatalf("%q", line)
 		}
 	}
@@ -183,7 +183,7 @@ func TestInboundIgnoresWhatIsNotCtcp(t *testing.T) {
 
 func TestInboundKeepsSenderAndCarrier(t *testing.T) {
 	c := inbound(t, []byte(":bot!u@h NOTICE me :\x01VERSION x\x01"))
-	if c.Carrier != CtcpCarrierNotice || !c.HasSender || string(c.Sender) != "bot" || string(c.Target) != "me" {
+	if c.Carrier != CTCPCarrierNotice || !c.HasSender || string(c.Sender) != "bot" || string(c.Target) != "me" {
 		t.Fatal(c)
 	}
 }
@@ -191,8 +191,8 @@ func TestInboundKeepsSenderAndCarrier(t *testing.T) {
 func TestAsciiFoldIgnoresUnicodeFolding(t *testing.T) {
 	// U+017F folds to 's' under Unicode rules, and must not here.
 	c := mustCtcp(t, "\x01DCC \xc5\xbfEND f 3232235777 5 1\x01", short)
-	m, err := ParseDcc(c, ReplyTailNone)
-	if err != nil || m.Kind != DccMessageOther || m.Other != DccUnknown {
+	m, err := ParseDCC(c, ReplyTailNone)
+	if err != nil || m.Kind != DCCMessageOther || m.Other != DCCUnknown {
 		t.Fatal(m, err)
 	}
 	if !bytes.Equal(c.Tag(), []byte("DCC")) {
