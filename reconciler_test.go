@@ -10,6 +10,7 @@ import (
 
 	"github.com/KRDucky/xdcc-core/internal/sim"
 	"github.com/KRDucky/xdcc-core/internal/store"
+	"github.com/KRDucky/xdcc-core/link"
 )
 
 // Once stop is signalled, the run loop takes no job, even one that was due
@@ -49,6 +50,20 @@ func TestRecoveryReportNotRewritten(t *testing.T) {
 	now := r.c.RecoveryReport().Entries
 	if len(now) != 1 || now[0].ID != "b" || now[0].FinalName != "" {
 		t.Fatalf("report after recovery: %+v", now)
+	}
+}
+
+// NewClient honours a context that has already ended, before it opens
+// anything: the link stays unclaimed for another client.
+func TestNewClientCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	irc, _ := link.New(link.Config{})
+	if c, err := NewClient(ctx, Config{Link: irc, DownloadDir: testDir(t)}); !errors.Is(err, context.Canceled) || c != nil {
+		t.Fatalf("NewClient with a cancelled context: %v %v", c, err)
+	}
+	if !irc.Claim() {
+		t.Fatal("the link was claimed")
 	}
 }
 

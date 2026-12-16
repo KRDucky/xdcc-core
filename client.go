@@ -52,8 +52,14 @@ type Client struct {
 
 // NewClient opens the download directory, runs finalisation recovery
 // (§7.10), and starts the session on cfg.Link. A partial held as
-// PublicationUnknown does not fail NewClient.
+// PublicationUnknown does not fail NewClient. ctx bounds only this call,
+// as with Request: one that has already ended returns its error before
+// anything is opened, recovery once begun is not interrupted, and the
+// Client is not tied to ctx; Shutdown stops it.
 func NewClient(ctx context.Context, cfg Config) (*Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cfg, err := cfg.withDefaults()
 	if err != nil {
 		return nil, err
