@@ -18,19 +18,27 @@ KEEP_LAST = 60
 FIN, SYN, RST = 0x01, 0x02, 0x04
 
 
+def read_header(f):
+    """Reads and checks the pcap file header; returns it with its byte order and time scale."""
+    hdr = f.read(24)
+    if len(hdr) < 24:
+        raise SystemExit(f"pcap header truncated ({len(hdr)} bytes)")
+    magic = struct.unpack("<I", hdr[:4])[0]
+    if magic == 0xA1B2C3D4:
+        endian, scale = "<", 1e-6
+    elif magic == 0xA1B23C4D:
+        endian, scale = "<", 1e-9
+    else:
+        raise SystemExit(f"unsupported pcap magic {magic:#x}")
+    linktype = struct.unpack(endian + "I", hdr[20:24])[0]
+    if linktype != 1:
+        raise SystemExit(f"unsupported linktype {linktype}")
+    return hdr, endian, scale
+
+
 def packets(path):
     with open(path, "rb") as f:
-        hdr = f.read(24)
-        magic = struct.unpack("<I", hdr[:4])[0]
-        if magic == 0xA1B2C3D4:
-            endian, scale = "<", 1e-6
-        elif magic == 0xA1B23C4D:
-            endian, scale = "<", 1e-9
-        else:
-            raise SystemExit(f"unsupported pcap magic {magic:#x}")
-        linktype = struct.unpack(endian + "I", hdr[20:24])[0]
-        if linktype != 1:
-            raise SystemExit(f"unsupported linktype {linktype}")
+        hdr, endian, scale = read_header(f)
         while True:
             rh = f.read(16)
             if len(rh) < 16:
@@ -158,13 +166,15 @@ def summarise(pcap_path, rec, out_pcap):
     merged = {i: (rh, d) for i, rh, d in kept}
     for i, rh, d in tail:
         merged[i] = (rh, d)
-    if hdr is not None:
-        with open(out_pcap, "wb") as f:
-            f.write(hdr)
-            for i in sorted(merged):
-                rh, d = merged[i]
-                f.write(rh)
-                f.write(d)
+    if hdr is None:  # no packet records: the trimmed capture is the header alone
+        with open(pcap_path, "rb") as f:
+            hdr = read_header(f)[0]
+    with open(out_pcap, "wb") as f:
+        f.write(hdr)
+        for i in sorted(merged):
+            rh, d = merged[i]
+            f.write(rh)
+            f.write(d)
     # Relative times, in ms from the bot's last data packet.
     ref = s["bot_last_data_t"]
     rel = {}

@@ -65,10 +65,27 @@ def load_record(rec_path, nick, start):
     """Reads the probe's record, or makes an error record if it wrote none."""
     if not os.path.exists(rec_path):
         return dict(nick=nick, resume=start, error="probe wrote no result record")
-    with open(rec_path) as f:
-        rec = json.load(f)
+    try:
+        with open(rec_path) as f:
+            rec = json.load(f)
+    except (OSError, ValueError) as e:  # unreadable, truncated, not JSON
+        return dict(nick=nick, resume=start, error=f"probe result record unreadable: {e}")
+    if not isinstance(rec, dict):
+        return dict(nick=nick, resume=start, error="probe result record is not a JSON object")
     os.remove(rec_path)
     return rec
+
+
+def trim_capture(pcap, rec, out_pcap):
+    """Summarises a capture; a capture that cannot be read gives an error summary."""
+    sys.dont_write_bytecode = True
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import pcaptrim
+    try:
+        return pcaptrim.summarise(pcap, rec, out_pcap)
+    except (OSError, ValueError, SystemExit) as e:
+        return dict(error=f"capture unreadable: {e}")
 
 
 def exists(kind, name):
@@ -227,10 +244,7 @@ def run_one(args, hashes, logdir, mirc, cell, run_no, nick, evid_runs):
     summary = {}
     pcap = os.path.join(raw, f"{nick}.pcap")
     if "offer" in rec and os.path.exists(pcap):
-        sys.dont_write_bytecode = True
-        sys.path.insert(0, HERE)
-        import pcaptrim
-        summary = pcaptrim.summarise(pcap, rec, os.path.join(evid_runs, f"{nick}.end.pcap"))
+        summary = trim_capture(pcap, rec, os.path.join(evid_runs, f"{nick}.end.pcap"))
     if os.path.exists(pcap):
         os.remove(pcap)
     lines = bot_lines_for(logdir, nick)

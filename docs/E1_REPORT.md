@@ -259,6 +259,7 @@ For Q1's second half, this is one data point: WeeChat 4.6.3 tolerates 8-byte ACK
 - HexChat and KVIrc are GUI programs and were not run. irssi was not run: driving it headless as a sender needs a script or plugin, which E1 did not build. So the other-senders matrix has WeeChat only, and Q1's second half stays open for irssi, HexChat and KVIrc.
 - The other-senders matrix asks for 5 GiB files. The WeeChat runs used the same 6 GiB file, which is also above 4 GiB.
 - After the runs, review fixes went into the scripts: the probe splits IRC lines at a bare `\n` and stops polling a closed IRC connection; `pcaptrim.py` counts only the probe's own DCC connection; the runners record a missing probe result as an error row and keep the probe's stderr; `ensure_data` rehashes a changed file; `summarise.py` accepts a run with no bot ACK count. None changes a recorded result: no run lost IRC, every capture held one connection on the offer port and summarises identically, every run wrote a record, and the summaries above are unchanged.
+- A second round hardened the error paths only: the probe now writes a record with an error, or with end `SOCKET_ERROR`, when the DCC connection is refused, a read or ACK write fails with any socket error, or IRC drops before the transfer; the runners record an unreadable probe record or capture as an error instead of stopping; a capture with no packets gives a header-only trimmed pcap; `reproduce.sh` reaches the summaries even when the optional set W fails. No recorded run took any of these paths: all 252 records have an end of FIN or RST and no error, no probe log has a traceback, every run kept a trimmed capture, and re-trimming the 252 captures, rebuilding the CSVs and the summaries give byte-identical output.
 
 ## Reproduce
 
@@ -268,7 +269,7 @@ From `docs/research/e1/`:
 sh reproduce.sh /path/to/data /path/to/evidence
 ```
 
-It builds the images, generates the data if missing, and runs sets A, D, B, C and W. Each set can also be run alone with `run_matrix.py` or `run_weechat.py`; `--help` lists the options. `summarise.py runs.csv ...` prints the per-cell tables above. All Docker objects are named `xdcc-e1-*`, and the scripts remove their containers and network when they finish.
+It builds the images, generates the data if missing, and runs sets A, D, B, C and W (`E1_SKIP_WEECHAT=1` skips W). Each set can also be run alone with `run_matrix.py` or `run_weechat.py`; `--help` lists the options. `summarise.py runs.csv ...` prints the per-cell tables above. All Docker objects are named `xdcc-e1-*`, and the scripts remove their containers and network when they finish.
 
 | File | Purpose |
 |---|---|
