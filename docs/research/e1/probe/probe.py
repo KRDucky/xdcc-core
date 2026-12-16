@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import time
+import traceback
 
 READ_SIZE = 256 * 1024
 CTCP = "\x01"
@@ -43,6 +44,7 @@ class Irc:
         self.sock.setblocking(False)
         self.buf = b""
         self.nick = nick
+        self.lost = False  # set when the server closed the connection
         self.lines = []  # every line from the bot, for the record
         self.send(f"NICK {nick}")
         self.send(f"USER {nick} 0 * :E1 probe")
@@ -75,10 +77,16 @@ class Irc:
         return out
 
     def wait_for(self, pred, timeout, sink=None):
+        """Returns the first true pred(line), or None on timeout or a lost connection."""
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        while time.monotonic() < end and not self.lost:
             select.select([self.sock], [], [], 0.5)
-            for line in self.poll():
+            try:
+                lines = self.poll()
+            except ConnectionError:
+                self.lost = True
+                return None
+            for line in lines:
                 if sink is not None:
                     sink(line)
                 m = pred(line)
@@ -218,13 +226,29 @@ def main():
     cap = None
     if a.capture:
         cap = start_capture(a.capture, a.iface)
+    try:
+        receive(a, rec, sink)
+    except Exception as e:  # any other failure still ends in a record
+        traceback.print_exc()
+        rec["error"] = f"probe failed: {type(e).__name__}: {e}"
+    return finish(a, rec, bot_lines, cap)
 
+
+def receive(a, rec, sink):
+    """Runs one transfer and fills rec; sets rec["error"] when it cannot run."""
     irc = Irc(a.server, a.port, a.nick)
+
+    def irc_error(msg):
+        return msg + " (IRC connection lost)" if irc.lost else msg
+
     if not irc.wait_for(lambda l: " 001 " in l, 30):
-        rec["error"] = "no IRC welcome"
-        return finish(a, rec, bot_lines, cap)
+        rec["error"] = irc_error("no IRC welcome")
+        return
     irc.send(f"JOIN {a.channel}")
     irc.wait_for(lambda l: " 366 " in l, 15)
+    if irc.lost:
+        rec["error"] = irc_error("no JOIN")
+        return
     if not a.offer_only:
         irc.send(f"PRIVMSG {a.bot} :XDCC SEND #{a.pack}")
     rec["requested_at"] = time.time()
@@ -237,13 +261,13 @@ def main():
 
     offer = irc.wait_for(dcc_pred, a.offer_timeout, sink)
     if not offer:
-        rec["error"] = "no DCC SEND offer"
-        return finish(a, rec, bot_lines, cap)
+        rec["error"] = irc_error("no DCC SEND offer")
+        return
     rec["offer"] = offer
     log(f"offer {offer}")
     if offer["size"] != a.expect_size:
         rec["error"] = "offer size differs from the generated file"
-        return finish(a, rec, bot_lines, cap)
+        return
 
     start = 0
     if a.resume:
@@ -257,24 +281,34 @@ def main():
 
         acc = irc.wait_for(acc_pred, 60, sink)
         if not acc:
-            rec["error"] = "no DCC ACCEPT"
-            return finish(a, rec, bot_lines, cap)
+            rec["error"] = irc_error("no DCC ACCEPT")
+            return
         rec["accept"] = acc
         start = int(acc[4])
         if start != a.resume:
             rec["error"] = f"ACCEPT position {start} differs from requested {a.resume}"
-            return finish(a, rec, bot_lines, cap)
+            return
 
     size = offer["size"]
-    data = socket.create_connection((offer["ip"], offer["port"]), timeout=30)
+    try:
+        data = socket.create_connection((offer["ip"], offer["port"]), timeout=30)
+    except OSError as e:  # refused, timed out, unreachable
+        rec["error"] = f"DCC connect to {offer['ip']}:{offer['port']} failed: {e}"
+        rec["connect_errno"] = e.errno
+        return
     data.setblocking(False)
     t0 = time.monotonic()
     rec["connected_at"] = time.time()
     acker = Acker(data, a.ack_width)
     acker.target_final = size
+    write_failed = None  # errno of a failed ACK write; reading continues after it
     if a.initial_ack:
         acker.queue(start)
-        acker.flush()
+        try:
+            acker.flush()
+        except OSError as e:  # reset, broken pipe, timed out
+            write_failed = e.errno
+            rec["ack_write_failed_after_ms"] = round((time.monotonic() - t0) * 1000, 3)
         rec["initial_ack_value"] = start
 
     h = hashlib.sha256()
@@ -287,7 +321,6 @@ def main():
     last_progress = time.monotonic()
     rec["reads"] = 0
     final_ack_before_end = None
-    write_failed = None  # errno of a failed ACK write; reading continues after it
     while True:
         now = time.monotonic()
         if t_full is not None and now - t_full > a.grace:
@@ -309,7 +342,7 @@ def main():
         if data in w:
             try:
                 acker.flush()
-            except (ConnectionResetError, BrokenPipeError) as e:
+            except OSError as e:  # reset, broken pipe, timed out
                 # Keep reading: data already in the receive queue may still be readable.
                 write_failed = e.errno
                 rec["ack_write_failed_after_ms"] = round((time.monotonic() - t0) * 1000, 3)
@@ -320,8 +353,12 @@ def main():
                 end_kind = "RST"
                 end_errno = e.errno
                 break
-            except BlockingIOError:
+            except (BlockingIOError, InterruptedError):
                 continue
+            except OSError as e:  # e.g. ETIMEDOUT: the connection ended without RST or FIN
+                end_kind = "SOCKET_ERROR"
+                end_errno = e.errno
+                break
             if not chunk:
                 end_kind = "FIN"
                 break
@@ -338,7 +375,7 @@ def main():
                 acker.queue(pos)
                 try:
                     acker.flush()
-                except (ConnectionResetError, BrokenPipeError) as e:
+                except OSError as e:  # reset, broken pipe, timed out
                     write_failed = e.errno
                     rec["ack_write_failed_after_ms"] = round((time.monotonic() - t0) * 1000, 3)
             if pos >= size and t_full is None:
@@ -357,7 +394,10 @@ def main():
     if not rec.get("irc_lost"):
         try:
             irc.wait_for(lambda l: False, 3, sink)
-            irc.send("QUIT :done")
+            if irc.lost:
+                rec["irc_lost"] = True
+            else:
+                irc.send("QUIT :done")
         except (ConnectionError, OSError):
             rec["irc_lost"] = True
     data.close()
@@ -386,7 +426,6 @@ def main():
         ack_last_value=acker.last_started_value,
         ack_partial_left=len(acker.partial),
     )
-    return finish(a, rec, bot_lines, cap)
 
 
 def finish(a, rec, bot_lines, cap):

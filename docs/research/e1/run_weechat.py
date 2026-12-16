@@ -22,7 +22,6 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import pcaptrim  # noqa: E402
 import run_matrix as rm  # noqa: E402
 
 SENDER = "xdcc-e1-weechat"
@@ -79,7 +78,7 @@ def run_one(cell, run_no, nick, hashes, evid_runs):
     pcap = os.path.join(raw, f"{nick}.pcap")
     summary = {}
     if "offer" in rec and os.path.exists(pcap):
-        summary = pcaptrim.summarise(pcap, rec, os.path.join(evid_runs, f"{nick}.end.pcap"))
+        summary = rm.trim_capture(pcap, rec, os.path.join(evid_runs, f"{nick}.end.pcap"))
     if os.path.exists(pcap):
         os.remove(pcap)
     xfer = [l for l in slog.splitlines() if re.search(r"xfer|dcc|DCC", l)]
