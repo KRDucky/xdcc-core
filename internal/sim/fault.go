@@ -65,6 +65,7 @@ const (
 	FaultNoSize                               // active offer in the legacy shape, without a size
 	FaultNoAckRead                            // never read ACKs while sending (iroffer-like only)
 	FaultHalfOpen                             // at Offset go silent: no data, no FIN, no RST, until stopped
+	FaultUnreachable                          // as FaultRefuse, but the transfer waits for a connection until cancelled
 	faultCount
 )
 
@@ -112,6 +113,7 @@ var faultInfo = [faultCount]struct{ name, source string }{
 	{"offer without size", "PROTOCOL_SPEC §7.1: size optional, old clients omit it [S3]; §7.4 Legacy shape"},
 	{"ACKs never read", "§3.3 ACK: no read; PROTOCOL_SPEC §10: mIRC sends \"even if it receives no acks at all\" [V2]"},
 	{"half-open", "§3.3 Connection: half-open; the peer vanished without FIN or RST"},
+	{"unreachable port", "M11: a bot whose advertised port cannot be reached keeps the transfer waiting [M11_REPORT]"},
 }
 
 func (k FaultKind) String() string {

@@ -188,9 +188,13 @@ type attempt struct {
 	readEnd chan struct{} // closed to stop the reader
 	ack     *ackWriter
 
-	choice   *pendingChoice // a resume decision the attempt waits for
-	fromZero bool           // delete the partial and start from zero
-	accepted bool           // an ACCEPT reached this attempt
+	choice      *pendingChoice // a resume decision the attempt waits for
+	fromZero    bool           // delete the partial and start from zero
+	accepted    bool           // an ACCEPT reached this attempt
+	sentRequest bool           // XDCC SEND reached the link
+	tookOffer   bool           // offer holds the offer this attempt took
+	requestedAt time.Duration  // when XDCC SEND reached the link
+	staleSkips  int            // stale offers dropped (staleOffer)
 
 	linkClosed bool
 	cancelCh   <-chan struct{} // the transfer's ctx.Done, nil once the gate is claimed
@@ -465,6 +469,15 @@ func (a *attempt) act(act machine.Action) {
 // commit ends the attempt. A retryable failure goes back to the task; any
 // other outcome is committed here.
 func (a *attempt) commit(o machine.Outcome) {
+	if o.Kind != machine.TerminalCompleted && a.sentRequest {
+		// The bot may still answer for what this attempt gives up, and
+		// may repeat the offer it took (echo.go).
+		if a.tookOffer {
+			a.c.echoes.abandoned(a.t.req.bot.Bytes(), a.offer, time.Now())
+		} else {
+			a.c.echoes.aborted(a.t.req.bot.Bytes(), time.Now())
+		}
+	}
 	a.ended = true
 	a.end.w = a.s.Accounting().W
 	a.end.linkClosed = a.linkClosed
@@ -698,6 +711,10 @@ func (a *attempt) mail(m mail) {
 	case mailNotice:
 		hint, pos, hasPos := classifyNotice(m.text)
 		text := noticeText(m.text)
+		if hint == machine.HintClosingConnection && a.c.echoes.echo(a.t.req.bot.Bytes(), time.Now()) {
+			// The late answer to this client's own abort (echo.go).
+			hint = machine.HintOther
+		}
 		if hint == machine.HintQueued {
 			a.t.emit(Event{Kind: EventQueued, QueuePosition: pos, HasQueuePosition: hasPos, Notice: text})
 		} else {
@@ -724,7 +741,7 @@ func (a *attempt) offerMail(o proto.DCCOffer) {
 		Size: o.Size, Passive: o.Endpoint.Kind == proto.EndpointPassive, NoSize: !o.HasSize}
 	offer := func() { a.step(machine.Input{Kind: machine.InOffer, Offer: info, FromBot: true}) }
 	if first {
-		a.offer = o
+		a.offer, a.tookOffer = o, true
 		if !a.haveName {
 			name, err := policy.SafeNameFromWire(o.WireName)
 			if err == nil {
@@ -868,6 +885,8 @@ func (a *attempt) sendRequest() {
 	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqExpect, t: a.t, expect: expectOffer})
 	switch err := a.c.sendLine(a.t.ctx, line, link.ClassRequest, true); {
 	case err == nil:
+		a.sentRequest = true
+		a.requestedAt = a.now()
 		a.step(machine.Input{Kind: machine.InRequestSent})
 	case errors.Is(err, errLinkClosed):
 		a.linkClosed = true
@@ -997,6 +1016,9 @@ func (a *attempt) dialed(d dialResult) {
 			a.cancelled()
 			return
 		}
+		if a.staleOffer() {
+			return
+		}
 		a.step(machine.Input{Kind: machine.InSocketFailed})
 		return
 	}
@@ -1019,6 +1041,51 @@ func (a *attempt) dialed(d dialResult) {
 		a.t.emit(Event{Kind: EventConnected, Peer: ap})
 	}
 	a.step(machine.Input{Kind: machine.InSocketReady})
+}
+
+// maxStaleOffersPerAttempt bounds the stale offers one attempt drops. A bot
+// that only ever repeats a dead offer then fails the attempt as before.
+const maxStaleOffersPerAttempt = 3
+
+// staleOffer handles a failed connection to an active offer that equals one
+// an abandoned attempt took in the bot's window (echo.go): a late repeat of
+// a transfer the bot has closed, not the answer to this request. The attempt
+// goes back to waiting for the offer, as replayed from its request, with
+// the offer timer at its first deadline; it sends nothing, so the bot's
+// live transfer is not cancelled, and no attempt or retry is spent. It
+// reports whether it did so.
+func (a *attempt) staleOffer() bool {
+	o, bot, now := a.offer, a.t.req.bot.Bytes(), time.Now()
+	if a.staleSkips >= maxStaleOffersPerAttempt || !a.tookOffer || o.Endpoint.Kind != proto.EndpointActive ||
+		a.choice != nil || !a.c.echoes.stale(bot, o, now) {
+		return false
+	}
+	a.staleSkips++
+	a.c.echoes.abandoned(bot, o, now) // dead: a further repeat is stale too
+	a.releaseWorker()                 // Begin's worker; no data was written
+	a.offer, a.tookOffer, a.approved = proto.DCCOffer{}, false, policy.ApprovedAddr{}
+	in := a.preflightInput()
+	s, _ := machine.Step(machine.NewState(a.n), in, a.requestedAt, &a.params)
+	if s.Kind() != machine.StateRequesting {
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindHeld})
+		return true
+	}
+	s, acts := machine.Step(s, machine.Input{Kind: machine.InRequestSent}, a.requestedAt, &a.params)
+	a.stopTimers()
+	for drained := false; !drained; {
+		select {
+		case <-a.fires: // a fire of a stopped timer: its generation may recur
+		default:
+			drained = true
+		}
+	}
+	a.s = s
+	a.t.emit(Event{Kind: EventOfferRejected, Cause: ErrorKind(machine.KindConnectFailed)})
+	for _, act := range acts {
+		a.act(act)
+	}
+	a.publishStatus()
+	return true
 }
 
 func (a *attempt) read(r readResult) {

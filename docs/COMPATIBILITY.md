@@ -2,7 +2,7 @@
 
 **Status:** Phase 0 draft, revised after independent review, 2026-10-31.
 
-**XDCC Core has no real-world compatibility claims.** Nothing has been implemented or run against a live bot. Every entry below describes other software, as read from its source. Vendor documentation describes the vendor's product, and a simulated pass describes the simulator. Neither establishes compatibility. Evidence tags and reference IDs are defined in `PROTOCOL_SPEC.md`.
+**XDCC Core has no real-world compatibility claims beyond the Tier 1 results in §1.1.** Those are self-hosted runs of exact versions on a private Docker network (E1, M11); nothing has been run against a public bot. Every entry below describes other software, as read from its source. Vendor documentation describes the vendor's product, and a simulated pass describes the simulator. Neither establishes compatibility. Evidence tags and reference IDs are defined in `PROTOCOL_SPEC.md`.
 
 ## 1. Protocol compatibility matrix
 
@@ -30,13 +30,49 @@ Key: ✓ supported in source, ✗ absent or not representable, ~ partial or cond
 
 Unknown-heavy columns are not a reason to assume support. "mIRC" is vendor documentation only, since it is closed source.
 
+### 1.1 Tier 1 results (M11)
+
+Self-hosted, private Docker network, one local ngircd, software-generated
+files, the library as receiver through `link/ircclient`. Exact versions
+only; nothing here says anything about other versions or about public
+networks. Details, per-run records and method: `M11_REPORT.md`,
+`research/m11/results/`.
+
+**iroffer-dinoex 3.34** (latest release, `daa26c6`), 2026-12-16, library
+`13d0e53` (long-name cell again with `0261b18`):
+
+| Area | Result |
+|---|---|
+| Active and passive, IPv4 and IPv6 | Completed, hash matched, 3/3 each |
+| Resume, active and passive, with overlap | Completed, 3/3 each |
+| 5 GiB, `mirc_dcc64` off and on; resume past 4 GiB | Completed with 8-byte ACKs, 2/2 each |
+| Queue (`slotsmax 1`) | Queued, then served, 3/3 |
+| Request forms `#n`, `n`, lower case, `GET`, CTCP | All accepted, 3/3 each |
+| 255-byte name with resume | Name and RESUME fit and match; completed 1/3, then 3/5 with `0261b18`: on this ircd the bot's long lines arrive 10 to 45 s late, and late repeats and ACCEPTs defeat the default timeouts (open) |
+| Zero-length file | Never offered: `Invalid Pack Number`, failed cleanly |
+| `restrictsend` | Off by default; on: denied outside channels, closed about 60 s after a PART |
+
+**iroffer-dinoex 3.35-dev** (`c4dbbee`, the E1 build): active, passive and resume 3/3 each and 5 GiB with 8-byte ACKs 1/1, all completed, library `10875ae` (same behaviour here as the final library).
+
+**Client senders** through the contract containers, 2026-12-16 (library
+`18b3a93`; mIRC `0261b18`). Small cells 3 runs, 5 GiB 1 run.
+"unsupported" means the client cannot do the mode (sender exit 3).
+
+| Sender | Active, passive | Resume (active, passive) | IPv6 (active, passive) | 5 GiB, 8-byte ACKs | 5 GiB, `AckWidth4` |
+|---|---|---|---|---|---|
+| WeeChat 4.6.3 | 3/3, unsupported | 3/3, unsupported | 3/3, unsupported | completed | completed |
+| irssi 1.4.5 | 3/3, 3/3 | 3/3, 3/3 | 3/3, 3/3 | completed | completed |
+| HexChat 2.16.2 | 3/3, 3/3 | 3/3, 3/3 | unsupported | completed | completed |
+| KVIrc 5.2.6 | 3/3, 3/3 | 3/3, 3/3 | 3/3, 3/3 | completed (sender never closes; library ends on its byte count) | completed (same) |
+| mIRC 7.86 under Wine | 3/3, 3/3 | 3/3, 3/3 | 3/3, 3/3 | completed | mIRC aborted at 1.3 MB; library failed cleanly, partial kept |
+
 ### XDCC Core v0.1 target
 
 | Capability | State |
 |---|---|
 | Simulated bot: standard, iroffer-like, mIRC-like | Target for M7 to M9 |
 | Self-hosted ACK behaviour, exact tested versions only | E1 done: iroffer-dinoex 3.35 as bot, WeeChat 4.6.3 as sender (`E1_REPORT.md`) |
-| Live iroffer-dinoex, self-hosted, full feature set | Target for M11 |
+| Live iroffer-dinoex, self-hosted, full feature set | M11 done for 3.34 (2026-12-16): every feature cell passed; see §1.1 and `M11_REPORT.md` |
 | Other bot software | Unknown until evidence exists |
 | Public networks | Unknown until evidence exists |
 
@@ -56,7 +92,7 @@ Ranked by severity, then frequency as a reasonable judgment from the evidence. F
 | R6 | Resume offset mismatch: ACCEPT carries another position, or position equals size and no ACCEPT arrives. | S2 | L | Exact match. Equal-size path. Timer. |
 | R7 | Passive connection failure: wrong advertised address, closed port, NAT. Containers in bridge mode have a non-routable address. | S2 | M | Explicit `advertise_addr` and port range. No IP guessing. Clear errors. Active preferred. |
 | R8 | IRC session lost or channel left during transfer. iroffer can close active transfers [I1]. | S2 | M | Keep session up. Rejoin. Classify as resumable. |
-| R9 | Duplicate offer from reminder retransmission creating a second transfer. | S2 | L | Idempotent offer handling |
+| R9 | Duplicate offer from reminder retransmission creating a second transfer. iroffer-dinoex 3.34 repeats an unanswered offer after 30 s, and on a paced ircd the repeat can arrive after the client has given that attempt up [M11]. | S2 | L | Idempotent offer handling. A late repeat equal to an abandoned offer is still taken (a fixed-port sender such as mIRC sends the same offer for a new transfer), but if the connection to it fails it is dropped as stale: no `XDCC CANCEL`, no retry or attempt used, `EventOfferRejected` emitted, at most 3 per attempt (M11). A late repeat on a new port is not caught (M11, open). |
 | R10 | Stall with no EOF. Half-open connections leave clients hanging. | S2 | L | Stall timer, resumable |
 | R11 | Receiver blocked by ACK write, deadlocking when both sides have full buffers. | S2 | M | Independent ACK path, coalescing |
 | R12 | Retries triggering bans, or queue loss from over-aggressive retry. | S2 | L | Per-bot budget, backoff, no retry on denial |
@@ -109,23 +145,23 @@ Phase 0 is **not** closed on these. None can be settled by reading alone. The "S
 
 | ID | Priority | Question | How to resolve | Stage |
 |---|---|---|---|---|
-| Q1 | High | Do live bots behave correctly with 8-byte ACKs above 4 GiB, and do 4-byte-only senders tolerate them? **Partly answered by E1:** yes for iroffer-dinoex 3.35 and for WeeChat 4.6.3 as sender. Other senders open. | Self-hosted iroffer, and each client as sender, with 5 GiB files | E1 (done), then M11 for irssi, HexChat, KVIrc, mIRC |
-| Q2 | High | Is the RST hypothesis for last-bytes failures true? **Supported by E1** for iroffer-dinoex 3.35: every step observed (`E1_REPORT.md`). Whether the public reports have this cause stays open. | Capture with `mirc_dcc64` set and a 4-byte client | E1 (done) |
+| Q1 | High | Do live bots behave correctly with 8-byte ACKs above 4 GiB, and do 4-byte-only senders tolerate them? **Answered for iroffer-dinoex 3.35-dev (E1) and 3.34 (M11):** yes, with `mirc_dcc64` off and on and past 4 GiB on resume. Client senders: with 8-byte ACKs on 5 GiB, WeeChat 4.6.3, irssi 1.4.5, HexChat 2.16.2, KVIrc 5.2.6 and mIRC 7.86 under Wine all sent every byte (1 run each); mIRC needs them (it aborts on 4-byte ACKs), the others also completed with `AckWidth4`. | Self-hosted iroffer, and each client as sender, with 5 GiB files | E1, M11 (done) |
+| Q2 | High | Is the RST hypothesis for last-bytes failures true? **Supported by E1** for iroffer-dinoex 3.35: every step observed (`E1_REPORT.md`). M11 did not repeat the 4-byte case on 3.34; with the library's 8-byte default no RST occurred. Whether the public reports have this cause stays open. | Capture with `mirc_dcc64` set and a 4-byte client | E1 (done) |
 | Q3 | High | What bot software is deployed now, and at what share? | Owner decision on a passive CTCP VERSION survey, if permissible | M11 |
 | Q4 | High | Which active-versus-passive ratio do real bots use? | Same survey, by offer shape only | M11 |
-| Q5 | Medium | Do non-iroffer bots accept `#n`, lowercase, and CTCP request forms? | Interop | M11 |
+| Q5 | Medium | Do non-iroffer bots accept `#n`, lowercase, and CTCP request forms? **iroffer-dinoex 3.34 (M11):** `#n`, `n`, lower case, `GET` and the CTCP form all work. Other bot software: no Tier 1 build, open. | Interop | M11 (iroffer done) |
 | Q6 | Medium | Do relay bots send offers from a different nick? | Interop, and why `botNameMatch` was added upstream | M11 |
-| Q7 | Medium | Is overlap resume accepted by all senders? It should be, since it is only a lower position. | Interop | M11 |
-| Q8 | Medium | What should happen when the RESUME line cannot fit? Can name be shortened, relying on port match, as mIRC does? | Interop | M11 |
+| Q7 | Medium | Is overlap resume accepted by all senders? It should be, since it is only a lower position. **M11:** yes for iroffer-dinoex 3.34 (up to 64 KiB below the partial, compared bytes matched) and for WeeChat, irssi, HexChat, KVIrc and mIRC 7.86 under Wine (3/3 each, RESUME 64 KiB below the cut). | Interop | M11 (done for those tested) |
+| Q8 | Medium | What should happen when the RESUME line cannot fit? Can name be shortened, relying on port match, as mIRC does? **M11:** a 255-byte name fits (RESUME about 300 bytes) and iroffer-dinoex 3.34 matched it; the overflow case did not arise with real file names. | Interop | M11 (fit confirmed; overflow open) |
 | Q9 | Medium | Do any senders emit negative or signed integers for address or size? | Corpus from captures | M11 |
-| Q10 | Medium | Does any sender offer via NOTICE, or to a channel? | Interop | M11 |
+| Q10 | Medium | Does any sender offer via NOTICE, or to a channel? **M11:** no; iroffer-dinoex 3.34 and every client sender offered by CTCP in a PRIVMSG to the requesting nick. | Interop | M11 (done for those tested) |
 | Q11 | Medium | Which encodings appear in filenames in practice? | Corpus | M11 |
 | Q12 | Medium | How does mIRC's closed-source sender react to edge cases? | Owner decision: Windows test host | M11 |
-| Q13 | Low | Is a zero token used in passive offers? | Corpus | M11 |
+| Q13 | Low | Is a zero token used in passive offers? **iroffer-dinoex 3.34:** no; the token is its transfer counter from 1, with port 0 and its real address. | Corpus | M11 (iroffer done) |
 | Q14 | Low | Does turbo appear without announcement, per X3? | Corpus | M11 |
-| Q15 | Low | Do bots require channel presence for the whole transfer by default? | Default for `restrictsend` in iroffer sample config is commented out, deployments are unknown | M11 |
+| Q15 | Low | Do bots require channel presence for the whole transfer by default? **iroffer-dinoex 3.34:** no, `restrictsend` is off by default. With it on, a transfer is closed `restrictsend_timeout` (default 300 s) after leaving, at a once-a-minute check, without warning. | Default for `restrictsend` in iroffer sample config is commented out, deployments are unknown | M11 (default done; deployments open) |
 | Q16 | Low | What is the exact behaviour of `file.ext` era senders? | Probably moot. Confirm no live use. | M11 |
-| Q17 | Low | Does any live bot offer zero-length files, and does any sender wait for an ACK on one? | Corpus | M11 |
-| Q18 | Low | Do any senders send a nonzero port with a token to a receiver? It is refused today. | Corpus | M11 |
+| Q17 | Low | Does any live bot offer zero-length files, and does any sender wait for an ACK on one? **iroffer-dinoex 3.34:** never offers one; it refuses to add a 0-byte file. | Corpus | M11 (iroffer done) |
+| Q18 | Low | Do any senders send a nonzero port with a token to a receiver? It is refused today. **M11:** iroffer-dinoex 3.34 never did (port 0 with the token, ACCEPT with port 0). Neither did irssi, HexChat, KVIrc or mIRC 7.86 under Wine: passive ACCEPT always had port 0 and the token, and no token was 0. | Corpus | M11 (done for those tested) |
 | Q19 | Low | Is the 480-byte truncation threshold right for real relayed lines? | Corpus | E1, M11 |
 | Q20 | Low | Is the 109-byte relay reservation enough on real networks, and does any network in scope advertise `CASEMAPPING=rfc7613`? It is unsupported today. | Interop | M11 |

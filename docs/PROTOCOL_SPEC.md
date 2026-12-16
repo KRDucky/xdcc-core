@@ -152,6 +152,7 @@ Strings below are from I1 and describe English iroffer-dinoex only.
 2. A notice can never move a transfer to `Completed`, and never starts a connection.
 3. Failure to recognise a notice is not an error. It surfaces as `BotNotice { text }`, with control bytes neutralised.
 4. An MD5 from a notice is an optional integrity input. It comes from the same untrusted party as the data, so it detects corruption, not malice.
+5. A file name inside a notice is never matched for a hint. iroffer quotes it as `("name")`, so text from the first `("` to the last `")` is skipped, and mIRC's `DCC Send <name> (<address>)` line gives no hint. A pack named `Access Denied.mkv` must not deny its own request [M11].
 
 ## 7. DCC SEND
 
