@@ -108,6 +108,8 @@ func ExampleTransfer_Events() {
 			case xdcc.EventFinished:
 				fmt.Println("finished:", ev.Outcome.Kind)
 			case xdcc.EventRetrying:
+				// Whether a transfer retries depends on the network, so this
+				// example logs it outside its checked output.
 				log.Println("retrying after", ev.After, "because", ev.Cause)
 			default:
 				// Kinds may be added in a minor release.
@@ -327,7 +329,10 @@ func downloadDir() string {
 func startClient(network *exampleNetwork, dir, nick string) (*xdcc.Client, func()) {
 	irc, host := link.New(link.Config{})
 	retry := xdcc.DefaultRetryPolicy()
-	retry.Base, retry.AfterDelayBase = 100*time.Millisecond, 100*time.Millisecond // keep a retried example quick
+	// A retry depends on the rest of the host: a process that dials the
+	// bot's DCC port first takes the transfer (TestStrayConnectionRetries).
+	// The examples print nothing about retries, and retry quickly.
+	retry.Base, retry.AfterDelayBase = 100*time.Millisecond, 100*time.Millisecond
 	c, err := xdcc.NewClient(context.Background(), xdcc.Config{
 		Link: irc, Network: "example", DownloadDir: dir,
 		Security: xdcc.SecurityPolicy{Net: loopbackPolicy()},
