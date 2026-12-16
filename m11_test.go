@@ -183,3 +183,42 @@ func testOffer(t *testing.T, port int) proto.DCCOffer {
 	}
 	return m.Offer
 }
+
+// M11: iroffer quotes the pack's file name in its notices, and mIRC
+// announces a send with the bare name. The classifier matched fragments
+// anywhere, so a file whose name held "denied", "closing connection" or
+// "transfer completed" turned its own "Sending you pack" notice into a
+// denial or a close.
+func TestM11NoticeNamesDoNotClassify(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		hint machine.NoticeHint
+		pos  uint32
+	}{
+		{`** Sending you pack #1 ("Access Denied (2020).mkv"), which is 1GB. (resume supported)`, machine.HintOther, 0},
+		{`** Sending you pack #1 ("Closing Connection.bin")`, machine.HintOther, 0},
+		{`** Sending you pack #1 ("Transfer Completed") ("x").bin")`, machine.HintOther, 0},
+		{`** Sending you pack #1 ("Invalid Pack Number.txt")`, machine.HintOther, 0},
+		{`** Sending you queued pack #2 ("denied.bin"), which is 64MB. (resume supported)`, machine.HintSlotOpen, 0},
+		{`** All Slots Full, Added you to the main queue for pack 2 ("in position 9 denied.bin") in position 3. To Remove yourself at a later time type "/MSG bot XDCC REMOVE 2".`, machine.HintQueued, 3},
+		{`DCC Send Access Denied.mkv (172.30.0.3)`, machine.HintOther, 0},
+		{`dcc send closing connection.bin (10.0.0.1)`, machine.HintOther, 0},
+		// Text outside the quotes still counts.
+		{`** XDCC SEND denied, you must be on a known channel to request a pack`, machine.HintDenied, 0},
+		{`** Closing Connection: Transfer canceled by user ("x")`, machine.HintClosingConnection, 0},
+		{`** Unbalanced ("denied`, machine.HintDenied, 0},
+	} {
+		hint, pos, _ := classifyNotice([]byte(c.text))
+		if hint != c.hint || pos != c.pos {
+			t.Errorf("%q: hint %v position %d, want %v %d", c.text, hint, pos, c.hint, c.pos)
+		}
+	}
+}
+
+// End to end: a pack whose name reads like a denial downloads.
+func TestM11DeniedNamedPackCompletes(t *testing.T) {
+	content := sim.Seeded(63, 50_000)
+	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Texts34: true,
+		Packs: []sim.Pack{{Number: 1, Name: "Access Denied.bin", Content: content}}})
+	r.mustComplete(r.request(1), content)
+}

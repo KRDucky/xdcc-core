@@ -36,9 +36,20 @@ var noticeRules = [...]noticeRule{
 }
 
 // classifyNotice returns the hint for a notice and, for a queue notice, the
-// position it names.
+// position it names. File names are not matched: iroffer quotes them as
+// ("name"), so everything from the first `("` to the last `")` is skipped,
+// and mIRC's own "DCC Send <name> (<address>)" line is only reported. A
+// file called "Access Denied.mkv" must not deny its own request (M11).
 func classifyNotice(text []byte) (machine.NoticeHint, uint32, bool) {
 	lower := bytes.ToLower(text)
+	if bytes.HasPrefix(lower, []byte("dcc send ")) {
+		return machine.HintOther, 0, false
+	}
+	if i := bytes.Index(lower, []byte(`("`)); i >= 0 {
+		if j := bytes.LastIndex(lower, []byte(`")`)); j > i {
+			lower = append(lower[:i:i], lower[j+2:]...)
+		}
+	}
 	for _, r := range noticeRules {
 		if bytes.Contains(lower, []byte(r.fragment)) {
 			if r.hint == machine.HintQueued {
