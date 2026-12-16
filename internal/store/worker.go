@@ -409,14 +409,28 @@ func (w *Worker) syncFailed(op string, err error) error {
 	return &Error{Kind: KindDurability, Op: op, Err: err}
 }
 
-// verify reads the whole file and returns its digests.
+// verify reads the whole file and returns its digests. For an unsized
+// request it first makes the partial durable up to A (CP1 to CP7), since an
+// unsized transfer ends at its partial name, not through finalize's F0:
+// an error then means the bytes the outcome reports are not known to be on
+// disk (ARCHITECTURE.md §7.4).
 func (w *Worker) verify() Result {
 	r := w.result(JobVerify, nil)
+	if w.req.Unsized {
+		if _, err := w.checkpoint(machine.TriggerFailure); err != nil {
+			r.Err = err
+			return r
+		}
+	}
 	sh, mh, ch := sha256.New(), md5.New(), crc32.NewIEEE()
 	buf := make([]byte, 256<<10)
 	var off uint64
-	for off < w.acc.Z {
-		n := min(uint64(len(buf)), w.acc.Z-off)
+	end := w.acc.Z
+	if w.req.Unsized {
+		end = w.acc.A() // Z is only a limit: digest what was received
+	}
+	for off < end {
+		n := min(uint64(len(buf)), end-off)
 		err := w.s.fs.fp.do(StepRead, func() error {
 			_, err := w.part.ReadAt(buf[:n], int64(off))
 			return err
@@ -456,6 +470,12 @@ func (w *Worker) finalize(j Job) Result {
 	// step runs or the gate is claimed.
 	if !isSafeName(final) {
 		r.Err = &Error{Kind: KindInvalid, Op: "finalize", Err: errFinalName}
+		return r
+	}
+	// An offer without a size is never published (ARCHITECTURE.md §7.4):
+	// its length proves nothing. The machine never asks; refuse anyway.
+	if w.req.Unsized {
+		r.Err = &Error{Kind: KindInvalid, Op: "finalize", Err: errUnsizedFinalize}
 		return r
 	}
 	// F0: final permissions, then fsync. Still cancellable.

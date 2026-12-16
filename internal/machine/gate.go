@@ -175,6 +175,7 @@ type Outcome struct {
 	Integrity       IntegrityLevel
 	Publication     Publication
 	CleanupPending  bool
+	Bytes           uint64 // TerminalEndedUnverified: the bytes in the partial, A
 }
 
 // OutcomeCell commits an outcome exactly once: the first writer wins and later

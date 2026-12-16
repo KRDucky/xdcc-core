@@ -42,12 +42,24 @@ func checkStep(t fataler, prev, next State, in Input, acts []Action, fileLen uin
 	}
 	if next.kind.Terminal() {
 		o := next.outcome
-		wantKind := map[StateKind]TerminalKind{StateCompleted: TerminalCompleted, StateFailed: TerminalFailed, StateCancelled: TerminalCancelled}[next.kind]
+		wantKind := map[StateKind]TerminalKind{StateCompleted: TerminalCompleted, StateFailed: TerminalFailed, StateCancelled: TerminalCancelled,
+			StateEndedUnverified: TerminalEndedUnverified}[next.kind]
 		if o.Kind != wantKind {
 			fail("outcome kind %v", o.Kind)
 		}
 		if o.Kind == TerminalFailed && o.Retry != Classify(o.Failure) {
 			fail("retry class %v for %v", o.Retry, o.Failure)
+		}
+	}
+
+	// An offer without a size never completes: it ends unverified, only from
+	// Verifying, only for an unsized offer, with the partial's length A.
+	if next.kind == StateCompleted && next.unsized {
+		fail("§7.4: an offer without a size completed")
+	}
+	if next.kind == StateEndedUnverified {
+		if prev.kind != StateVerifying || !next.unsized || in.Kind != InVerifyDone || next.outcome.Bytes != next.acct.A() {
+			fail("§7.4: EndedUnverified without its preconditions")
 		}
 	}
 
@@ -97,9 +109,12 @@ func checkStep(t fataler, prev, next State, in Input, acts []Action, fileLen uin
 	}
 
 	// Receiving -> Verifying is forbidden: Verifying is entered after
-	// Draining, or with no network for a complete partial.
+	// Draining, or with no network for a complete partial. An offer
+	// without a size has no end to drain past: it enters Verifying only
+	// once the sender has closed, when nothing more can arrive (§7.4).
 	if next.kind == StateVerifying && prev.kind != StateVerifying {
-		if !next.drained && !(prev.kind == StateOfferReceived && next.acct.SkipsNetwork()) {
+		unsizedEnd := next.unsized && next.peerClosed
+		if !next.drained && !unsizedEnd && !(prev.kind == StateOfferReceived && next.acct.SkipsNetwork()) {
 			fail("Verifying entered without Draining")
 		}
 	}

@@ -246,7 +246,7 @@ func TestRetrySchedule(t *testing.T) {
 // TestClassify pins the §7.8 classes.
 func TestClassify(t *testing.T) {
 	resumable := []ErrorKind{KindEarlyEOF, KindStalled, KindConnectFailed, KindListenTimeout, KindListenFailed, KindLinkLost,
-		KindClosingConnection, KindOfferTimeout, KindAlreadyRequested, KindLinkStalled, KindMailboxOverflow, KindAcceptTimeout}
+		KindClosingConnection, KindOfferTimeout, KindAlreadyRequested, KindLinkStalled, KindMailboxOverflow, KindAcceptTimeout, KindTooSlow}
 	delay := []ErrorKind{KindQueueFull, KindQueueTimeout, KindQueueRemoved}
 	want := map[ErrorKind]RetryClass{}
 	for _, k := range resumable {

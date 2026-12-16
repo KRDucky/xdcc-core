@@ -206,7 +206,17 @@ func (t *stepper) notice(h NoticeHint) {
 			t.stopTimer(TimerOffer)
 			t.s.kind = StateQueued
 			if t.p.QueueWait > 0 {
-				t.setTimer(TimerQueue, t.p.QueueWait)
+				// One queue wait per attempt, from the first queue
+				// notice: a bot that alternates "queued" and "sending
+				// you queued pack" cannot restart it for ever.
+				if !t.s.queueSet {
+					t.s.queueUntil, t.s.queueSet = t.now+t.p.QueueWait, true
+				}
+				if t.now >= t.s.queueUntil {
+					t.fail(KindQueueTimeout)
+					return
+				}
+				t.setTimer(TimerQueue, t.s.queueUntil-t.now)
 			}
 		}
 	case HintSlotOpen:
@@ -234,18 +244,27 @@ func (t *stepper) notice(h NoticeHint) {
 }
 
 func (t *stepper) firstOffer(o OfferInfo) {
-	if t.s.hasSidecarSize && o.Size != t.s.sidecarSize {
+	if t.s.hasSidecarSize && (o.NoSize || o.Size != t.s.sidecarSize) {
 		t.fail(KindSizeChanged)
 		return
 	}
-	acct, err := NewAccounting(o.Size, t.s.partialL, t.s.partialD, t.p.Overlap)
+	z := o.Size
+	if o.NoSize {
+		// No size: Z is only the most the sender may deliver, and the
+		// attempt can never pass check 1 of §7.5.
+		z = t.p.UnsizedLimit
+		if z == 0 {
+			z = ^uint64(0)
+		}
+	}
+	acct, err := NewAccounting(z, t.s.partialL, t.s.partialD, t.p.Overlap)
 	if err != nil {
 		t.fail(KindHeld)
 		return
 	}
 	t.stopTimer(TimerOffer)
 	t.stopTimer(TimerQueue)
-	t.s.offer, t.s.haveOffer, t.s.acct = o, true, acct
+	t.s.offer, t.s.haveOffer, t.s.acct, t.s.unsized = o, true, acct, o.NoSize
 	t.s.kind = StateOfferReceived
 	t.emit(Action{Kind: ActCheckOffer, Offer: o})
 }
@@ -369,14 +388,37 @@ func (t *stepper) enterData() {
 	case a.Vt > 0:
 		t.s.kind = StateVerifyingOverlap
 		t.setTimer(TimerStall, t.p.StallWait)
+		t.startRate()
 	default:
 		t.s.kind = StateReceiving
 		t.setTimer(TimerStall, t.p.StallWait)
+		t.startRate()
 	}
+}
+
+// startRate opens a minimum-rate window, if one is configured.
+func (t *stepper) startRate() {
+	if t.p.RateWindow > 0 && t.p.RateBytes > 0 {
+		t.s.rateRx = 0
+		t.setTimer(TimerRate, t.p.RateWindow)
+	}
+}
+
+// rateWindowEnded fails a sender that delivered less than the minimum in
+// the window just ended; otherwise the next window starts. The stall timer
+// catches a sender that sends nothing, and this one a sender that trickles
+// just often enough to keep the stall timer from firing (SECURITY.md T8).
+func (t *stepper) rateWindowEnded() {
+	if t.s.rateRx < t.p.RateBytes {
+		t.fail(KindTooSlow)
+		return
+	}
+	t.startRate()
 }
 
 func (t *stepper) enterDraining() {
 	t.stopTimer(TimerStall)
+	t.stopTimer(TimerRate)
 	t.s.kind = StateDraining
 	t.s.drained = true
 	if t.s.peerClosed {
@@ -458,6 +500,19 @@ func (t *stepper) receiving(in Input) {
 	case InPeerClosed:
 		t.s.peerClosed = true
 		a := t.s.acct
+		if t.s.unsized {
+			// Without a size, only a clean close ends the data, and
+			// only once this attempt has brought something past a
+			// complete overlap. A reset is an early end as ever.
+			if !in.OK {
+				t.fail(KindEarlyEOF)
+				return
+			}
+			t.stopTimer(TimerStall)
+			t.stopTimer(TimerRate)
+			t.unsizedEnd()
+			return
+		}
 		if a.P+a.R+t.s.inflight < a.Z {
 			t.fail(KindEarlyEOF)
 			return
@@ -465,12 +520,16 @@ func (t *stepper) receiving(in Input) {
 		// Every byte is read and some are still being processed; Draining
 		// follows when they are. The sender is not stalling.
 		t.stopTimer(TimerStall)
+		t.stopTimer(TimerRate)
 	case InTimer:
-		if in.Timer == TimerStall {
+		switch in.Timer {
+		case TimerStall:
 			t.fail(KindStalled)
-			return
+		case TimerRate:
+			t.rateWindowEnded()
+		default:
+			t.ignore()
 		}
-		t.ignore()
 	default:
 		t.ignore()
 	}
@@ -502,7 +561,24 @@ func (t *stepper) bytes(n uint64) {
 	})
 	t.s.inflight += n
 	t.s.inflightChunks++
+	t.s.rateRx += n
 	t.setTimer(TimerStall, t.p.StallWait)
+}
+
+// unsizedEnd ends an attempt of an offer without a size once the sender has
+// closed cleanly and every chunk read is processed. With nothing new past a
+// verified overlap the close is an early end; otherwise the partial goes to
+// Verifying, which ends it as EndedUnverified (§7.4).
+func (t *stepper) unsizedEnd() {
+	if t.s.inflight > 0 {
+		return // chunkDone calls again when the last chunk is processed
+	}
+	a := t.s.acct
+	if a.R == 0 || a.V < a.Vt {
+		t.fail(KindEarlyEOF)
+		return
+	}
+	t.toVerifying()
 }
 
 func (t *stepper) chunkDone(in Input) {
@@ -552,6 +628,10 @@ func (t *stepper) chunkDone(in Input) {
 	}
 	if a.A() == a.Z {
 		t.enterDraining()
+		return
+	}
+	if t.s.unsized && t.s.peerClosed {
+		t.unsizedEnd()
 	}
 }
 
@@ -607,6 +687,10 @@ func (t *stepper) verifying(in Input) {
 	case InVerifyDone:
 		if t.s.awaitingClaim {
 			t.ignore()
+			return
+		}
+		if t.s.unsized {
+			t.endUnverified(&in)
 			return
 		}
 		if k, ok := runChecks(&t.s, &in, t.p); !ok {
@@ -670,6 +754,34 @@ func (t *stepper) finalizing(in Input) {
 	default:
 		t.ignore()
 	}
+}
+
+// endUnverified ends an offer without a size (§7.4). The checks of §7.5
+// that do not need Z still apply, with the validated position A in place of
+// Z; check 1 cannot hold, so nothing is claimed or published, and the
+// outcome is EndedUnverified, never Completed. The failure checkpoint that
+// terminate requests syncs the partial and records D = A.
+func (t *stepper) endUnverified(in *Input) {
+	a := t.s.acct
+	var k ErrorKind
+	switch {
+	case t.s.inflight != 0 || a.R != a.V+a.W || a.V != a.Vt:
+		k = KindInternal
+	case t.s.overrun:
+		k = KindOverrun
+	case t.s.uncheckedWrite || t.s.poisoned:
+		k = KindStorage
+	case !in.OK:
+		k = KindDurabilityFailed
+	case in.Length != a.A():
+		k = KindSizeMismatch
+	case !completionChecks[len(completionChecks)-1].ok(&t.s, in, t.p):
+		k = KindHashMismatch
+	default:
+		t.terminate(StateEndedUnverified, Outcome{Kind: TerminalEndedUnverified, Bytes: a.A()})
+		return
+	}
+	t.fail(k)
 }
 
 func (t *stepper) complete(pub Publication, cleanup bool) {

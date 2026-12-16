@@ -18,10 +18,13 @@ import (
 
 // File name suffixes (SECURITY.md §5 rule 7 refuses names ending in them).
 const (
-	suffixPartial = ".xdccpart"
+	suffixPartial = PartialSuffix
 	suffixSidecar = ".xdccmeta"
 	suffixTemp    = ".xdccmeta.tmp"
 )
+
+// PartialSuffix ends a partial's name: <name>.xdccpart.
+const PartialSuffix = ".xdccpart"
 
 // DefaultMode is the final permission of a published file (SECURITY.md §6).
 const DefaultMode os.FileMode = 0o640
@@ -150,15 +153,27 @@ type Request struct {
 	Bot      string
 	Pack     uint32
 	WireName []byte
-	Size     uint64
-	Overlap  uint64 // O, bytes re-read and compared on resume
+	// Size is the offered size. For an offer without one (Unsized) it is
+	// only the most the transfer may write, and the sidecar records 0.
+	Size    uint64
+	Unsized bool
+	Overlap uint64 // O, bytes re-read and compared on resume
 }
 
 func (r Request) base() string { return string(r.Name.Bytes()) }
 
 func (r Request) matches(sc Sidecar) bool {
 	return sc.Network == r.Network && sc.Bot == r.Bot && sc.Pack == r.Pack &&
-		sc.WireNameB64 == base64.StdEncoding.EncodeToString(r.WireName) && sc.Size == r.Size
+		sc.WireNameB64 == base64.StdEncoding.EncodeToString(r.WireName) &&
+		sc.Unsized == r.Unsized && sc.Size == r.sidecarSize()
+}
+
+// sidecarSize is the size the sidecar records: 0 when the offer had none.
+func (r Request) sidecarSize() uint64 {
+	if r.Unsized {
+		return 0
+	}
+	return r.Size
 }
 
 func (s *Store) timestamp() string { return s.now().UTC().Format(time.RFC3339Nano) }
@@ -283,6 +298,9 @@ func validFinalName(base, n string) bool {
 // errFinalName refuses a JobFinalize final name that is not a safe name.
 var errFinalName = errors.New("final name is not a single safe file name")
 
+// errUnsizedFinalize refuses to publish a partial whose offer had no size.
+var errUnsizedFinalize = errors.New("an offer without a size is never published")
+
 // conflictName is the n-th rename candidate: "name (n).ext" (SECURITY.md §6).
 func conflictName(base string, n int) string {
 	ext := ""
@@ -403,7 +421,7 @@ func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, er
 	w := newWorker(s, req, sh, part, info, Sidecar{
 		Version: sidecarVersion, Phase: PhaseReceiving, Network: req.Network, Bot: req.Bot,
 		Pack: req.Pack, WireNameB64: base64.StdEncoding.EncodeToString(req.WireName),
-		Size: req.Size, Created: now, Updated: now,
+		Size: req.sidecarSize(), Unsized: req.Unsized, Created: now, Updated: now,
 	}, acc)
 	if err := w.writeSidecar(w.sc); err != nil {
 		if !errors.Is(err, errCrash) { // a killed process cleans nothing up
