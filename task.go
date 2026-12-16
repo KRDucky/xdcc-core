@@ -311,7 +311,7 @@ func (a *attempt) cancelled() {
 func (a *attempt) preflight() {
 	t := a.t
 	if len(t.req.fileName) > 0 {
-		name, err := policy.SafeNameFromBytes(t.req.fileName)
+		name, err := policy.SafeNameFromBytes([]byte(t.req.fileName))
 		if err != nil {
 			a.step(machine.Input{Kind: machine.InPreflight, OK: false, Err: machine.KindPolicyRefused})
 			return

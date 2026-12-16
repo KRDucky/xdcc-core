@@ -263,7 +263,7 @@ func ExamplePackRequest() {
 	base := xdcc.NewPackRequest(bot, proto.PackRef{Kind: proto.PackNumber, Value: 7})
 	var digest [32]byte // a SHA-256 the host trusts, from elsewhere
 	req := base.
-		WithFileName([]byte("episode 07.mkv")). // sanitised at Request
+		WithFileName("episode 07.mkv"). // sanitised at Request
 		WithExpectedSize(734003200).
 		WithExpectedSHA256(digest).
 		WithConflictPolicy(xdcc.ConflictRename)

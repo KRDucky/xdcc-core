@@ -1287,7 +1287,7 @@ type PackRequest struct {
 func NewPackRequest(bot proto.BotNick, pack proto.PackRef) PackRequest
 
 // Each With method returns a modified copy.
-func (r PackRequest) WithFileName(name []byte) PackRequest // sanitised by policy.SafeNameFromBytes at Request
+func (r PackRequest) WithFileName(name string) PackRequest // sanitised by policy.SafeNameFromBytes at Request
 func (r PackRequest) WithExpectedSHA256(digest [32]byte) PackRequest
 func (r PackRequest) WithExpectedSize(size uint64) PackRequest
 func (r PackRequest) WithAcceptNicks(nicks ...proto.BotNick) PackRequest

@@ -132,7 +132,7 @@ func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error
 		return nil, &TransferError{Kind: KindPolicyRefused, op: "ack policy", err: err}
 	}
 	if len(req.fileName) > 0 {
-		if _, err := policy.SafeNameFromBytes(req.fileName); err != nil {
+		if _, err := policy.SafeNameFromBytes([]byte(req.fileName)); err != nil {
 			return nil, &TransferError{Kind: KindPolicyRefused, op: "file name", err: err}
 		}
 	}
