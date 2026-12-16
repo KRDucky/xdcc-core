@@ -21,13 +21,14 @@ transfers. M9 hardens the engine against slow and hostile peers (optional
 minimum rate, per-bot retry budget, offer rate limit) and implements
 `AllowUnknownSize`, whose downloads end unverified at the partial name, never
 published; an env-gated soak test runs transfers with mixed faults for hours.
-The built-in IRC client comes later, and
-the public API is a draft until the owner reviews it. Results come from unit,
+M10 adds the built-in IRC client, package `link/ircclient` (TLS, SASL,
+STS, reconnect), for hosts without an IRC connection of their own; the public API is a draft until the owner reviews it. Results come from unit,
 property, fuzz, simulation, and differential tests, so no real-world
 compatibility is claimed. See [the G0 report](docs/G0_REPORT.md),
 [the M3 report](docs/M3_REPORT.md), [the M4 report](docs/M4_REPORT.md),
 [the M5 report](docs/M5_REPORT.md), [the M6 report](docs/M6_REPORT.md),
-[the M7 report](docs/M7_REPORT.md) and [the M8 report](docs/M8_REPORT.md).
+[the M7 report](docs/M7_REPORT.md), [the M8 report](docs/M8_REPORT.md) and
+[the M10 report](docs/M10_REPORT.md).
 
 **Platform support:** Linux only. Windows and macOS are unsupported and are not
 tested in CI.
