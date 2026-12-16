@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/KRDucky/xdcc-core/internal/machine"
 )
 
 // TestRecoveryCleanupFailures: a failed step during recovery's cleanup
@@ -193,5 +195,33 @@ func TestNames(t *testing.T) {
 	}
 	if conflictName("noext", 3) != "noext (3)" || conflictName("a.b.c", 1) != "a.b (1).c" || conflictName(".hidden", 2) != ".hidden (2)" {
 		t.Fatal("conflict names")
+	}
+}
+
+func TestInspect(t *testing.T) {
+	e := newEnv(t)
+	if _, ok := e.s.Inspect(safe(t, "none.bin")); ok {
+		t.Fatal("nothing exists")
+	}
+	w, _, _ := e.begin(e.req("x.bin", 1000))
+	feed(w, content(40, 1000)[:300], 0, 100)
+	close(w.Jobs())
+	<-w.Exited()
+	p, ok := e.s.Inspect(safe(t, "x.bin"))
+	if !ok || p.Held != HeldNone || p.Length != 300 || p.Size != 1000 || p.DurableOffset != 300 {
+		t.Fatalf("%+v", p)
+	}
+	data := content(41, 1500)
+	finalizing(t, e, data)
+	if p, ok := e.s.Inspect(safe(t, "c.bin")); ok || p.Held != HeldNone {
+		t.Fatalf("finalizing partial not recovered first: %+v", p)
+	}
+	mustEqual(t, e.read("c.bin"), data)
+	var got []machine.Outcome
+	sh := &Shared{Committed: func(o machine.Outcome, _ string) { got = append(got, o) }}
+	sh.commit(machine.Outcome{Kind: machine.TerminalCancelled}, "")
+	sh.commit(machine.Outcome{Kind: machine.TerminalCancelled}, "")
+	if len(got) != 1 {
+		t.Fatal("Committed must run once")
 	}
 }

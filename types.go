@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package xdcc
+
+import (
+	"errors"
+	"strconv"
+
+	"github.com/KRDucky/xdcc-core/internal/machine"
+	"github.com/KRDucky/xdcc-core/internal/store"
+)
+
+// ErrorKind says why a transfer failed (ARCHITECTURE.md §8.7). It is the same
+// type the state machine uses, so every kind it can produce is listed here.
+type ErrorKind = machine.ErrorKind
+
+const (
+	KindInternal              = machine.KindInternal
+	KindBotDenied             = machine.KindBotDenied
+	KindInvalidPack           = machine.KindInvalidPack
+	KindOfferTimeout          = machine.KindOfferTimeout
+	KindOfferChanged          = machine.KindOfferChanged
+	KindPolicyRefused         = machine.KindPolicyRefused
+	KindResumeMismatch        = machine.KindResumeMismatch
+	KindAcceptMismatch        = machine.KindAcceptMismatch
+	KindAcceptTimeout         = machine.KindAcceptTimeout
+	KindConnectFailed         = machine.KindConnectFailed
+	KindListenTimeout         = machine.KindListenTimeout
+	KindStalled               = machine.KindStalled
+	KindEarlyEOF              = machine.KindEarlyEOF
+	KindOverrun               = machine.KindOverrun
+	KindSizeMismatch          = machine.KindSizeMismatch
+	KindHashMismatch          = machine.KindHashMismatch
+	KindDiskFull              = machine.KindDiskFull
+	KindStorage               = machine.KindStorage
+	KindDurabilityFailed      = machine.KindDurabilityFailed
+	KindFinalExists           = machine.KindFinalExists
+	KindLinkLost              = machine.KindLinkLost
+	KindLinkClosed            = machine.KindLinkClosed
+	KindLinkStalled           = machine.KindLinkStalled
+	KindMailboxOverflow       = machine.KindMailboxOverflow
+	KindResumeDecisionTimeout = machine.KindResumeDecisionTimeout
+	KindQueueFull             = machine.KindQueueFull
+	KindQueueTimeout          = machine.KindQueueTimeout
+	KindQueueRemoved          = machine.KindQueueRemoved
+	KindAlreadyRequested      = machine.KindAlreadyRequested
+	KindClosingConnection     = machine.KindClosingConnection
+	KindSizeChanged           = machine.KindSizeChanged
+	KindHeld                  = machine.KindHeld
+)
+
+// RetryClass says whether a failure may be retried (§7.8). The zero value is
+// RetryNever.
+type RetryClass = machine.RetryClass
+
+const (
+	RetryNever      = machine.RetryNever
+	RetryResumable  = machine.RetryResumable
+	RetryAfterDelay = machine.RetryAfterDelay
+)
+
+// IntegrityLevel is how a completed file was checked. The zero value is the
+// weakest, IntegritySizeOnly.
+type IntegrityLevel = machine.IntegrityLevel
+
+const (
+	IntegritySizeOnly           = machine.IntegritySizeOnly
+	IntegrityCrc32Filename      = machine.IntegrityCrc32Filename
+	IntegrityMd5BotSupplied     = machine.IntegrityMd5BotSupplied
+	IntegritySha256HostSupplied = machine.IntegritySha256HostSupplied
+)
+
+// Publication is how far the final name is known to be durable. The zero
+// value is the weakest, PublicationNameUnconfirmed.
+type Publication = machine.Publication
+
+const (
+	PublicationNameUnconfirmed       = machine.PublicationNameUnconfirmed
+	PublicationNameDurabilityUnknown = machine.PublicationNameDurabilityUnknown
+	PublicationDurable               = machine.PublicationDurable
+)
+
+// TerminalKind is the kind of a committed outcome. TerminalNone is the zero
+// value and is never committed.
+type TerminalKind = machine.TerminalKind
+
+const (
+	TerminalNone      = machine.TerminalNone
+	TerminalCompleted = machine.TerminalCompleted
+	TerminalFailed    = machine.TerminalFailed
+	TerminalCancelled = machine.TerminalCancelled
+)
+
+// PublicationStage is the publication ledger's stage (§6).
+type PublicationStage = machine.LedgerStage
+
+// TransferID names a transfer within one Client.
+type TransferID uint64
+
+func (id TransferID) String() string { return "transfer-" + strconv.FormatUint(uint64(id), 10) }
+
+// PartialID names a partial file: its final name in the download directory.
+type PartialID string
+
+// HeldReason is why a partial is held for a host decision (§7.9).
+type HeldReason = store.HeldReason
+
+// PartialInfo describes a partial file.
+type PartialInfo struct {
+	ID            PartialID
+	Length        uint64 // bytes in the partial
+	Size          uint64 // the offered size, from the sidecar
+	DurableOffset uint64 // D
+	Finalizing    bool
+	Held          HeldReason
+}
+
+func partialInfo(p store.Partial) PartialInfo {
+	return PartialInfo{ID: PartialID(p.Name), Length: p.Length, Size: p.Size,
+		DurableOffset: p.DurableOffset, Finalizing: p.Phase == store.PhaseFinalizing, Held: p.Held}
+}
+
+// TransferError is a failed transfer's error. It is shared and immutable once
+// committed: do not modify it.
+type TransferError struct {
+	Kind            ErrorKind
+	Retry           RetryClass
+	Partial         *PartialInfo // nil when none
+	IntentPersisted bool         // recovery may still publish
+	op              string
+	err             error
+}
+
+func (e *TransferError) Error() string {
+	s := "xdcc: " + e.Kind.String()
+	if e.op != "" {
+		s += ": " + e.op
+	}
+	if e.err != nil {
+		s += ": " + e.err.Error()
+	}
+	return s
+}
+
+// Unwrap returns the wrapped cause, such as an *os.PathError.
+func (e *TransferError) Unwrap() error { return e.err }
+
+// PartialDisposition is what happened to the partial of a cancelled transfer.
+type PartialDisposition uint8
+
+const (
+	PartialKept PartialDisposition = iota
+	PartialDiscarded
+	PartialDiscardPending
+	partialDispositionCount
+)
+
+var partialDispositionNames = [...]string{"kept", "discarded", "discard pending"}
+
+func (d PartialDisposition) String() string {
+	if d < partialDispositionCount {
+		return partialDispositionNames[d]
+	}
+	return "unknown disposition"
+}
+
+// Completed describes a published file.
+type Completed struct {
+	Path           string // relative to the download directory
+	Size           uint64
+	Integrity      IntegrityLevel
+	Publication    Publication
+	CleanupPending bool
+	Attempts       uint32
+}
+
+// TerminalState is a committed outcome. Kind says which field is set.
+type TerminalState struct {
+	Kind      TerminalKind
+	Completed Completed          // TerminalCompleted
+	Failure   *TransferError     // TerminalFailed
+	Partial   PartialDisposition // TerminalCancelled
+}
+
+// Err returns nil for TerminalCompleted and an error otherwise.
+func (s TerminalState) Err() error {
+	switch s.Kind {
+	case TerminalCompleted:
+		return nil
+	case TerminalFailed:
+		if s.Failure != nil {
+			return s.Failure
+		}
+		return &TransferError{Kind: KindInternal}
+	case TerminalCancelled:
+		return ErrCancelled
+	}
+	return errors.New("xdcc: no outcome")
+}
+
+// ErrCancelled is TerminalState.Err for a cancelled transfer.
+var ErrCancelled = errors.New("xdcc: transfer cancelled")
+
+// ErrClientClosed is returned by methods called after Shutdown.
+var ErrClientClosed = errors.New("xdcc: client closed")
+
+// CancelDisposition is Cancel's result (§6, "Cancellation").
+type CancelDisposition = machine.CancelDisposition
+
+const (
+	CancelAccepted        = machine.CancelAccepted
+	CancelTooLate         = machine.CancelTooLate
+	CancelAlreadyFinished = machine.CancelAlreadyFinished
+)
+
+// ConflictPolicy is what Finalize does when the final name exists.
+type ConflictPolicy = store.ConflictPolicy
+
+const (
+	ConflictFail   = store.ConflictFail
+	ConflictRename = store.ConflictRename
+)
+
+// ResolutionOwner is who may still resolve an unknown publication.
+type ResolutionOwner uint8
+
+const (
+	OwnerWorker ResolutionOwner = iota
+	OwnerReconciler
+	OwnerNextStartup
+	resolutionOwnerCount
+)
+
+var ownerNames = [...]string{"worker", "reconciler", "next startup"}
+
+func (o ResolutionOwner) String() string {
+	if o < resolutionOwnerCount {
+		return ownerNames[o]
+	}
+	return "unknown owner"
+}
+
+// UnresolvedCause is why a publication is unknown.
+type UnresolvedCause uint8
+
+const (
+	CauseOperationRunning    UnresolvedCause = iota // the worker has not returned from F1 or F2
+	CauseLookupFailed                               // a name could not be inspected
+	CauseIdentityUnavailable                        // the filesystem gives no stable identity
+	CauseFileAtNeitherName                          // the file is at neither name
+	CauseWorkerPanicked                             // the storage worker panicked during F2
+	unresolvedCauseCount
+)
+
+var causeNames = [...]string{"operation running", "lookup failed", "identity unavailable", "file at neither name", "worker panicked"}
+
+func (c UnresolvedCause) String() string {
+	if c < unresolvedCauseCount {
+		return causeNames[c]
+	}
+	return "unknown cause"
+}
+
+// UnresolvedTransfer is a claimed transfer with no outcome (§6, OE-14).
+type UnresolvedTransfer struct {
+	ID        TransferID
+	Stage     PublicationStage
+	FinalName string
+	Owner     ResolutionOwner
+	Cause     UnresolvedCause
+	Attempts  uint32
+}
+
+// ShutdownMode selects how Shutdown treats running transfers.
+type ShutdownMode uint8
+
+const (
+	// ShutdownGraceful cancels every transfer whose gate is open, waits for
+	// the rest until the deadline, and reports what is left.
+	ShutdownGraceful ShutdownMode = iota
+)
+
+// ShutdownReport is Shutdown's result (§6, "Shutdown").
+type ShutdownReport struct {
+	Finished     int
+	Unresolved   []UnresolvedTransfer // no outcome committed
+	StorageBusy  []TransferID         // Cancelled, but a job is still running
+	RecoveryBusy []PartialID          // a recovery job has not reached a stop check
+}
+
+// RecoveryReport is the latest finalisation recovery result.
+type RecoveryReport = store.RecoveryReport

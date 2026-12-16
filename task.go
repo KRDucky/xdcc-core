@@ -1,0 +1,884 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package xdcc
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"time"
+
+	"github.com/KRDucky/xdcc-core/internal/machine"
+	"github.com/KRDucky/xdcc-core/internal/store"
+	"github.com/KRDucky/xdcc-core/link"
+	"github.com/KRDucky/xdcc-core/policy"
+	"github.com/KRDucky/xdcc-core/proto"
+)
+
+// The transfer task (ARCHITECTURE.md §6): one goroutine per transfer. It runs
+// the attempts, feeds the state machine its inputs, and carries out the
+// machine's actions. It never decides an outcome the machine did not.
+
+// run is the transfer task.
+func (t *Transfer) run() {
+	defer close(t.taskDone)
+	defer func() {
+		if r := recover(); r != nil {
+			// A panic in the task: commit only what the gate allows (§6).
+			switch machine.AfterTaskExit(&t.sh.Gate, true) {
+			case machine.TaskExitCommitCancelled:
+				t.commit(machine.Outcome{Kind: machine.TerminalCancelled})
+			case machine.TaskExitCommitInternal:
+				t.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: machine.KindInternal})
+			}
+		}
+		if !t.handedOff.Load() {
+			t.c.releaseSlot(t)
+		}
+	}()
+	if !t.c.sessionSend(t.ctx, sessionReq{kind: reqRegister, t: t}) {
+		t.commit(machine.Outcome{Kind: machine.TerminalCancelled})
+		return
+	}
+	defer t.c.sessionSend(context.Background(), sessionReq{kind: reqUnregister, t: t})
+
+	var retry machine.RetryState
+	for attempt := uint32(1); ; attempt++ {
+		t.mu.Lock()
+		t.attempts = attempt
+		t.mu.Unlock()
+		t.status.update(func(s *Status) { s.Attempt = attempt })
+		t.emit(Event{Kind: EventRequested, Attempt: attempt})
+		a := newAttempt(t, attempt)
+		end := a.run()
+		if end.handedOff || end.final {
+			return
+		}
+		// Between attempts nothing is expected: offers go to other routes.
+		t.c.sessionSend(t.ctx, sessionReq{kind: reqExpect, t: t, expect: expectNothing})
+		// The machine failed the attempt and nothing was committed: retry
+		// if the policy and the gate allow it, else commit the failure.
+		o := end.outcome
+		var delay time.Duration
+		ok := false
+		if !t.c.cfg.NoRetry && o.Retry != machine.RetryNever && t.sh.Gate.Load() == machine.GateOpen && !end.linkClosed {
+			retry, delay, ok = t.c.cfg.Retry.NextRetry(retry, o.Failure, end.w, rand.Uint32())
+		}
+		if !ok {
+			t.commit(o)
+			return
+		}
+		t.status.update(func(s *Status) { s.State = StateRetryWait })
+		t.emit(Event{Kind: EventRetrying, Attempt: attempt + 1, After: delay, Cause: o.Failure})
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-t.ctx.Done():
+			timer.Stop()
+			t.discardBetweenAttempts()
+			t.commit(machine.Outcome{Kind: machine.TerminalCancelled})
+			return
+		}
+	}
+}
+
+// discardBetweenAttempts answers CancelAndDiscard during the retry wait. No
+// worker holds the partial's lock then, and files are deleted only by a
+// worker holding it, so an existing partial is reported as DiscardPending
+// for the host to decide, as discardIfAsked does without a worker.
+func (t *Transfer) discardBetweenAttempts() {
+	if t.sh.Gate.Load() != machine.GateClosedDiscard {
+		return
+	}
+	t.mu.Lock()
+	name := t.name
+	t.mu.Unlock()
+	if name.IsZero() {
+		return
+	}
+	if _, exists := t.c.store.Inspect(name); exists {
+		t.mu.Lock()
+		t.discarded = PartialDiscardPending
+		t.mu.Unlock()
+	}
+}
+
+// attemptEnd is how an attempt ended.
+type attemptEnd struct {
+	outcome    machine.Outcome // a failure that the task may retry
+	final      bool            // an outcome was committed
+	handedOff  bool            // publication unknown: the reconciler owns it
+	w          uint64
+	linkClosed bool
+}
+
+type readResult struct {
+	data []byte
+	err  error
+}
+
+type timerFire struct {
+	kind machine.TimerKind
+	gen  uint32
+}
+
+type dialResult struct {
+	conn net.Conn
+	err  error
+}
+
+// attempt is one attempt's I/O around the machine.
+type attempt struct {
+	t      *Transfer
+	c      *Client
+	n      uint32
+	params machine.Params
+	s      machine.State
+	start  time.Time
+
+	name      policy.SafeName
+	haveName  bool
+	sidecar   bool // preflight found a partial for name
+	offer     proto.DccOffer
+	approved  policy.ApprovedAddr
+	worker    *store.Worker
+	results   chan store.Result
+	chunks    []uint64 // sizes of chunks submitted, oldest first
+	pending   []byte   // the chunk read for the current InBytes
+	integrity machine.IntegrityLevel
+
+	timers  [8]*time.Timer
+	fires   chan timerFire
+	dials   chan dialResult
+	conn    net.Conn
+	reads   chan readResult
+	readEnd chan struct{} // closed to stop the reader
+	ack     *ackWriter
+
+	linkClosed bool
+	cancelCh   <-chan struct{} // the transfer's ctx.Done, nil once the gate is claimed
+	done       chan struct{}   // closed when the attempt ends: timers and dialers stop posting
+	end        attemptEnd
+	ended      bool
+}
+
+func newAttempt(t *Transfer, n uint32) *attempt {
+	return &attempt{
+		t: t, c: t.c, n: n, params: t.c.params, s: machine.NewState(n), start: time.Now(),
+		results:  make(chan store.Result, store.JobQueue+4),
+		fires:    make(chan timerFire, 16),
+		dials:    make(chan dialResult, 1),
+		done:     make(chan struct{}),
+		cancelCh: t.ctx.Done(),
+	}
+}
+
+// maxChunksInFlight bounds chunk jobs submitted and not yet answered. With
+// the one checkpoint, verify or finalize job the machine allows at a time,
+// every reply fits in results, so the worker never blocks on a reply and the
+// task never blocks on a full job queue (a cycle otherwise). It also bounds
+// buffered data to maxChunksInFlight × readBuffer.
+const maxChunksInFlight = store.JobQueue / 2
+
+func (a *attempt) now() time.Duration { return time.Since(a.start) }
+
+func (a *attempt) run() attemptEnd {
+	defer close(a.done)
+	defer a.closeSocket()
+	defer a.stopTimers()
+	defer a.releaseWorker()
+
+	a.preflight()
+	for !a.ended {
+		var reads chan readResult
+		if a.pending == nil && len(a.chunks) < maxChunksInFlight {
+			reads = a.reads
+		}
+		var exited <-chan store.Exit
+		if a.worker != nil {
+			exited = a.worker.Exited()
+		}
+		select {
+		case ex := <-exited:
+			// The worker stopped by itself: it panicked or crashed.
+			a.worker = nil
+			a.c.workerGone()
+			a.workerExited(ex)
+		case m := <-a.t.mailbox:
+			a.mail(m)
+		case <-a.t.nudge:
+			if a.t.overflow.Swap(false) {
+				a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindMailboxOverflow})
+			}
+		case r := <-reads:
+			a.read(r)
+		case r := <-a.results:
+			a.result(r)
+		case f := <-a.fires:
+			a.step(machine.Input{Kind: machine.InTimer, Timer: f.kind, Gen: f.gen})
+		case d := <-a.dials:
+			a.dialed(d)
+		case <-a.cancelCh:
+			a.cancelled()
+		case <-a.c.hard:
+			// Shutdown deadline: stop without waiting on storage (§6 step 5).
+			a.end = attemptEnd{final: true}
+			a.ended = true
+		}
+	}
+	return a.end
+}
+
+// cancelled runs when the transfer's context ends. The gate decides: a
+// closed gate cancels; a claimed one means publication goes on.
+func (a *attempt) cancelled() {
+	if a.t.sh.Gate.Load().IsClosed() {
+		if a.s.Kind().Terminal() {
+			return
+		}
+		a.step(machine.Input{Kind: machine.InCancel})
+		return
+	}
+	// Claimed: keep running until the worker answers. Stop watching ctx.
+	a.cancelCh = nil
+}
+
+func (a *attempt) preflight() {
+	t := a.t
+	if len(t.req.fileName) > 0 {
+		name, err := policy.SafeNameFromBytes(t.req.fileName)
+		if err != nil {
+			a.step(machine.Input{Kind: machine.InPreflight, OK: false, Err: machine.KindPolicyRefused})
+			return
+		}
+		a.setName(name)
+	} else {
+		t.mu.Lock()
+		known := t.name
+		t.mu.Unlock()
+		if !known.IsZero() {
+			a.setName(known) // known from an earlier attempt's offer
+		}
+	}
+	a.step(a.preflightInput())
+}
+
+func (a *attempt) setName(n policy.SafeName) {
+	a.name, a.haveName = n, true
+	a.t.mu.Lock()
+	a.t.name = n
+	a.t.mu.Unlock()
+	a.t.status.update(func(s *Status) { s.Name = string(n.Bytes()) })
+}
+
+func (a *attempt) preflightInput() machine.Input {
+	in := machine.Input{Kind: machine.InPreflight, OK: true}
+	if !a.haveName {
+		return in
+	}
+	p, exists := a.c.store.Inspect(a.name)
+	if !exists {
+		return in
+	}
+	a.sidecar = true
+	if p.Held != store.HeldNone {
+		return machine.Input{Kind: machine.InPreflight, OK: false, Err: machine.KindHeld}
+	}
+	in.L, in.D = p.Length, p.DurableOffset
+	in.SidecarSize, in.HasSidecarSize = p.Size, p.Phase == store.PhaseReceiving && p.Size > 0
+	return in
+}
+
+// step feeds one input to the machine and carries out its actions.
+func (a *attempt) step(in machine.Input) {
+	var acts []machine.Action
+	a.s, acts = machine.Step(a.s, in, a.now(), &a.params)
+	for _, act := range acts {
+		a.act(act)
+	}
+	if !a.ended {
+		a.publishStatus()
+	}
+}
+
+func (a *attempt) publishStatus() {
+	acct := a.s.Accounting()
+	st := publicState(a.s)
+	a.t.status.update(func(s *Status) {
+		s.State = st
+		s.Progress = Progress{Position: max(acct.E, acct.A()), Size: acct.Z,
+			OverlapVerified: acct.V, NewBytes: acct.W}
+	})
+}
+
+func (a *attempt) act(act machine.Action) {
+	if h := a.c.cfg.taskHook; h != nil {
+		h(act.Kind)
+	}
+	switch act.Kind {
+	case machine.ActSendRequest:
+		a.sendRequest()
+	case machine.ActSendCancel:
+		a.bestEffort(proto.XdccCancel)
+	case machine.ActSendRemove:
+		a.bestEffort(proto.XdccRemove)
+	case machine.ActCheckOffer:
+		a.checkOffer()
+	case machine.ActSendResume:
+		a.sendResume(act.Position)
+	case machine.ActConnect:
+		a.connect()
+	case machine.ActListen:
+		// Passive DCC is M8; checkOffer refuses passive offers first.
+		a.step(machine.Input{Kind: machine.InSocketFailed})
+	case machine.ActCloseSocket:
+		a.closeSocket()
+	case machine.ActSetTimer:
+		a.setTimer(act.Timer, act.At, act.Gen)
+	case machine.ActStopTimer:
+		if tm := a.timers[act.Timer]; tm != nil {
+			tm.Stop()
+		}
+	case machine.ActProcessChunk:
+		data := a.pending
+		a.pending = nil
+		a.chunks = append(a.chunks, uint64(len(data)))
+		a.job(store.Job{Kind: store.JobChunk, Data: data})
+	case machine.ActSendAck:
+		if a.ack != nil {
+			a.ack.set(act.Position)
+		}
+	case machine.ActCheckpoint:
+		a.job(store.Job{Kind: store.JobCheckpoint, Trigger: act.Trigger})
+	case machine.ActVerify:
+		a.job(store.Job{Kind: store.JobVerify})
+	case machine.ActFinalize:
+		a.job(store.Job{Kind: store.JobFinalize, Final: string(a.name.Bytes()),
+			Conflict: a.t.req.conflict, Integrity: a.integrity, SHA256: a.t.req.sha256})
+	case machine.ActCommit:
+		a.commit(act.Outcome)
+	}
+}
+
+// commit ends the attempt. A retryable failure goes back to the task; any
+// other outcome is committed here.
+func (a *attempt) commit(o machine.Outcome) {
+	a.ended = true
+	a.end.w = a.s.Accounting().W
+	a.end.linkClosed = a.linkClosed
+	if o.Kind == machine.TerminalFailed && o.Retry != machine.RetryNever && !a.t.sh.Gate.Load().IsClosed() {
+		if _, committed := a.t.sh.Outcome.Load(); !committed {
+			a.end.outcome = o
+			return
+		}
+	}
+	a.end.final = true
+	if o.Kind == machine.TerminalCancelled {
+		a.discardIfAsked()
+	}
+	a.t.commit(o)
+}
+
+func (a *attempt) discardIfAsked() {
+	if a.t.sh.Gate.Load() != machine.GateClosedDiscard {
+		return
+	}
+	disp := PartialKept
+	if a.worker != nil {
+		r := a.do(store.Job{Kind: store.JobDiscard})
+		disp = PartialDiscarded
+		if r.Err != nil {
+			disp = PartialDiscardPending
+		}
+	} else if a.haveName && a.sidecar {
+		disp = PartialDiscardPending // no worker holds the lock: never delete unowned files
+	}
+	a.t.mu.Lock()
+	a.t.discarded = disp
+	a.t.mu.Unlock()
+}
+
+// job submits a storage job. The worker's queue is bounded, so this is the
+// back-pressure point; it gives up only at the shutdown deadline.
+func (a *attempt) job(j store.Job) {
+	if a.worker == nil {
+		a.result(store.Result{Kind: j.Kind, Err: &store.Error{Kind: store.KindClosed, Op: j.Kind.String()}})
+		return
+	}
+	j.Reply = a.results
+	select {
+	case a.worker.Jobs() <- j:
+	case <-a.c.hard:
+	}
+}
+
+// do runs one job and waits for it, for jobs after the attempt ended.
+func (a *attempt) do(j store.Job) store.Result {
+	reply := make(chan store.Result, 1)
+	j.Reply = reply
+	select {
+	case a.worker.Jobs() <- j:
+	case <-a.c.hard:
+		return store.Result{Err: errors.New("shutdown")}
+	}
+	select {
+	case r := <-reply:
+		return r
+	case <-a.c.hard:
+		return store.Result{Err: errors.New("shutdown")}
+	}
+}
+
+func (a *attempt) result(r store.Result) {
+	if r.Panicked {
+		return // the worker's exit follows and decides (§6, "Panic in the worker")
+	}
+	switch r.Kind {
+	case store.JobChunk:
+		if len(a.chunks) == 0 {
+			return // a chunk dropped after the attempt ended
+		}
+		n := a.chunks[0]
+		a.chunks = a.chunks[1:]
+		a.step(machine.Input{Kind: machine.InChunkDone, N: n, Chunk: chunkOutcome(r.Err)})
+	case store.JobCheckpoint:
+		in := machine.Input{Kind: machine.InCheckpointDone, Position: r.Durable}
+		switch {
+		case r.Err == nil && r.Recorded:
+			in.Checkpoint = machine.CheckpointRecorded
+		case r.Err == nil:
+			in.Checkpoint = machine.CheckpointSkipped
+		case store.KindOf(r.Err) == store.KindDurability:
+			in.Checkpoint = machine.CheckpointSyncFailed
+		default:
+			in.Checkpoint = machine.CheckpointWriteFailed
+		}
+		a.step(in)
+	case store.JobVerify:
+		in := machine.Input{Kind: machine.InVerifyDone, OK: r.Err == nil, Length: r.Length}
+		if exp := a.t.req.sha256; exp != nil && r.Err == nil {
+			in.Digest, in.Integrity = machine.DigestMismatch, machine.IntegritySha256HostSupplied
+			if *exp == r.SHA256 {
+				in.Digest = machine.DigestMatch
+			}
+		} else if exp != nil {
+			in.Digest = machine.DigestUnavailable
+		}
+		a.integrity = machine.IntegritySizeOnly
+		if in.Digest == machine.DigestMatch {
+			a.integrity = in.Integrity
+		}
+		a.step(in)
+	case store.JobFinalize:
+		a.finalized(r)
+	}
+}
+
+func chunkOutcome(err error) machine.ChunkOutcome {
+	switch {
+	case err == nil:
+		return machine.ChunkOK
+	case store.KindOf(err) == store.KindResumeMismatch:
+		return machine.ChunkMismatch
+	case store.KindOf(err) == store.KindNoSpace:
+		return machine.ChunkDiskFull
+	default:
+		return machine.ChunkStorageError
+	}
+}
+
+// finalized maps the Finalize job's result. The worker has committed any
+// conclusive outcome itself; the machine follows.
+func (a *attempt) finalized(r store.Result) {
+	if !r.Claimed {
+		a.step(machine.Input{Kind: machine.InGateLost})
+		return
+	}
+	a.step(machine.Input{Kind: machine.InGateClaimed})
+	o, ok := a.t.sh.Outcome.Load()
+	in := machine.Input{Kind: machine.InFinalizeDone, Finalize: machine.FinalizeIndeterminate}
+	if ok {
+		in.Publication, in.CleanupPending, in.IntentPersisted = o.Publication, o.CleanupPending, o.IntentPersisted
+		switch {
+		case o.Kind == machine.TerminalCompleted:
+			in.Finalize = machine.FinalizePublished
+		case o.Failure == machine.KindFinalExists:
+			in.Finalize = machine.FinalizeDifferent
+		case o.Failure == machine.KindDurabilityFailed:
+			in.Finalize = machine.FinalizeF1Failed
+		default:
+			in.Finalize = machine.FinalizeAbsent
+		}
+	}
+	a.step(in)
+	if !ok {
+		// Publication unknown: the worker handed the record to the
+		// reconciler, or closed it for startup recovery (§6).
+		owner := OwnerReconciler
+		if a.c.handoff == nil {
+			owner = OwnerNextStartup
+		}
+		a.t.handedOff.Store(owner == OwnerReconciler)
+		a.t.setUnresolved(owner, CauseLookupFailed)
+		a.ended = true
+		a.end = attemptEnd{handedOff: true}
+	}
+}
+
+func (a *attempt) releaseWorker() {
+	if a.worker == nil {
+		return
+	}
+	close(a.worker.Jobs())
+	a.t.workerBusy.Store(true)
+	select {
+	case ex := <-a.worker.Exited():
+		a.t.workerBusy.Store(false)
+		a.c.workerGone()
+		if ex.Panicked || ex.Crashed {
+			a.workerExited(ex)
+		}
+	case <-a.c.hard:
+		// Stop waiting, but count the worker until it ends: it may still
+		// hand off a record, which the late drain must close.
+		go func(w *store.Worker) {
+			<-w.Exited()
+			a.c.workerGone()
+		}(a.worker)
+	}
+	a.worker = nil
+}
+
+// workerExited handles a worker that panicked or crashed: commit only what
+// the ledger establishes (§6, machine.AfterWorkerExit).
+func (a *attempt) workerExited(ex store.Exit) {
+	if _, done := a.t.Outcome(); done || a.end.handedOff {
+		return
+	}
+	switch act, o := machine.AfterWorkerExit(a.t.sh.Ledger.Load()); act {
+	case machine.WorkerExitCommitInternal, machine.WorkerExitCommitCompleted:
+		a.t.commit(o)
+		a.end = attemptEnd{final: true}
+	case machine.WorkerExitHandOver:
+		// The worker handed its record over before exiting.
+		owner := OwnerReconciler
+		if a.c.handoff == nil {
+			owner = OwnerNextStartup
+		}
+		a.t.handedOff.Store(owner == OwnerReconciler)
+		a.t.setUnresolved(owner, CauseWorkerPanicked)
+		a.end = attemptEnd{handedOff: true}
+	default:
+		// Nothing was claimed: the transfer fails and the partial stays,
+		// up to its last durable checkpoint.
+		a.t.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: machine.KindInternal,
+			Retry: machine.Classify(machine.KindInternal)})
+		a.end = attemptEnd{final: true}
+	}
+	a.ended = true
+}
+
+// mail handles one item from the session.
+func (a *attempt) mail(m mail) {
+	switch m.kind {
+	case mailOffer:
+		a.offerMail(m.offer)
+	case mailAccept:
+		in := machine.Input{Kind: machine.InAccept, Port: m.accept.Tail.Port, Position: m.accept.Position}
+		a.t.emit(Event{Kind: EventResumeAccepted, Position: m.accept.Position})
+		a.step(in)
+	case mailNotice:
+		hint, pos, hasPos := classifyNotice(m.text)
+		text := noticeText(m.text)
+		if hint == machine.HintQueued {
+			a.t.emit(Event{Kind: EventQueued, QueuePosition: pos, HasQueuePosition: hasPos, Notice: text})
+		} else {
+			a.t.emit(Event{Kind: EventBotNotice, Notice: text})
+		}
+		a.step(machine.Input{Kind: machine.InNotice, Hint: hint})
+	case mailLinkDown:
+		a.step(machine.Input{Kind: machine.InLinkDown})
+	case mailLinkClosed:
+		a.linkClosed = true
+		if a.s.Kind().Negotiating() {
+			a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkClosed})
+		}
+	}
+}
+
+func (a *attempt) offerMail(o proto.DccOffer) {
+	k := a.s.Kind()
+	first := k == machine.StateAwaitingOffer || k == machine.StateQueued
+	if first {
+		a.offer = o
+		if !a.haveName {
+			name, err := policy.SafeNameFromWire(o.WireName)
+			if err == nil {
+				a.setName(name)
+				if p, exists := a.c.store.Inspect(name); exists {
+					// A partial exists under the offered name: preflight
+					// again with it, as if the name had been known (§7.2).
+					a.sidecar = true
+					a.restart(p)
+				}
+			}
+		}
+	}
+	info := machine.OfferInfo{Name: string(o.WireName.Bytes()), Addr: o.Endpoint.Addr, Port: o.Endpoint.Port,
+		Size: o.Size, Passive: o.Endpoint.Kind == proto.EndpointPassive}
+	a.step(machine.Input{Kind: machine.InOffer, Offer: info, FromBot: true})
+}
+
+// restart replays preflight and the sent request with the partial's state.
+// It changes no file and sends no line.
+func (a *attempt) restart(p store.Partial) {
+	in := machine.Input{Kind: machine.InPreflight, OK: p.Held == store.HeldNone, Err: machine.KindHeld,
+		L: p.Length, D: p.DurableOffset, SidecarSize: p.Size, HasSidecarSize: p.Phase == store.PhaseReceiving && p.Size > 0}
+	s, _ := machine.Step(machine.NewState(a.n), in, a.now(), &a.params)
+	if s.Kind() != machine.StateRequesting {
+		a.step(in) // held: let the machine fail this attempt
+		return
+	}
+	s, acts := machine.Step(s, machine.Input{Kind: machine.InRequestSent}, a.now(), &a.params)
+	a.stopTimers()
+	a.s = s
+	for _, act := range acts {
+		a.act(act)
+	}
+}
+
+// checkOffer is the policy decision on the first offer (SECURITY.md), then
+// the storage begin under the offered size.
+func (a *attempt) checkOffer() {
+	refuse := func(k machine.ErrorKind) {
+		a.t.emit(Event{Kind: EventOfferRejected, Cause: k})
+		a.step(machine.Input{Kind: machine.InVerdict, OK: false, Err: k})
+	}
+	o, sec := a.offer, a.c.cfg.Security
+	switch {
+	case !a.haveName:
+		refuse(machine.KindPolicyRefused) // the offered name could not be made safe
+		return
+	case o.Endpoint.Kind == proto.EndpointPassive:
+		refuse(machine.KindPolicyRefused) // passive DCC is M8
+		return
+	case !o.HasSize:
+		refuse(machine.KindPolicyRefused)
+		return
+	case sec.MaxFileSize > 0 && o.Size > sec.MaxFileSize:
+		refuse(machine.KindPolicyRefused)
+		return
+	case a.t.req.hasSize && o.Size != a.t.req.size:
+		refuse(machine.KindSizeChanged)
+		return
+	}
+	approved, err := a.c.net.Check(o.Endpoint.Addr, o.Endpoint.Port)
+	if err != nil {
+		refuse(machine.KindPolicyRefused)
+		return
+	}
+	a.approved = approved
+	req := store.Request{Name: a.name, Network: a.c.cfg.Network, Bot: string(a.t.req.bot.Bytes()),
+		Pack: a.t.req.pack.Value, WireName: o.WireName.Bytes(), Size: o.Size, Overlap: a.params.Overlap}
+	if !a.c.reserveWorker() {
+		refuse(machine.KindStorage) // the client has shut down
+		return
+	}
+	w, acct, err := a.c.store.Begin(req, &a.t.sh)
+	if err != nil {
+		a.c.workerGone()
+		k := machine.KindStorage
+		if store.KindOf(err) == store.KindHeld {
+			k = machine.KindHeld
+		}
+		refuse(k)
+		return
+	}
+	a.worker = w
+	if acct != a.s.Accounting() {
+		// The files changed between preflight and Begin.
+		refuse(machine.KindHeld)
+		return
+	}
+	a.t.mu.Lock()
+	a.t.size = o.Size
+	a.t.mu.Unlock()
+	a.t.emit(Event{Kind: EventOfferAccepted, Name: a.name, Size: o.Size})
+	a.step(machine.Input{Kind: machine.InVerdict, OK: true})
+}
+
+// sendRequest hands XDCC SEND to the link, waiting for it to be ready, and
+// fails the attempt with LinkStalled after LineSendTimeout.
+func (a *attempt) sendRequest() {
+	cmd := proto.XdccCommand{Kind: proto.XdccSend, Pack: a.t.req.pack}
+	line, err := cmd.ToLine(a.t.req.bot, a.c.cfg.XdccStyle, proto.DefaultLineBudget())
+	if err != nil {
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
+		return
+	}
+	a.publishStatus() // the wait for the link can be long
+	// Before the line, so the session knows of the request before any reply.
+	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqExpect, t: a.t, expect: expectOffer})
+	switch err := a.c.sendLine(a.t.ctx, line, link.ClassRequest, true); {
+	case err == nil:
+		a.step(machine.Input{Kind: machine.InRequestSent})
+	case errors.Is(err, errLinkClosed):
+		a.linkClosed = true
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkClosed})
+	case errors.Is(err, errLinkDown):
+		a.step(machine.Input{Kind: machine.InLinkDown})
+	case a.t.ctx.Err() != nil:
+		a.cancelled()
+	default:
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkStalled})
+	}
+}
+
+func (a *attempt) bestEffort(kind proto.XdccCommandKind) {
+	cmd := proto.XdccCommand{Kind: kind}
+	if line, err := cmd.ToLine(a.t.req.bot, a.c.cfg.XdccStyle, proto.DefaultLineBudget()); err == nil {
+		a.c.sendBestEffort(line)
+	}
+}
+
+func (a *attempt) sendResume(pos uint64) {
+	msg := proto.DccMessage{Kind: proto.DccMessageResume, Resume: proto.DccResume{
+		WireName: a.offer.WireName,
+		Tail:     proto.ReplyTail{Kind: proto.ReplyTailActive, Port: a.offer.Endpoint.Port},
+		Position: pos,
+	}}
+	body, err := msg.Encode()
+	var line proto.OutboundLine
+	if err == nil {
+		line, err = proto.CtcpPrivmsg(a.t.req.bot, body, proto.DefaultLineBudget())
+	}
+	if err != nil {
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
+		return
+	}
+	a.c.sessionSend(a.t.ctx, sessionReq{kind: reqExpect, t: a.t, expect: expectAccept, tail: msg.Resume.Tail})
+	// Failures are classified as in sendRequest.
+	switch err := a.c.sendLine(a.t.ctx, line, link.ClassReply, false); {
+	case err == nil:
+		a.t.emit(Event{Kind: EventResumeRequested, Position: pos})
+	case errors.Is(err, errLinkClosed):
+		a.linkClosed = true
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkClosed})
+	case errors.Is(err, errLinkDown):
+		a.step(machine.Input{Kind: machine.InLinkDown})
+	case a.t.ctx.Err() != nil:
+		a.cancelled()
+	default:
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkStalled})
+	}
+}
+
+func (a *attempt) setTimer(k machine.TimerKind, at time.Duration, gen uint32) {
+	if tm := a.timers[k]; tm != nil {
+		tm.Stop()
+	}
+	fires, done := a.fires, a.done
+	a.timers[k] = time.AfterFunc(max(at-a.now(), 0), func() {
+		select {
+		case fires <- timerFire{kind: k, gen: gen}:
+		case <-done:
+		}
+	})
+}
+
+func (a *attempt) stopTimers() {
+	for i, tm := range a.timers {
+		if tm != nil {
+			tm.Stop()
+			a.timers[i] = nil
+		}
+	}
+}
+
+func (a *attempt) connect() {
+	// SEC-2: refuse the zero value (GD-2) and check again immediately
+	// before connecting.
+	if a.approved.IsZero() {
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
+		return
+	}
+	addr := a.approved.AddrPort()
+	if _, err := a.c.net.Check(addr.Addr(), addr.Port()); err != nil {
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
+		return
+	}
+	ctx, done, dials := a.t.ctx, a.done, a.dials
+	dial := a.c.cfg.Dial
+	go func() {
+		defer func() { recover() }() // a host dial function must not end the process
+		dctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			select {
+			case <-done:
+				cancel()
+			case <-dctx.Done():
+			}
+		}()
+		conn, err := dial(dctx, "tcp", addr.String())
+		select {
+		case dials <- dialResult{conn, err}:
+		case <-done:
+			if conn != nil {
+				conn.Close()
+			}
+		}
+	}()
+}
+
+func (a *attempt) dialed(d dialResult) {
+	if d.err != nil {
+		if a.t.ctx.Err() != nil {
+			// Cancelling the transfer cancels the dial too, and this result
+			// can win the select over cancelCh: it is the cancellation, not
+			// a connect failure.
+			a.cancelled()
+			return
+		}
+		a.step(machine.Input{Kind: machine.InSocketFailed})
+		return
+	}
+	if k := a.s.Kind(); k != machine.StateConnecting {
+		d.conn.Close() // the attempt moved on
+		return
+	}
+	a.conn = d.conn
+	a.reads = make(chan readResult, 1)
+	a.readEnd = make(chan struct{})
+	a.ack = newAckWriter(d.conn, a.s.Accounting().Z)
+	go readLoop(d.conn, a.reads, a.readEnd)
+	if ap, err := netip.ParseAddrPort(d.conn.RemoteAddr().String()); err == nil {
+		a.t.emit(Event{Kind: EventConnected, Peer: ap})
+	}
+	a.step(machine.Input{Kind: machine.InSocketReady})
+}
+
+func (a *attempt) read(r readResult) {
+	if len(r.data) > 0 {
+		a.pending = r.data
+		a.step(machine.Input{Kind: machine.InBytes, N: uint64(len(r.data))})
+		if a.pending != nil {
+			a.pending = nil // the machine refused the bytes (overrun)
+		}
+	}
+	if r.err != nil && !a.ended && a.conn != nil {
+		a.step(machine.Input{Kind: machine.InPeerClosed})
+	}
+}
+
+func (a *attempt) closeSocket() {
+	if a.conn == nil {
+		return
+	}
+	a.ack.close()
+	close(a.readEnd)
+	a.conn.Close()
+	a.conn, a.reads, a.ack = nil, nil, nil
+}

@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/KRDucky/xdcc-core/policy"
 )
 
 // Row is a row of the §7.10 recovery table.
@@ -411,3 +413,26 @@ func (s *Store) describe(base string) Partial {
 	}
 	return p
 }
+
+// Inspect reports the state of name's partial before a transfer begins, for
+// the preflight check. A finalizing sidecar is recovered first, as Begin
+// would. It reports false when neither partial nor sidecar exists.
+func (s *Store) Inspect(name policy.SafeName) (Partial, bool) {
+	base := string(name.Bytes())
+	if sc, present, err := s.fs.readSidecar(base + suffixSidecar); err == nil && present && sc.Phase == PhaseFinalizing {
+		s.recoverOne(base)
+	}
+	if !s.exists(base+suffixSidecar) && !s.exists(base+suffixPartial) {
+		return Partial{Name: base}, false
+	}
+	return s.describe(base), true
+}
+
+func (s *Store) exists(name string) bool { return !s.fs.stat(stepCount, name).absent }
+
+// RecoverName runs recovery for one partial, by its final name, as a
+// reconciler recovery job does (ARCHITECTURE.md §6, "Reconciler jobs"). Its
+// lock is taken without blocking: a busy partial is reported and unchanged.
+// It reports false when there is nothing left to recover: the sidecar is
+// gone, or no longer finalizing.
+func (s *Store) RecoverName(name string) (RecoveryEntry, bool) { return s.recoverOne(name) }

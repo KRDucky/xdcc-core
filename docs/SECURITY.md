@@ -133,7 +133,9 @@ This resolves an ambiguity in the earlier table, which listed these prefixes as 
 
 `IPPrefix` refuses host bits and over-long lengths. A rule inside `::ffff:0:0/96` becomes its IPv4 form, so it matches the addresses it names. A shorter IPv6 rule that contains that range, such as `::/0`, is refused: addresses are canonicalised first, so it could never match the mapped addresses it appears to cover. Each list holds at most 256 rules.
 
-`ApprovedAddr` has unexported fields, so another package can only get one from `Check` or as the zero value. Go cannot rule the zero value out the way the Rust version's `compile_fail` tests did, so the zero value is invalid by design: `IsZero` reports it, and every API that takes an `ApprovedAddr` must refuse it (`GO_PORT.md` GD-2, `policy/unforgeable_test.go`). It records one policy decision for one endpoint at one moment. **It does not authenticate the peer, and it does not replace checking again.** The future `net` layer must call `Check` immediately before connecting (SEC-2). Parsing an offer never produces one, and no policy function takes an offer type.
+`ApprovedAddr` has unexported fields, so another package can only get one from `Check` or as the zero value. Go cannot rule the zero value out the way the Rust version's `compile_fail` tests did, so the zero value is invalid by design: `IsZero` reports it, and every API that takes an `ApprovedAddr` must refuse it (`GO_PORT.md` GD-2, `policy/unforgeable_test.go`). It records one policy decision for one endpoint at one moment. **It does not authenticate the peer, and it does not replace checking again.** Since M6 the engine's connect calls `Check` again immediately before connecting (SEC-2). Parsing an offer never produces one, and no policy function takes an offer type.
+
+**Implemented in M6** (root package). SEC-2: the engine's connect refuses a zero `ApprovedAddr` and checks the destination with `NetPolicy` again immediately before dialling, also when the host supplies `Config.Dial`. Offers are checked for size, passive mode (refused until M8), destination and accounting before anything is opened. Inbound lines from the host are copied and capped at 8,703 bytes with no CR, LF or NUL (`link.NewInboundLine`), and a full transfer mailbox fails the transfer instead of blocking the session.
 
 **Ports.** Whether any live bot listens below 1024 is unverified (`COMPATIBILITY.md` Q3). HexChat carries a similar check, commented out, which suggests it once caused a problem.
 
@@ -269,6 +271,7 @@ DCC is plaintext unless using SDCC, which itself does not verify certificates [S
 | Reconciliation attempts | 8 per record, then only on host request. Records keep their transfer slot, so concurrent transfers bounds them. |
 | Recovery jobs | None automatic. At most one queued per partial, only on host request. |
 | IRC link channels | 256 inbound, 64 outbound |
+| Session queues | 1,024 outbound lines, 1,024 requests held for `LinkReady` |
 | Finished outcomes retained | 1,024 |
 | Filename input | 512 bytes |
 | Bot notice retained | 512 bytes |

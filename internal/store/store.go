@@ -35,6 +35,9 @@ type Options struct {
 	Mode os.FileMode
 	// Now is the clock for sidecar timestamps, default time.Now.
 	Now func() time.Time
+	// Failpoints are armed at open, for the engine's tests. The store is
+	// internal, so this is not part of any public API.
+	Failpoints []Failpoint
 }
 
 // Store is one download directory.
@@ -58,7 +61,14 @@ type Store struct {
 // Open opens the download directory. This is the only lookup by absolute path
 // (SECURITY.md §6).
 func Open(path string, opts Options) (*Store, error) {
-	return open(path, opts, nil)
+	var fp *failpoints
+	if len(opts.Failpoints) > 0 {
+		fp = &failpoints{}
+		for _, p := range opts.Failpoints {
+			fp.arm(p)
+		}
+	}
+	return open(path, opts, fp)
 }
 
 func open(path string, opts Options, fp *failpoints) (*Store, error) {

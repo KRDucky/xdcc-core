@@ -77,7 +77,8 @@ One module. Making `proto` a nested module later keeps its import path, so it is
 ```text
 xdcc-core/
 ├── go.mod                module github.com/KRDucky/xdcc-core, go 1.27
-├── *.go                  package xdcc: Client, Transfer, Event, TransferError, Config
+├── *.go                  package xdcc: Client, Transfer, Event, TransferError, Config,
+│                         and, unexported, the engine and DCC net layer (M6)
 ├── proto/                IRC lines, CTCP, DCC, XDCC commands, notices (implemented)
 ├── policy/               NetPolicy, filename sanitiser, limits (implemented)
 ├── profile/              Compatibility profiles
@@ -86,8 +87,6 @@ xdcc-core/
 ├── internal/
 │   ├── machine/          Negotiation and transfer state machines (M3)
 │   ├── store/            Partial files, sidecars, finalisation
-│   ├── dccnet/           Connect, listen, ACK framing (the net layer of §4)
-│   ├── engine/           Session actor, transfer tasks, retry
 │   ├── sim/              Fake IRC server and scriptable bot (M4)
 │   └── golden/           Golden-vector replay for tests (exists)
 ├── <package>/testdata/   Golden vectors and fuzz corpora, never compiled into a binary
@@ -95,7 +94,9 @@ xdcc-core/
 └── docs/                 Includes docs/research/, reproducible evidence that is never built or shipped
 ```
 
-The net layer is named `dccnet` so it does not shadow the standard library's `net` in files that import both. Go has no visibility level between one package and everyone, so anything outside `internal/` is importable by Curator and becomes API; the packages §8.1 calls internal live under `internal/`, and the toolchain refuses imports of them from other modules.
+**Changed in M6:** the engine (session actor, transfer tasks, retry, reconciler) and the DCC net layer (connect, reader, ACK writer) are unexported code in the root package, in `session.go`, `task.go`, `reconciler.go` and `dcc.go`, not packages `internal/engine` and `internal/dccnet`. The public types (`Transfer`, `Event`, `Status`, `TransferError`) are built and updated by the engine at every step; a separate package would have needed either exported setters on them, or a second copy of each type and a translation layer. Keeping both in one package keeps them unexported, so they are still not API under §8.1. The rules of §4 for those layers still apply, and are kept by file: `dcc.go` decides no policy, and the engine files parse no protocol. Passive listening (M8) is added the same way.
+
+Go has no visibility level between one package and everyone, so anything outside `internal/` is importable by Curator and becomes API; the packages §8.1 calls internal live under `internal/`, and the toolchain refuses imports of them from other modules.
 
 The CI check that forbids `unsafe`, `reflect` and cgo currently excludes all of `internal/`, for `internal/golden`. It must be narrowed to `internal/golden` before any library code is added under `internal/`.
 
@@ -105,7 +106,7 @@ Go has no build features. The split that features gave is enforced by import rul
 
 | Former feature | Go equivalent |
 |---|---|
-| `runtime` | Packages `xdcc` (root), `internal/engine`, `internal/dccnet`, `internal/store`, `link`. A host that imports only pure packages never links them. |
+| `runtime` | Packages `xdcc` (root, with the engine and DCC net layer), `internal/store`, `link`. A host that imports only pure packages never links them. |
 | `irc-client` | Package `link/ircclient`. It is the only package that imports `crypto/tls`. |
 | `hash-md5` | A configuration option, off by default. `crypto/md5` is in the standard library, so nothing is added to the module. |
 
@@ -113,7 +114,7 @@ Go has no build features. The split that features gave is enforced by import rul
 
 | Pure packages must not | Why |
 |---|---|
-| Import a runtime package: `xdcc`, `link`, `link/ircclient`, `internal/engine`, `internal/dccnet`, `internal/store` | The layering of §4 |
+| Import a runtime package: `xdcc`, `link`, `link/ircclient`, `internal/store` | The layering of §4 |
 | Directly import `os`, `io/fs`, `net` (but `net/netip` is allowed), `syscall`, `golang.org/x/sys/...`, `crypto/rand`, `math/rand`, `math/rand/v2`, `log`, `log/slog` | No I/O and no randomness (GO_PORT.md §3, Determinism) |
 | Contain a `go` statement | No goroutines |
 | Call `time.Now`, `time.Since`, `time.Until`, `time.Sleep`, `time.After`, `time.Tick`, `time.NewTimer`, `time.NewTicker`, or `time.AfterFunc` | Time is passed in. `time` itself is allowed, for `time.Duration`. |
@@ -129,11 +130,11 @@ Go has no build features. The split that features gave is enforced by import rul
 | `internal/machine` | States, transitions, invariants. Takes events and returns actions. | Do I/O. Time is passed in. |
 | `profile` | Compatibility values | Contain logic or weaken security |
 | `internal/store` | All filesystem access, through a directory descriptor and `openat2` lookups beneath it (§5) | Interpret network input as paths |
-| `internal/dccnet` | Sockets, ACK framing, listener lifetime | Decide policy. It receives an approved address type. |
-| `internal/engine` | Goroutines, channels, timers, retry | Contain protocol parsing |
+| DCC net layer (`dcc.go` in `xdcc`) | Sockets, ACK framing, listener lifetime | Decide policy. It receives an approved address type. |
+| Engine (`session.go`, `task.go`, `reconciler.go`, `client.go` in `xdcc`) | Goroutines, channels, timers, retry | Contain protocol parsing |
 | `link` | IRC channel pair, epochs, built-in pump | Understand DCC |
 
-`policy.ApprovedAddr` has unexported fields, and only `NetPolicy.Check` builds a non-zero one. `dccnet.Connect` will take that type and refuse its zero value. So the type system requires a decision, though more weakly than a compile-time proof, because any package can write the zero value (GO_PORT.md GD-2). `dccnet` must still check again immediately before connecting (SEC-2). `policy.SafeName` works the same way for SEC-4. It lives in `policy`, not `store`, because sanitising needs no filesystem and later layers share it.
+`policy.ApprovedAddr` has unexported fields, and only `NetPolicy.Check` builds a non-zero one. The engine's connect takes that type and refuses its zero value. So the type system requires a decision, though more weakly than a compile-time proof, because any package can write the zero value (GO_PORT.md GD-2). Connect still checks again immediately before dialling (SEC-2); both are in `attempt.connect` since M6. `policy.SafeName` works the same way for SEC-4. It lives in `policy`, not `store`, because sanitising needs no filesystem and later layers share it.
 
 ## 5. Dependencies
 
@@ -259,6 +260,16 @@ flowchart LR
 
 **The session actor never waits on a transfer.** It delivers to each transfer's mailbox, a channel of capacity 64, with a non-blocking send: a `select` with the send and a `default` case. On a full mailbox, a notice is dropped and counted. An offer or ACCEPT that cannot be delivered fails that attempt with `MailboxOverflow`, class `Resumable`. Per-nick rate limits run first, so a full mailbox needs a flood or a stuck transfer, and it affects only that transfer.
 
+**Routing.** Each inbound DCC message or notice goes to at most one transfer, chosen the same way every time. Several transfers can match one nick: the per-bot gate allows one transfer per requested bot, but a nick named in `WithAcceptNicks` can also be another transfer's bot, and routes follow nick changes. The session keeps, per route, a phase (awaiting an offer, offered, or idle), the order in which its current request was made, the wire name of the last offer it delivered, and the tail of a pending RESUME. A transfer tells the session, before it sends the line, that it is about to request a pack (awaiting, a new order, no RESUME pending) or send RESUME (the RESUME's tail), and between attempts that it expects nothing (idle). Requests and the lines that follow go through the same FIFO channel, so the session knows the expectation before any reply can arrive. Among the routes whose bot or accepted nicks match the sender:
+
+| Message | Candidates | Ranking, best first |
+|---|---|---|
+| DCC SEND | All | A route whose last offer had the same wire name, so a retransmitted or changed re-offer reaches the transfer it belongs to; then awaiting, offered, idle; then a route whose requested bot is the sender over one that only accepts the sender; then the oldest request |
+| DCC ACCEPT | Routes with a RESUME pending, whose tail kind parses it | Tail matches the RESUME (the port for active DCC, the token for passive); then requested bot over accepted nick; then the oldest request. With no match the best candidate still gets it, and its machine fails the attempt with `AcceptMismatch`, as with a single route. |
+| Notice | All | Awaiting, offered, idle; then requested bot over accepted nick; then the oldest request |
+
+A delivered offer moves its route to offered. With one candidate the rule reduces to the earlier behaviour, delivery by nick, except that an ACCEPT with no RESUME pending is ignored as unsolicited. XDCC offers carry no pack number, so two transfers waiting on one nick for different packs cannot be told apart by the offer alone. The rule makes the choice deterministic and keeps re-offers with the transfer they belong to; a host that needs certainty requests from such a nick one pack at a time.
+
 **Panics.** In Go an unrecovered panic in any goroutine ends the whole process, the host included. So every goroutine the library starts has a top-level deferred function that recovers a panic, reports it as `Failed(Internal)` for its transfer where an outcome is still allowed, and sends that goroutine's exit signal. Deferred calls run while a panic unwinds, so the exit signal fires on panic as well as on return. A fatal runtime error, such as running out of memory, cannot be recovered and is a process crash.
 
 ### Outcome, status, and events
@@ -271,7 +282,7 @@ Reporting has three separate surfaces, and **no transfer ever waits on a consume
 | Status and progress | Latest-value cell: the value behind a mutex, and one notify channel of capacity 1 per watcher | Latest value | Never |
 | Observational events | One bounded channel per subscriber, capacity 256, with a missed count | Best effort. A slow subscriber misses events and is told so. | Never |
 
-**Latest-value cell.** The writer stores the new value, then makes a non-blocking send of an empty struct on each watcher's notify channel. A full notify channel already holds a pending wake-up, so the send is skipped. Each watcher, after any update, either has a wake-up pending or will next read a value at least that new. Notifications coalesce, and the writer never waits. The ACK writer is the single watcher of its own cell.
+**Latest-value cell.** An update reads, changes and stores the value under one lock, so concurrent writers (the transfer task, and whichever goroutine commits the outcome) never lose each other's changes, and once the state is terminal a later progress update keeps it. The writer stores the new value, then makes a non-blocking send of an empty struct on each watcher's notify channel. A full notify channel already holds a pending wake-up, so the send is skipped. Each watcher, after any update, either has a wake-up pending or will next read a value at least that new. Notifications coalesce, and the writer never waits. The ACK writer is the single watcher of its own cell.
 
 **Outcome cell.** The commit claims the cell with `CompareAndSwap`, stores the outcome, and then closes `done`. Only the claimant closes it, so it is closed exactly once. `Wait` selects on `done` and its context.
 
@@ -364,13 +375,13 @@ func (rx *OutboundRx) Close()
 |---|---|
 | **Concurrency** | The directions are independent. A pending read never delays a write, and a full outbound queue never stops inbound draining. |
 | **Ownership** | `Client` owns `IrcLink`. The host owns `InboundTx` and `OutboundRx`, and can use them from separate goroutines. The built-in client is just another pump over the same pair. |
-| **Line format** | Raw bytes with no CRLF. `InboundLine` refuses more than 8191 + 512 bytes. `proto.OutboundLine` already refuses CR, LF, and NUL. |
+| **Line format** | Raw bytes with no CRLF. `InboundLine` refuses more than 8191 + 512 bytes. `proto.OutboundLine` already refuses CR, LF, and NUL. `NewInboundLine` copies its input, and `Deliver` and `TryDeliver` copy `OwnNick` and `Nick`, so the host may reuse its buffers once the call returns. |
 | **Ordering** | FIFO within each direction. No ordering holds across directions. Lines are not reordered by class. |
 | **Delivery** | At most once. Acceptance by a channel does not mean the server received the line. Lost lines surface as protocol timers, never as false state. |
 | **Inbound back-pressure** | Capacity 256. `Deliver` waits for capacity. The session drains continuously, because it never waits on transfers or outbound capacity. |
 | **Host that cannot wait** | `TryDeliver` returns `ErrFull`, and the line may be dropped. A dropped line is equivalent to a lost IRC message. |
 | **Outbound back-pressure** | Capacity 64. The session holds a bounded queue. Its `select` has a send case on the outbound channel that is enabled only when a line is waiting: otherwise the case uses a nil channel, which never proceeds. |
-| **Transfer line requests** | A transfer sends its line request to the session in a `select` with `ctx.Done()` and a `LineSendTimeout` timer (default 30 s). Timeout fails the attempt with `LinkStalled`, class `Resumable`. |
+| **Transfer line requests** | A transfer sends its line request to the session in a `select` with `ctx.Done()` and a `LineSendTimeout` timer (default 30 s). Timeout fails the attempt with `LinkStalled`, class `Resumable`. A request that waits for `LinkReady` is held by the session, at most 1,024 of them, the size of the outbound queue that `LinkReady` moves them to (SEC-7). At the bound, requests the transfer already abandoned are dropped first; if it is still full, the new request fails as a full queue does, and the attempt fails with `LinkStalled`. |
 | **Best-effort lines** | `XDCC CANCEL` and `XDCC REMOVE` use a non-blocking send, and are dropped and counted if full. Cancellation never waits for the link. |
 | **Closing** | The library never closes the inbound channel, since several host goroutines may send on it and a send on a closed Go channel panics. Closure is a separate `done` channel that `Deliver` also selects on. The outbound channel has one sender, the session, so the session closes it. |
 | **Pacing** | Flood control belongs to the pump. The built-in pump paces lines. An embedding host applies its own. |
@@ -599,7 +610,7 @@ A `context.Context` tree: the client's root context, then one child per transfer
 | Trigger | Behaviour |
 |---|---|
 | `Cancel()` accepted | Stop reading. Run `Checkpoint(Cancel)`. Send best-effort `XDCC CANCEL`, or `XDCC REMOVE` when queued. Keep the partial. Commit `Cancelled`. |
-| `CancelAndDiscard()` accepted | As above, then a `Discard` job deletes partial and sidecar. It runs only after the gate is `Closed`, so it can never race publication, and it only deletes files this transfer created. It is never applied after `TooLate`. |
+| `CancelAndDiscard()` accepted | As above, then a `Discard` job deletes partial and sidecar. It runs only after the gate is `Closed`, so it can never race publication, and it only deletes files this transfer created. It is never applied after `TooLate`. Between attempts, in the retry wait, no worker holds the partial's lock, so nothing is deleted and an existing partial is reported as `PartialDiscardPending`. |
 | `Shutdown(ctx, ShutdownGraceful)` | See below |
 | Process death | Sidecars and partial files allow a later resume (§7.9, §7.10) |
 
@@ -612,7 +623,7 @@ Every `select` in the transfer task can be left by any of its cases, by the rule
 3. Wait for transfers to resolve, until the deadline: the earlier of ctx's deadline and `ShutdownDeadline` (default 30 s). Subscribers are never waited on.
 4. Set the reconciler's stop flag for recovery jobs. Queued ones are dropped, and no new one is accepted. Before the deadline, the reconciler gives every record, dormant ones included, one more attempt, within the time left.
 5. At the deadline, stop waiting for the remaining transfer tasks. They cannot be aborted, but their contexts were cancelled in step 2, and every blocking point in a transfer task watches its context, so they return without waiting on storage. The supervisor commits `Cancelled` for closed gates. A worker still running a job keeps running, and is listed in `StorageBusy`.
-6. Stop the reconciler. Every record still open is closed, which releases its handles, lock, and slot, and its owner becomes `NextStartup`. A probe still running is abandoned, and its result is discarded when it returns. A recovery job still running is listed in `RecoveryBusy`. It keeps its partial's lock until it reaches its next stop check, and takes no further step. Its result is not reported, and the next recovery establishes the state from the disk.
+6. Stop the reconciler. It starts no further job. A worker still running can hand off a record after the reconciler's last receive, so the `Client` counts storage workers from `Begin` until they exit, and keeps receiving handed-off records, closing each at once, until none is left; a worker hands off before it exits, so the last one's record is received. No worker begins after that. Every record still open is closed, which releases its handles, lock, and slot, and its owner becomes `NextStartup`. A probe still running is abandoned, but it keeps its own record, so no record is used by two goroutines: when the probe returns, a conclusive result is committed, as a worker's would be after `Shutdown`, and otherwise the record is closed then. A recovery job still running is listed in `RecoveryBusy`. It keeps its partial's lock until it reaches its next stop check, and takes no further step. Its result is not reported, and the next recovery establishes the state from the disk.
 7. For each claimed transfer with no outcome, read the ledger.
 
 | Ledger at deadline | Action | Why |
@@ -667,7 +678,7 @@ func (c UnresolvedCause) String() string
 | What happens next | Result |
 |---|---|
 | The worker finishes while the process lives | It commits normally, even after `Shutdown` returned, if its result is conclusive. Held handles see it. Exactly once holds. |
-| The worker's probe is `Indeterminate` after `Shutdown` | No reconciler remains. The worker closes the record, and the owner becomes `NextStartup`. Nothing is committed. |
+| The worker's probe is `Indeterminate` after `Shutdown` | No reconciler remains. The record it hands off is closed at once (step 6), and the owner becomes `NextStartup`, which no later write changes back. Nothing is committed. |
 | The process exits first | No outcome in this process. Startup recovery establishes the state from the disk. |
 | The operation never returns | `Wait` stays pending, and `Outcome()` reports false. Nothing in user space can resolve a stuck kernel operation. Hosts bound the wait with a context deadline, which is safe because leaving `Wait` changes nothing. Streams stay open. |
 | The operation returned, and publication could not be established | `Wait` stays pending, and `Outcome()` reports false, as in "Reconciliation". Streams end when the owner becomes `NextStartup`. |
@@ -1236,7 +1247,7 @@ Everything below is a proposal, except §8.3, which is implemented. Names may ch
 
 | Stable from v0.1 | Internal |
 |---|---|
-| `Client`, `NewClient`, `Transfer`, `PackRequest`, `proto.PackRef`, `proto.BotNick` | `internal/engine`, `internal/machine`, actor messages |
+| `Client`, `NewClient`, `Transfer`, `PackRequest`, `proto.PackRef`, `proto.BotNick` | The unexported engine, `internal/machine`, actor messages |
 | `Event`, `EventItem`, `Status`, `Progress`, `TerminalState` | Timer implementation |
 | `TransferError`, `ErrorKind`, `RetryClass` | Sidecar internals |
 | `Config`, `SecurityPolicy`, `policy.NetPolicy`, `RetryPolicy` | ACK writer |
@@ -1421,7 +1432,7 @@ const (
 func (d CancelDisposition) String() string
 ```
 
-`NewClient` runs finalisation recovery before returning (§7.10). A `Held(PublicationUnknown)` partial does not fail `NewClient`. A `*Transfer` is safe for concurrent use. `Wait` may be called from any number of goroutines, and each gets the same outcome. It returns `ctx.Err()` if ctx ends first, which changes nothing. `TerminalState.Err()` returns nil for `Completed` and an error otherwise, for callers that want one. `Events` may be called any number of times, and each `range` over its result is one subscription, made when the loop starts and ended by `break`, by ctx, or by the stream ending (§6). Paths are Go strings, which hold any bytes, so non-UTF-8 names survive.
+`NewClient` runs finalisation recovery before returning (§7.10). A `Held(PublicationUnknown)` partial does not fail `NewClient`. It claims the link only once nothing else can fail, so after an error the host may retry with the same link. `Request` returns at once: its ctx bounds only that call, and a transfer is stopped with `Cancel` or `Shutdown`, since each transfer's context is a child of the client's (§6, "Cancellation"). A `*Transfer` is safe for concurrent use. `Wait` may be called from any number of goroutines, and each gets the same outcome. It returns `ctx.Err()` if ctx ends first, which changes nothing. `TerminalState.Err()` returns nil for `Completed` and an error otherwise, for callers that want one. `Events` may be called any number of times, and each `range` over its result is one subscription, made when the loop starts and ended by `break`, by ctx, or by the stream ending (§6). Paths are Go strings, which hold any bytes, so non-UTF-8 names survive.
 
 Example:
 

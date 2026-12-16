@@ -9,7 +9,7 @@ Current project state for contributors and agents. Keep this short and update it
 - **Language (owner decision, 2026-12-15):** Go 1.27, module `github.com/KRDucky/xdcc-core`, `CGO_ENABLED=0`, so that Curator can import it. The Rust implementation was ported (G0, `GO_PORT.md`, `G0_REPORT.md`) and removed; it remains in git history. Licence GPL-3.0-or-later.
 - **Platform scope (owner decision, 2026-11-03):** Linux only. Windows and macOS CI and support commitments are removed. Historical M0 to M2 results remain evidence for their revisions. Conservative filename sanitization is unchanged.
 - **Phase:** 0, research and design package delivered, and revised after independent review of nine findings in three rounds, plus one clarification. **Phase 0 is not closed.** It awaits owner review, and unresolved questions remain in `COMPATIBILITY.md` §5.
-- **Implementation:** M0, M1 and M2 are merged through PR #1, PR #2 and PR #3, reviewed, and passed post-merge CI. G0, merged through PR #6 at `63d7b01` with hosted CI green, reproduces M1 and M2 in Go packages `proto` and `policy`, checked against the Rust results with golden vectors. M3, the pure transfer state machines in `internal/machine`, is merged through PR #7 at `6a907f7` (`M3_REPORT.md`). M4, the simulated IRC server and XDCC bot in `internal/sim`, is on `m4-sim` (`M4_REPORT.md`). M5, storage in `internal/store`, is on `m5-store` (`M5_REPORT.md`). The library has no network or runtime I/O yet; the simulator is test infrastructure. `docs/research/` remains research only.
+- **Implementation:** M0, M1 and M2 are merged through PR #1, PR #2 and PR #3, reviewed, and passed post-merge CI. G0, merged through PR #6 at `63d7b01` with hosted CI green, reproduces M1 and M2 in Go packages `proto` and `policy`, checked against the Rust results with golden vectors. M3, the pure transfer state machines in `internal/machine`, is merged through PR #7 at `6a907f7` (`M3_REPORT.md`). M4, the simulated IRC server and XDCC bot in `internal/sim`, is on `m4-sim` (`M4_REPORT.md`). M5, storage in `internal/store`, is on `m5-store` (`M5_REPORT.md`). M6, the active download engine in the root package `xdcc` with the host boundary in `link`, is on `m6-engine` (`M6_REPORT.md`); its public API is a draft awaiting the owner's review. Passive DCC (M8) and the built-in IRC client are not implemented. `docs/research/` remains research only.
 - **Gate:** on 2026-12-15 the owner authorised M3 to M11, M12 provisionally, and delegated design decisions. Merging when CI passes is also authorised. Tests against public IRC networks or third-party bots, and publication, still need the owner.
 - **Repository:** M2 merged through PR #3 at merge commit `f73fe1ad9de78ff5756fb3aaaae0d4fd62b008e7`. Main CI run 41590039217 passed all seven jobs. See `M2_REPORT.md`. `dev/irc-lab/` is the owner's Docker lab: it is not part of any milestone, so stage files selectively.
 - **Local machine:** Go 1.27.5 is in `/usr/local/go/bin`; an older Go earlier on `PATH` must not be used. Rust tools under `~/.cargo` are no longer needed.
@@ -45,6 +45,7 @@ Current project state for contributors and agents. Keep this short and update it
 | M3 state machines, tests, mutation results, choices for review | `M3_REPORT.md` |
 | M4 simulated IRC server and bot, profiles, faults | `M4_REPORT.md` |
 | M5 storage, recovery, platform table, L1 and L2 results | `M5_REPORT.md` |
+| M6 engine, link, observation tests, API draft | `M6_REPORT.md` |
 
 ## Key findings
 
@@ -115,12 +116,13 @@ The Rust crates had `publish = false`; the Go module has no tagged version. Othe
 
 ## Next step
 
-M6, the active download engine (`DEVELOPMENT_PLAN.md` M6), on top of M3 to M5. The mutation tool the plan expected at M3 is still open.
+M7, resume across disconnects and process restarts (`DEVELOPMENT_PLAN.md` M7), on top of M6. Open from M6: the owner's review of the public API draft, OT-12 (with M7's resume policy), OT-31. The mutation tool the plan expected at M3 is still open.
 
 ## Change log
 
 | Date | Change |
 |---|---|
+| 2026-12-15 | M6 implemented in the root package and `link` on `m6-engine`, with `M6_REPORT.md`. The engine lives in the root package, not `internal/engine` (ARCHITECTURE §3). Five bugs found by the M6 tests and fixed, among them a worker/task deadlock and a dropped record after a panic during F2. Graphify's second review of PR #8 (15 findings, 10 visible) fixed, and a FIN/RST flake in the simulator. |
 | 2026-12-15 | M5 implemented in `internal/store` on `m5-store`, with `M5_REPORT.md`. Platform table measured on ext4, xfs, btrfs, tmpfs and ZFS. Two bugs found and fixed: swapped-name publication and ext4 inode reuse (`file_birth`). Graphify's 15 findings on PR #8 reviewed; 10 visible ones fixed. |
 | 2026-12-15 | M4 implemented in `internal/sim` on `m4-sim`, with `M4_REPORT.md`. PR #7 (M3) merged at `6a907f7`. CI actions moved to Node 24 releases. |
 | 2026-12-15 | M3 implemented in `internal/machine` on `m3-state-machines`, with `M3_REPORT.md`. Not pushed. |

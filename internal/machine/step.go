@@ -127,6 +127,9 @@ func (t *stepper) negotiation(in Input) {
 	case InLinkDown:
 		t.fail(KindLinkLost)
 		return
+	case InAbort:
+		t.fail(in.Err)
+		return
 	}
 	switch t.s.kind {
 	case StatePreflight:
@@ -394,6 +397,16 @@ func (t *stepper) enterVerifying() {
 
 // data handles the §7.3 states.
 func (t *stepper) data(in Input) {
+	if in.Kind == InAbort {
+		// Once verification runs, the attempt has every byte; from the
+		// Finalize job on, only the worker may decide (§6).
+		if t.s.kind >= StateVerifying {
+			t.ignore()
+			return
+		}
+		t.fail(in.Err)
+		return
+	}
 	if in.Kind == InCancel {
 		if t.s.kind == StateFinalizing {
 			t.ignore() // the gate is claimed: too late (§6)
