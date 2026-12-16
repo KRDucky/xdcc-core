@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# M11 sender logic inside KVIrc (KVS, run at startup with kvirc -e "parse <this file>").
+#
+# Connects with /server, joins CHANNEL, waits until TARGET is in CHANNEL, then
+# runs KVIrc's own dcc.send (MODE=active, bound to and advertising DCC_IP) or
+# dcc.rsend -z (MODE=passive: the mIRC zero-port form, port 0 plus a token).
+# DCC RESUME is left to KVIrc's DCC module. "resend" from TARGET re-runs the
+# send; "quit" from TARGET or TIMEOUT_S ends the session and KVIrc. Events go
+# to /out/events.log, the final state to /out/status.txt.
+
+foreach(%k,IRC_HOST,IRC_PORT,NICK,CHANNEL,TARGET,FILE,MODE,DCC_IP,DCC_PORTS,TIMEOUT_S)
+{
+	%E{%k} = $system.getenv(%k)
+}
+%Connected = 0
+%Joined = 0
+%Offers = 0
+%Done = 0
+%T0 = $unixtime
+
+alias(m11log)
+{
+	%line = "$unixtime $0-"
+	file.write -a /out/events.log "%line$lf"
+}
+
+alias(m11finish)
+{
+	if(%Done)
+		return
+	%Done = 1
+	m11log finish $0-
+	%line = "$0-"
+	file.write /out/status.txt "%line$lf"
+	quit "m11 $1-"
+	timer -s -p (m11exit,2000)
+	{
+		quit -q
+	}
+}
+
+alias(m11offer)
+{
+	%Offers++
+	if($str.equal(%E{MODE},passive))
+		%cmd = "dcc.rsend -z %E{TARGET} %E{FILE}"
+	else
+		%cmd = "dcc.send -i=%E{DCC_IP} %E{TARGET} %E{FILE}"
+	m11log offer $0- /%cmd
+	eval %cmd
+}
+
+event(OnIRC,m11)
+{
+	%Connected = 1
+	m11log connected %E{IRC_HOST}/%E{IRC_PORT}
+	join %E{CHANNEL}
+}
+
+event(OnIRCConnectionTerminated,m11)
+{
+	if(!%Done)
+		m11finish error IRC connection lost
+}
+
+event(OnQueryMessage,m11)
+{
+	if(!$str.equal($0,%E{TARGET}))
+		return
+	if($str.equal($3,resend,1))
+		m11offer resend requested
+	else if($str.equal($3,quit,1))
+		m11finish ok quit requested
+}
+
+event(OnDCCFileTransferConnectionInProgress,m11)
+{
+	m11log dcc_connecting id=$0 nick=$dcc.remoteNick($0) file=$dcc.localFileName($0) local=$dcc.localIp($0):$dcc.localPort($0) remote=$dcc.remoteIp($0):$dcc.remotePort($0) proto=$dcc.protocol($0) type=$dcc.connectionType($0)
+}
+
+event(OnDCCFileTransferBegin,m11)
+{
+	m11log dcc_begin id=$0 nick=$dcc.remoteNick($0) file=$dcc.localFileName($0) local=$dcc.localIp($0):$dcc.localPort($0) remote=$dcc.remoteIp($0):$dcc.remotePort($0) proto=$dcc.protocol($0) type=$dcc.connectionType($0)
+}
+
+event(OnDCCFileTransferSuccess,m11)
+{
+	m11log dcc_success bytes=$0 id=$1 status=$dcc.transferStatus($1)
+}
+
+event(OnDCCFileTransferFailed,m11)
+{
+	m11log dcc_failed bytes=$1 id=$2 reason=$0
+}
+
+# DCC options at runtime: the port range, and fast send only when M11_FAST_SEND asks.
+%p = $str.split(-,%E{DCC_PORTS})
+option boolUserDefinedPortRange 1
+option uintDccMinPort %p[0]
+option uintDccMaxPort %p[1]
+if($str.equal($system.getenv(M11_FAST_SEND),0))
+	option boolUseFastDccSend 0
+if($str.equal($system.getenv(M11_FAST_SEND),1))
+	option boolUseFastDccSend 1
+
+m11log start IRC_HOST=%E{IRC_HOST} IRC_PORT=%E{IRC_PORT} NICK=%E{NICK} CHANNEL=%E{CHANNEL} TARGET=%E{TARGET} FILE=%E{FILE} MODE=%E{MODE} DCC_IP=%E{DCC_IP} DCC_PORTS=%E{DCC_PORTS} TIMEOUT_S=%E{TIMEOUT_S}
+m11log settings UseFastDccSend=$option(boolUseFastDccSend) UserDefinedPortRange=$option(boolUserDefinedPortRange) DccMinPort=$option(uintDccMinPort) DccMaxPort=$option(uintDccMaxPort) DccSendPacketSize=$option(uintDccSendPacketSize) AcceptMismatchedPortDccResumeRequests=$option(boolAcceptMismatchedPortDccResumeRequests) AcceptBrokenFileNameDccResumeRequests=$option(boolAcceptBrokenFileNameDccResumeRequests)
+
+timer -p (m11tick,1000)
+{
+	if(%Done)
+		return
+	%age = $($unixtime - %T0)
+	if(!%Connected)
+	{
+		if(%age > 60)
+			m11finish error no IRC connection within 60 s
+		return
+	}
+	if(!%Joined)
+	{
+		if($channel(%E{CHANNEL}) != 0)
+		{
+			%Joined = 1
+			m11log joined %E{CHANNEL}
+		} else if(%age > 90) {
+			m11finish error could not join %E{CHANNEL}
+		}
+		return
+	}
+	if(%Offers == 0)
+	{
+		if($chan.ison(%E{TARGET},$channel(%E{CHANNEL})))
+		{
+			m11log target_present %E{TARGET}
+			m11offer target present
+		}
+	}
+}
+
+timer -s -p (m11timeout,$(%E{TIMEOUT_S} * 1000))
+{
+	m11finish ok timeout
+}
+
+server -q=%E{NICK} %E{IRC_HOST} %E{IRC_PORT}
