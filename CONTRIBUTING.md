@@ -75,6 +75,30 @@ is a behaviour change and needs the same review as one that alters a unit test.
 - Make no bot compatibility or filesystem durability claims without recorded
   test evidence.
 
+## API compatibility
+
+`docs/api/<package>.export` holds the API of each public package (`root` is
+the module root; `link/ircclient` would be `link_ircclient`), written by
+`apidiff` from the last reviewed state. To see what a branch changes in the
+API, run from the repository root:
+
+```sh
+go install golang.org/x/exp/cmd/apidiff@v0.0.0-20261214193729-c46b427933ef
+mod=$(go list -m)
+for pkg in $(go list ./... | grep -v -e '/internal/' -e '/internal$' -e '/tools/'); do
+  rel=${pkg#"$mod"}; name=$(echo "${rel#/}" | tr / _); name=${name:-root}
+  echo "== $pkg"
+  if [ -f "docs/api/$name.export" ]; then apidiff "docs/api/$name.export" "$pkg"
+  else echo "new package: no baseline"; fi
+done
+```
+
+An incompatible change needs a reason in the pull request and, from v1 on, a
+new major version ([VERSIONING.md](docs/VERSIONING.md)). CI runs the same
+comparison: it reports before v1 and fails from v1. When a release is
+tagged, or the owner approves an API change, regenerate the baseline with
+`apidiff -w "docs/api/$name.export" "$pkg"` in the same loop and commit it.
+
 ## Review and licensing
 
 Changes are reviewed before merging. This repository uses GPL-3.0-or-later; see
