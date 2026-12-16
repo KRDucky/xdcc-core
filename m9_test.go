@@ -145,28 +145,46 @@ func TestSilentSenders(t *testing.T) {
 	}
 }
 
-// writeTimer records the longest Write on a connection: the ACK writer's.
-type writeTimer struct {
+// ackGate holds every Write on a connection, the ACK writer's, until
+// release: a peer whose receive buffer is full and stays full, on any
+// kernel. Close releases a held Write, as closing a socket does.
+type ackGate struct {
 	net.Conn
-	longest atomic.Int64
+	release <-chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+	held    atomic.Int64 // writes that had to wait
 }
 
-func (c *writeTimer) Write(b []byte) (int, error) {
-	start := time.Now()
-	n, err := c.Conn.Write(b)
-	if d := int64(time.Since(start)); d > c.longest.Load() {
-		c.longest.Store(d)
+func (c *ackGate) Write(b []byte) (int, error) {
+	select {
+	case <-c.release:
+	default:
+		c.held.Add(1)
+		select {
+		case <-c.release:
+		case <-c.closed:
+			return 0, net.ErrClosed
+		}
 	}
-	return n, err
+	return c.Conn.Write(b)
 }
 
-// A sender that never reads our ACKs (§3.3 ACK "no read"): the ACK writes
-// back up into full socket buffers and block, and the read path goes on
-// regardless (PROTOCOL_SPEC.md §10 rules 4 and 7). The transfer completes
-// in one attempt.
+func (c *ackGate) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// A sender that never reads our ACKs while it sends (§3.3 ACK "no read"):
+// the ACK writes cannot complete, and the read path goes on regardless
+// (PROTOCOL_SPEC.md §10 rules 4 and 7). The transfer completes in one
+// attempt. The writes are held in the connection rather than by shrinking
+// socket buffers: how a kernel behaves with both directions at their
+// minimum differs between hosts, and on some it stops the data too.
 func TestAckNeverRead(t *testing.T) {
 	content := sim.Seeded(104, 4<<20)
-	conns := make(chan *writeTimer, 4)
+	release := make(chan struct{})
+	conns := make(chan *ackGate, 4)
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
 		// 1 KiB writes, so most reads are small and each one is ACKed.
 		Faults: []sim.Fault{{Kind: sim.FaultNoAckRead}, {Kind: sim.FaultSlow, N: 1024, Delay: 50 * time.Microsecond}}},
@@ -177,21 +195,63 @@ func TestAckNeverRead(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				conn.(*net.TCPConn).SetWriteBuffer(1) // the kernel's minimum
-				w := &writeTimer{Conn: conn}
-				conns <- w
-				return w, nil
+				g := &ackGate{Conn: conn, release: release, closed: make(chan struct{})}
+				select {
+				case conns <- g: // the first ones; a retry must never block in Dial
+				default:
+				}
+				return g, nil
 			}
 		})
-	o := r.mustComplete(r.request(1), content)
+	tr := r.request(1)
+	// The sender reads its ACKs once every byte is out: release the held
+	// writes when the last byte has arrived.
+	go func() {
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			if tr.Status().Progress.Position >= content.Size() {
+				break
+			}
+			select {
+			case <-tr.done:
+				close(release)
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		close(release)
+	}()
+	// On failure, show why each attempt ended.
+	var mu sync.Mutex
+	var items []EventItem
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for it := range tr.Events(ctx) {
+			mu.Lock()
+			items = append(items, it)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, it := range items {
+			if it.Kind == ItemEvent {
+				t.Logf("event %+v", it.Event)
+			}
+		}
+	})
+	o := r.mustComplete(tr, content)
 	if o.Completed.Attempts != 1 {
 		t.Fatalf("attempts %d", o.Completed.Attempts)
 	}
-	w := <-conns
-	// The ACK path did block: the sender read nothing until the data was
-	// out, so writes waited on full buffers while reads went on.
-	if d := time.Duration(w.longest.Load()); d < 20*time.Millisecond {
-		t.Fatalf("the longest ACK write took %v: the buffers never filled, so the test shows nothing", d)
+	// The ACK path was blocked while the data was read.
+	if g := <-conns; g.held.Load() == 0 {
+		t.Fatal("no ACK write was held, so the test shows nothing")
 	}
 }
 
