@@ -30,6 +30,8 @@ func TestAckModelReplay(t *testing.T) {
 		{"Resume 5 GiB, 4-byte wrapping", f, 5 * gib, 4, false, false, true, false, true},
 		{"Resume 5 GiB, 8-byte", f, 5 * gib, 8, false, false, true, true, false},
 		{"Resume 5 GiB, 8-byte, initial ACK", f, 5 * gib, 8, true, false, true, true, false},
+		// Not in the model's table; E1 ran it and it behaved as modelled.
+		{"Resume 5 GiB, 4-byte, initial ACK", f, 5 * gib, 4, true, false, true, false, true},
 		{"Forced wide, 4-byte", f, 0, 4, false, true, false, false, true},
 		{"Forced wide, 8-byte", f, 0, 8, false, true, false, true, false},
 	}
@@ -45,10 +47,12 @@ func TestAckModelReplay(t *testing.T) {
 			pos, early := c.resume, false
 			if c.initial {
 				v.feed(encode(pos))
+				v.judge(pos)
 			}
 			for pos < c.size {
 				pos = min(c.size, pos+64<<20)
 				v.feed(encode(pos))
+				v.judge(pos) // the receiver acknowledges all that was sent
 				if pos < c.size && v.highwater >= c.size {
 					early = true
 				}
@@ -57,6 +61,11 @@ func TestAckModelReplay(t *testing.T) {
 			want := [3]bool{c.guessed, c.finalOK, c.earlyAtSize}
 			if got != want {
 				t.Fatalf("got (guessed, final ok, early) %v, want %v", got, want)
+			}
+			// judge, which the simulated sender uses, agrees with the
+			// model's own test of the third column.
+			if v.early != c.earlyAtSize {
+				t.Fatalf("judge says early %v, want %v", v.early, c.earlyAtSize)
 			}
 		})
 	}

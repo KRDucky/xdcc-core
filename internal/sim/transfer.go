@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -58,6 +59,9 @@ type transferEvent struct {
 	left    time.Duration
 	reason  string
 	guessed bool
+	wide    bool // the view read 8-byte frames at the end
+	early   bool // lastack >= size came too early (ackView.early)
+	start   uint64
 	md5     [16]byte
 }
 
@@ -229,6 +233,11 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 	var mu sync.Mutex
 	view := newAckView(t.size, start, iroffer && cfg.Mirc64, iroffer)
 	view.keep = cfg.TraceAcks
+	// written is the position up to which data has been handed to the
+	// socket, raised before each write: no honest ACK can exceed it, which
+	// is how the view tells an early lastack >= size (§11.3).
+	var written atomic.Uint64
+	written.Store(start)
 	notify := make(chan struct{}, 1)
 	readerDone := make(chan struct{})
 	var readErr error
@@ -240,6 +249,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 			if n > 0 {
 				mu.Lock()
 				view.feed(buf[:n])
+				view.judge(written.Load())
 				mu.Unlock()
 				select {
 				case notify <- struct{}{}:
@@ -281,6 +291,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 		<-readerDone
 		mu.Lock()
 		end.reason, end.sent, end.n, end.guessed = reason, sent, view.highwater, view.guessedWide
+		end.wide, end.early, end.start = view.wide, view.early, start
 		values := append([]uint64(nil), view.values...)
 		mu.Unlock()
 		for _, v := range values {
@@ -393,6 +404,7 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 		if f, ok := t.fault(FaultCorruptAt); ok && f.Offset >= pos && f.Offset < pos+n {
 			p[f.Offset-pos] ^= 0xff
 		}
+		written.Store(pos + n)
 		conn.SetWriteDeadline(time.Now().Add(cfg.IdleTimeout))
 		if _, err := conn.Write(p); err != nil {
 			var ne net.Error

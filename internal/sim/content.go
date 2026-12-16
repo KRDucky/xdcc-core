@@ -32,6 +32,8 @@ type seeded struct {
 	seed, size uint64
 	once       sync.Once
 	sum        [32]byte
+	md5Once    sync.Once
+	md5Sum     [16]byte
 
 	mu          sync.Mutex
 	cache       [seededBlock]byte

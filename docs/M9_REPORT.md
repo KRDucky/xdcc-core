@@ -1,7 +1,85 @@
 # M9 report: large files, hostile peers and power loss
 
-**Branch:** `m9-l3` (this section)
-**Authorization:** owner go-ahead for M3 to M11, 2026-12-15, with design decisions delegated.
+**Date:** 2026-12-16
+**Authorization:** owner go-ahead for M3 to M12, 2026-12-15, with design decisions delegated.
+
+M9 was split into parts on separate branches. Each part has its own section.
+
+## Large files and ACK modes
+
+**Branch:** `m9-large`, on `main` at `1402921`.
+**Scope:** ACK policies, acceptance A20 to A22 (`DEVELOPMENT_PLAN.md` §4).
+
+### What was built
+
+| Part | File | Behaviour |
+|---|---|---|
+| ACK policy | `ack.go`, `config.go`, `request.go`, `client.go` | `AckPolicy{Width, Initial}`, with `AckWidth` `AckWidthAuto` (rule D9: 4 bytes up to `0xFFFFFFFF`, 8 above), `AckWidth4` and `AckWidth8`. `Initial` sends one ACK of the request position before any data, never for a zero-length file. The zero value is the default (`DefaultAckPolicy`). Set on `Config.Ack`, overridden per request by `PackRequest.WithAckPolicy`. An unknown width fails `NewClient`, and `Request` with `PolicyRefused`. |
+| ACK writer | `dcc.go`, `task.go` | Takes the width from the policy and the size, and starts its cell at the request position `P`, so nothing at or below `P` is ever sent (§10 rule 2) unless the policy asks for the initial ACK. 4-byte frames above 4 GiB carry the low word. |
+| Simulator | `internal/sim` | `Bot.AckReports` returns, per ended transfer, the sender's view in §11.3's terms: `GuessedWide` (forced 8-byte), `FinalCorrect` (`lastack == size`), and `Early` (`lastack >= size` too early). `Early` is decided the first time the high-water mark reaches the size: an honest receiver never acknowledges more than the size, nor more than was handed to the socket. The model replay (`TestAckModelReplay`) checks that this agrees with the model's own test in all twelve rows. The iroffer MD5 of seeded content is computed once per pack. |
+
+ACKs remain advisory. No policy can make a transfer complete falsely, because completion is decided locally (`ARCHITECTURE.md` §7.5).
+
+### How to run
+
+The large tests generate their packs (`sim.Seeded`), so only the receiving side writes to disk, one file at a time, deleted when each test ends. They need up to 18 GiB free in `TMPDIR` and run only with `XDCC_LARGE=1`; a test without room skips itself and says how much it needs. Default `go test ./...` is unaffected.
+
+```sh
+export TMPDIR=<a directory on a disk with 18 GiB free>
+XDCC_LARGE=1 go test -count=1 -timeout 90m -v \
+  -run '^(TestAckModesIroffer|TestLargeTransfer|TestResumeAcross4GiB)$' .
+```
+
+The default-run tests for this part are `TestAckPolicyFrames`, `TestAckPolicyValidation` and `TestAckPolicyOnTheWire` (root package), and `TestAckModelReplay` (`internal/sim`).
+
+Runs below were on Linux 7.3, an AMD Ryzen 9 9900X, with `TMPDIR` on ZFS (zstd), Go 1.27.5, without `-race`. The receiver is the library, the sender the `iroffer-like` simulator, over loopback.
+
+### A22: the §11.3 table against `iroffer-like`
+
+`TestAckModesIroffer`, 6 GiB file. Each resume row first downloads to `resume + 64 KiB` with the default policy and a sender that closes there, so the row's transfer requests from exactly `resume` (checked). Every row ran twice: with the receiver at full speed, and with a receiver that reads the last 32 MiB at about 50 MB/s, as E1's 200 MB/s receiver did. `NoRetry` is set, so each row's own outcome is seen; a resumable failure is then finished by a transfer with the default policy.
+
+Sender's view: the three columns as the simulated sender reported them. All 26 runs matched the table.
+
+| Row | Forced 8-byte | Final state correct | Too early | Local, full speed | Local, slow tail |
+|---|---|---|---|---|---|
+| Fresh, 4-byte wrapping | no | yes | no | completed | completed |
+| Fresh, 8-byte | yes | yes | no | completed | completed |
+| Fresh, 4-byte, initial ACK of 0 | yes | **no** | **yes** | completed | resumable, 3,414,119 B short, then completed |
+| Resume 1 GiB, 4-byte | no | yes | no | completed | completed |
+| Resume 1 GiB, 8-byte | yes | yes | no | completed | completed |
+| Resume 1 GiB, 4-byte, initial ACK | yes | **no** | **yes** | completed | resumable, 3,557,212 B short, then completed |
+| Resume 5 GiB, 4-byte wrapping | yes | **no** | **yes** | completed | resumable, 3,939,361 B short, then completed |
+| Resume 5 GiB, 8-byte | yes | yes | no | completed | completed |
+| Resume 5 GiB, 8-byte, initial ACK | yes | yes | no | completed | completed |
+| `mirc_dcc64`, 4-byte | n/a (8-byte read) | **no** | **yes** | completed | resumable, 3,941,725 B short, then completed |
+| `mirc_dcc64`, 8-byte | n/a (8-byte read) | yes | no | completed | completed |
+| Resume 5 GiB, 4-byte, initial ACK (E1's extra row) | yes | **no** | **yes** | resumable, 1,662,976 B short, then completed | resumable, 4,099,932 B short, then completed |
+| Resume 5 GiB, default policy | yes | yes | no | completed | completed |
+
+"Completed" means `TerminalCompleted` and the published file's streamed SHA-256 equals the pack's, every time. "Resumable" means `TerminalFailed` with `EarlyEOF` ("connection closed early"), class `RetryResumable`, nothing published, and one unheld partial short of the size; the default-policy transfer then completed with a matching SHA-256.
+
+**Findings.** A sender that waits for the final ACK never lost data, even with the slow receiver. A sender misled into an early close lost the tail whenever the receiver was behind (6 of 6 slow-tail rows) and sometimes at full speed (1 of 6), as E1 observed against iroffer-dinoex 3.35. The library reported every loss as a resumable failure and never as success. Timing: about 45 s a row; 11 min for the full-speed pass, 10 min for the slow-tail pass.
+
+### A20 and A21: large transfers and resume across 4 GiB
+
+| Test | What | Result |
+|---|---|---|
+| `TestLargeTransfer/5_GiB` | 5 GiB, fresh, in a child process (A12's method: `getrusage` `ru_maxrss`) | 34 s, 151 MiB/s, **peak RSS 18.4 MiB**, SHA-256 matches |
+| `TestLargeTransfer/17_GiB` | 17 GiB, fresh, child process | 1 min 57 s, 149 MiB/s, peak RSS 35.6 MiB, SHA-256 matches |
+| `TestResumeAcross4GiB` | 5 GiB; the sender closes at 3 GiB, then at 4.5 GiB; automatic retries | Three attempts, from 0, 3 GiB − 64 KiB (below 4 GiB, ending above it) and 4.5 GiB − 64 KiB (above 4 GiB). 8-byte ACKs in each, the sender's view right in each (never early, final `lastack == size`). 38 s, SHA-256 matches. |
+
+A21's limit is 64 MiB for a 5 GiB transfer: 18.4 MiB. The 17 GiB peak is higher, still under the limit; why it grows with size was not investigated.
+
+### CI
+
+`.github/workflows/ci.yml` gains a `large` job on `main` pushes and manual runs, like the acceptance job: it frees disk by removing preinstalled toolchains (the runner has about 14 GB free; 17 GiB does not fit otherwise) and runs the three tests with `XDCC_LARGE=1`, limit 150 min. Locally they take 25 min together, so they should fit on a slower runner. **Not yet run on GitHub:** whether the disk step frees enough for 17 GiB is unverified; if not, that subtest skips with a message, and the rest still runs.
+
+### Open
+
+- `TransferError.Partial` is documented as the partial a failure left, but the engine never fills it in; the tests read `Client.Partials` instead. Not changed here.
+- The 17 GiB transfer's peak RSS (35.6 MiB) is about twice the 5 GiB one.
+- These results are against the model of iroffer-dinoex in the simulator, not against any real sender. E1 is the real-sender evidence; Q1 stays open for M11.
+
 
 ## L3 power-loss replay
 
