@@ -157,9 +157,19 @@ func (r *reconciler) closeRecord(rc *record) {
 
 // nextJob returns the next runnable job: a due record first, then a
 // recovery job.
+//
+// It takes none once stop is signalled. run checks stop before calling it,
+// but shutdown can close stop, and then take the records, in between; a
+// probe begun then would hold its record past Shutdown. shutdown closes stop
+// before it sets stopping under mu, so this check sees it from then on.
 func (r *reconciler) nextJob() (func(), bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	select {
+	case <-r.stop:
+		return nil, false
+	default:
+	}
 	now := time.Now()
 	for _, rc := range r.recs {
 		if !rc.dormant && !rc.due.After(now) {
@@ -249,7 +259,9 @@ func (r *reconciler) recover(name string) {
 	r.c.mu.Lock()
 	rep := &r.c.recovery
 	replaced := false
-	kept := rep.Entries[:0]
+	// A new array: callers of RecoveryReport read the old one without
+	// the client's lock.
+	kept := make([]store.RecoveryEntry, 0, len(rep.Entries)+1)
 	for _, x := range rep.Entries {
 		switch {
 		case x.Name != name:

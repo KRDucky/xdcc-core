@@ -42,8 +42,11 @@ type SecurityPolicy struct {
 	Net *policy.NetPolicy
 	// MaxFileSize refuses larger offers. Zero means no limit.
 	MaxFileSize uint64
-	// AllowUnknownSize accepts the legacy offer shape without a size. It is
-	// refused by default: without a size, completion cannot be established.
+	// AllowUnknownSize is reserved for accepting the legacy offer shape
+	// without a size, which would end as EndedUnverified, never Completed
+	// (ARCHITECTURE.md §7.4). That outcome is not implemented yet, so
+	// NewClient refuses a Config that sets it; offers without a size are
+	// refused with a policy error.
 	AllowUnknownSize bool
 	// Passive configures passive DCC. The zero value refuses passive
 	// offers (SECURITY.md §7).
@@ -99,6 +102,7 @@ type Config struct {
 	failpoints     []store.Failpoint
 	reconcileFirst time.Duration
 	taskHook       func(machine.ActionKind)
+	afterHard      func() // Shutdown, right after the deadline is signalled
 }
 
 func (c *Config) params() machine.Params {
@@ -131,6 +135,9 @@ func (c *Config) withDefaults() (Config, error) {
 	}
 	if err := out.Security.Passive.validate(); err != nil {
 		return out, err
+	}
+	if out.Security.AllowUnknownSize {
+		return out, errors.New("xdcc: Security.AllowUnknownSize is not supported yet: offers without a size are always refused")
 	}
 	if out.Retry == (RetryPolicy{}) {
 		out.Retry = DefaultRetryPolicy()

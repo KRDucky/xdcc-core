@@ -110,6 +110,50 @@ func TestShutdownWithF2Blocked(t *testing.T) {
 	}
 }
 
+// A transfer task stuck in storage when the shutdown deadline passes ends
+// its attempt on the deadline. Its gate was closed by Shutdown, so its
+// outcome is Cancelled (§6 step 5), never an unresolved entry with nothing
+// committed. The hook lets the task end before the supervisor looks, the
+// order in which the supervisor used to skip the commit.
+func TestShutdownDeadlineCommitsClosedGate(t *testing.T) {
+	for i := range runs(20, 10) {
+		release, entered := make(chan struct{}), make(chan struct{})
+		var tr *Transfer
+		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike}, withFailpoints(
+			store.Failpoint{Step: store.StepCreate, Mode: store.FailBlock, Release: release, Entered: entered, Times: 1}),
+			func(c *Config) {
+				c.afterHard = func() {
+					close(release)
+					select {
+					case <-tr.taskDone:
+					case <-time.After(10 * time.Second):
+						t.Error("the task did not end after the deadline")
+					}
+				}
+			})
+		tr = r.request(1)
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Begin not reached")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		rep, err := r.c.Shutdown(ctx, ShutdownGraceful)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range rep.Unresolved {
+			if u.ID == tr.ID() {
+				t.Fatalf("run %d: a closed gate reported unresolved: %+v", i, u)
+			}
+		}
+		if o, ok := tr.Outcome(); !ok || o.Kind != TerminalCancelled {
+			t.Fatalf("run %d: outcome %v %v, want Cancelled", i, ok, o.Kind)
+		}
+	}
+}
+
 // OT-17: Cancel racing the gate claim, 10,000 times at the plan's counts.
 // Accepted always gives Cancelled with nothing published; TooLate never does.
 func TestCancelRacesGateClaim(t *testing.T) {

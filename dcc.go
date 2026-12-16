@@ -4,8 +4,10 @@ package xdcc
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
 	"net"
+	"os"
 	"sync"
 	"time"
 )
@@ -36,20 +38,30 @@ func readLoop(conn net.Conn, out chan<- readResult, end <-chan struct{}) {
 // ackWriter owns the write half (PROTOCOL_SPEC.md §10). It reads a
 // latest-value cell, always sends the newest position, finishes every frame
 // it starts, and never stalls the read path.
+//
+// A write that times out is not the end of the stream: the peer may only be
+// slow to read, and a stop-and-wait sender waits for the next ACK, the final
+// one above all (rule 5). The writer keeps the unwritten rest of a started
+// frame and tries again, so the stream stays aligned; a frame of which
+// nothing was written is dropped for the newest position. Any other write
+// error means the write half is gone and nothing more can be sent, so the
+// writer stops. That does not fail the attempt: ACKs are advisory (rule 7),
+// and a sender that resets right after its last byte leaves that byte
+// readable while the ACK write already fails. The read path decides.
 type ackWriter struct {
 	conn   net.Conn
 	wide   bool // 8-byte ACKs (§11.4, D9)
 	mu     sync.Mutex
 	pos    uint64
-	sent   uint64
+	sent   uint64 // the newest position whose frame is fully written
 	notify chan struct{}
 	quit   chan struct{}
 	once   sync.Once
 	exited chan struct{}
 }
 
-// ackWriteTimeout bounds one frame write. A peer that stops reading our
-// ACKs cannot block anything: the writer only gives up on itself.
+// ackWriteTimeout bounds one write call. A peer that stops reading our ACKs
+// cannot block anything: the writer tries again with the frame it started.
 const ackWriteTimeout = 30 * time.Second
 
 func newAckWriter(conn net.Conn, size uint64) *ackWriter {
@@ -75,39 +87,61 @@ func (w *ackWriter) run() {
 	defer close(w.exited)
 	defer func() { recover() }()
 	var frame [8]byte
-	for last := false; !last; {
-		select {
-		case <-w.notify:
-		case <-w.quit:
-			last = true // send the newest position once more, briefly, then stop
+	var rest []byte // the unwritten part of the current frame
+	var cur uint64  // the position rest encodes
+	last := false   // close was called: send the newest position once more, briefly
+	for {
+		if len(rest) == 0 {
+			w.mu.Lock()
+			pos := w.pos
+			w.mu.Unlock()
+			if pos == w.sent {
+				if last {
+					return
+				}
+				select {
+				case <-w.notify:
+				case <-w.quit:
+					last = true
+				}
+				continue
+			}
+			if w.wide {
+				binary.BigEndian.PutUint64(frame[:], pos)
+				rest = frame[:8]
+			} else {
+				binary.BigEndian.PutUint32(frame[:4], uint32(pos))
+				rest = frame[:4]
+			}
+			cur = pos
 		}
-		w.mu.Lock()
-		pos := w.pos
-		w.mu.Unlock()
-		if pos == w.sent {
-			continue
-		}
-		var b []byte
-		if w.wide {
-			binary.BigEndian.PutUint64(frame[:], pos)
-			b = frame[:8]
-		} else {
-			binary.BigEndian.PutUint32(frame[:4], uint32(pos))
-			b = frame[:4]
+		if !last {
+			select {
+			case <-w.quit:
+				last = true
+			default:
+			}
 		}
 		timeout := ackWriteTimeout
 		if last {
 			timeout = time.Second
 		}
 		w.conn.SetWriteDeadline(time.Now().Add(timeout))
-		for len(b) > 0 { // a started frame is always finished
-			n, err := w.conn.Write(b)
-			if err != nil {
-				return
-			}
-			b = b[n:]
+		untouched := len(rest) == 4 && !w.wide || len(rest) == 8
+		n, err := w.conn.Write(rest)
+		rest = rest[n:]
+		if len(rest) == 0 {
+			w.sent = cur
 		}
-		w.sent = pos
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) || last {
+			return // the write half is gone, or close is waiting
+		}
+		if n == 0 && untouched {
+			rest = nil // nothing of it was written: send the newest instead
+		}
 	}
 }
 

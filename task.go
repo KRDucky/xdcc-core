@@ -266,9 +266,28 @@ func (a *attempt) run() attemptEnd {
 			// Shutdown deadline: stop without waiting on storage (§6 step 5).
 			a.end = attemptEnd{final: true}
 			a.ended = true
+			a.hardStop()
 		}
 	}
 	return a.end
+}
+
+// hardStop commits what a closed gate allows when the shutdown deadline
+// ends the attempt: Cancelled, as the supervisor would (§6 step 5), so the
+// outcome never depends on whether Shutdown sees this task still running.
+// A claimed gate commits nothing here: Shutdown reads the ledger. Nothing
+// waits on storage, so a discard asked for is reported pending.
+func (a *attempt) hardStop() {
+	gate := a.t.sh.Gate.Load()
+	if !gate.IsClosed() {
+		return
+	}
+	if gate == machine.GateClosedDiscard && (a.worker != nil || a.haveName && a.sidecar) {
+		a.t.mu.Lock()
+		a.t.discarded = PartialDiscardPending
+		a.t.mu.Unlock()
+	}
+	a.t.commit(machine.Outcome{Kind: machine.TerminalCancelled})
 }
 
 // cancelled runs when the transfer's context ends. The gate decides: a

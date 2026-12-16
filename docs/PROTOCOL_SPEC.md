@@ -430,7 +430,7 @@ Exact accounting and edge cases are in `ARCHITECTURE.md` §7.6.
 1. ACKs are absolute file positions, big-endian.
 2. **No ACK before data.** An ACK may be sent only after at least one byte of this attempt has been verified or written, so its value always exceeds the request position. KVIrc sends one at connection on resume (`DccFileTransfer.cpp:314`), which triggers a mis-detection in iroffer (§11.3).
 3. ACKs are coalesced, and sent after a read batch, at a byte threshold, and at a time threshold.
-4. ACKs are written on a path that cannot stall the receive path. Only the newest value matters, but a started frame is always finished so the stream stays aligned.
+4. ACKs are written on a path that cannot stall the receive path. Only the newest value matters, but a started frame is always finished so the stream stays aligned. A write that times out does not end the ACK stream: the writer keeps the unwritten rest of a started frame and tries again, and drops a frame of which nothing was written for the newest value. Only an error that leaves the write half unusable stops the writer, and that alone does not fail the attempt (rule 7): a sender that resets right after its last byte leaves that byte readable while the ACK write already fails, so the read path decides.
 5. The final ACK is sent as soon as the validated position reaches `size`, whether the last byte was written or verified. The receiver then reads until EOF or a grace timer.
 6. Data past `size` is never written. It fails with `Overrun` if it arrives before completion.
 7. ACKs are advisory bookkeeping. Nothing in the receiver depends on the peer's use of them.

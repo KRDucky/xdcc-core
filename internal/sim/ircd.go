@@ -32,7 +32,7 @@ type Server struct {
 	conns    map[net.Conn]bool // every accepted connection, registered or not
 	bots     map[*Bot]bool     // every attached bot, including one that quit
 	channels map[string]map[string]bool
-	pongs    map[string]bool // PONG tokens received, for test barriers
+	pongs    map[string]int // PONG tokens received and not yet used by Ponged
 	closed   bool
 	wg       sync.WaitGroup
 }
@@ -235,9 +235,9 @@ func (s *Server) handle(u *user, m message) {
 			token := m.params[n-1]
 			s.mu.Lock()
 			if s.pongs == nil {
-				s.pongs = map[string]bool{}
+				s.pongs = map[string]int{}
 			}
-			s.pongs[token] = true
+			s.pongs[token]++
 			s.mu.Unlock()
 		}
 	case "JOIN":
@@ -555,12 +555,20 @@ func (s *Server) InjectRaw(nick string, raw []byte) bool {
 	return u.enqueue(append([]byte(nil), raw...))
 }
 
-// Ponged reports whether any client has answered with PONG token: a barrier
-// that tells a test everything injected before the PING has been read.
+// Ponged reports whether a client has answered with PONG token: a barrier
+// that tells a test everything injected before the PING has been read. Each
+// PONG is used once: a true result consumes it, so a barrier that reuses a
+// token waits for a fresh reply.
 func (s *Server) Ponged(token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pongs[token]
+	if s.pongs[token] == 0 {
+		return false
+	}
+	if s.pongs[token]--; s.pongs[token] == 0 {
+		delete(s.pongs, token)
+	}
+	return true
 }
 
 // InChannel reports whether nick is in channel.

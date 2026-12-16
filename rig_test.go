@@ -346,7 +346,8 @@ func (r *rig) drained(token string) {
 		r.t.Fatal("no client to ping")
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for !r.srv.Ponged(token) || len(r.c.sess.l.Events()) > 0 {
+	for ponged := false; !ponged || len(r.c.sess.l.Events()) > 0; {
+		ponged = ponged || r.srv.Ponged(token) // consumes the PONG: test once
 		if time.Now().After(deadline) {
 			r.t.Fatalf("lines before %q were never handled", token)
 		}

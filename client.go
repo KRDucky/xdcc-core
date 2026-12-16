@@ -5,6 +5,7 @@ package xdcc
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -233,8 +234,13 @@ func (c *Client) Transfer(id TransferID) (*Transfer, bool) {
 	return t, ok
 }
 
-// Partials lists the partial files in the download directory.
+// Partials lists the partial files in the download directory. A ctx that
+// has ended before the scan returns its error; a scan already running is
+// not interrupted.
 func (c *Client) Partials(ctx context.Context) ([]PartialInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ps, err := c.store.Partials()
 	if err != nil {
 		return nil, err
@@ -246,11 +252,14 @@ func (c *Client) Partials(ctx context.Context) ([]PartialInfo, error) {
 	return out, nil
 }
 
-// RecoveryReport returns the latest recovery result.
+// RecoveryReport returns the latest recovery result. The caller owns the
+// returned entries.
 func (c *Client) RecoveryReport() RecoveryReport {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.recovery
+	rep := c.recovery
+	rep.Entries = slices.Clone(rep.Entries)
+	return rep
 }
 
 // ReconcileUnresolved gives each dormant reconciliation record one more
@@ -362,6 +371,9 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 	}
 	c.recon.shutdown(deadline)
 	close(c.hard) // §6 step 5: stop waiting on storage
+	if h := c.cfg.afterHard; h != nil {
+		h()
+	}
 	c.lateDrain()
 	close(c.sess.stop)
 	<-c.sess.exited
@@ -377,18 +389,16 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 			rep.Finished++
 			continue
 		}
-		select {
-		case <-t.taskDone:
-		default:
-			if t.sh.Gate.Load().IsClosed() {
-				// The supervisor commits Cancelled for a closed gate.
-				t.commit(machine.Outcome{Kind: machine.TerminalCancelled})
-				if t.workerBusy.Load() {
-					rep.StorageBusy = append(rep.StorageBusy, t.id)
-				}
-				rep.Finished++
-				continue
+		if t.sh.Gate.Load().IsClosed() {
+			// The supervisor commits Cancelled for a closed gate, whether
+			// or not the task is still running: a task the deadline
+			// stopped may have ended without committing.
+			t.commit(machine.Outcome{Kind: machine.TerminalCancelled})
+			if t.workerBusy.Load() {
+				rep.StorageBusy = append(rep.StorageBusy, t.id)
 			}
+			rep.Finished++
+			continue
 		}
 		act, o := machine.AtShutdownDeadline(t.sh.Ledger.Load(), !t.workerBusy.Load())
 		if act == machine.ShutdownCommitCompleted && t.sh.Gate.Load() == machine.GateClaimed {
