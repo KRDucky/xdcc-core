@@ -315,10 +315,12 @@ func TestShutdownWithStalledSubscribers(t *testing.T) {
 }
 
 // LT-10: with the host not draining outbound, cancel still finishes.
-func TestCancelWithOutboundFull(t *testing.T) {
-	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike})
-	r.p.pause()
-	defer r.p.resume()
+func TestCancelWithOutboundFull(t *testing.T) { forEachHost(t, testCancelWithOutboundFull) }
+
+func testCancelWithOutboundFull(t *testing.T, host hostKind) {
+	r := newRigOn(t, host, sim.BotConfig{Profile: sim.IrofferLike})
+	r.h.pause()
+	defer r.h.resume()
 	var trs []*Transfer
 	for i := range 80 {
 		bot, _ := proto.ParseBotNick([]byte(fmt.Sprintf("Nobody%d", i)))
@@ -345,8 +347,10 @@ func TestCancelWithOutboundFull(t *testing.T) {
 
 // LT-4: a line send abandoned at any point is either sent exactly once and
 // reported sent, or never sent.
-func TestLineSendCancelled(t *testing.T) {
-	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike})
+func TestLineSendCancelled(t *testing.T) { forEachHost(t, testLineSendCancelled) }
+
+func testLineSendCancelled(t *testing.T, host hostKind) {
+	r := newRigOn(t, host, sim.BotConfig{Profile: sim.IrofferLike})
 	bot, _ := proto.ParseBotNick([]byte("Echo"))
 	const n = 2000
 	ok := map[string]bool{}
@@ -364,7 +368,7 @@ func TestLineSendCancelled(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 	seen := map[string]int{}
-	for _, l := range r.p.lines() {
+	for _, l := range r.h.lines() {
 		var k int
 		if _, err := fmt.Sscanf(l, "PRIVMSG Echo :n%d", &k); err == nil {
 			seen[fmt.Sprintf("n%d", k)]++
