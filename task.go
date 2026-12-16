@@ -997,7 +997,8 @@ func (a *attempt) dialed(d dialResult) {
 	a.conn = d.conn
 	a.reads = make(chan readResult, 1)
 	a.readEnd = make(chan struct{})
-	a.ack = newAckWriter(d.conn, a.s.Accounting().Z)
+	acct := a.s.Accounting()
+	a.ack = newAckWriter(d.conn, acct.Z, acct.P, a.t.req.ack)
 	go readLoop(d.conn, a.reads, a.readEnd)
 	if ap, err := netip.ParseAddrPort(d.conn.RemoteAddr().String()); err == nil {
 		a.t.emit(Event{Kind: EventConnected, Peer: ap})

@@ -80,6 +80,11 @@ type Config struct {
 	// overrides it for one request.
 	Resume ResumePolicy
 
+	// Ack is how transfers acknowledge data, default DefaultAckPolicy (rule
+	// D9, no initial ACK). PackRequest.WithAckPolicy overrides it for one
+	// request.
+	Ack AckPolicy
+
 	// XdccStyle is how XDCC requests are written, default "XDCC SEND #n".
 	XdccStyle proto.XdccStyle
 
@@ -134,6 +139,9 @@ func (c *Config) withDefaults() (Config, error) {
 		return out, errors.New("xdcc: Config.DownloadDir is required")
 	}
 	if err := out.Security.Passive.validate(); err != nil {
+		return out, err
+	}
+	if err := out.Ack.validate(); err != nil {
 		return out, err
 	}
 	if out.Security.AllowUnknownSize {

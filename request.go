@@ -19,6 +19,8 @@ type PackRequest struct {
 	conflict    ConflictPolicy
 	resume      ResumePolicy
 	hasResume   bool
+	ack         AckPolicy
+	hasAck      bool
 }
 
 // NewPackRequest creates a request for pack from bot.
@@ -69,6 +71,13 @@ func (r PackRequest) Pack() proto.PackRef { return r.pack }
 // Config.Resume.
 func (r PackRequest) WithResumePolicy(p ResumePolicy) PackRequest {
 	r.resume, r.hasResume = p, true
+	return r
+}
+
+// WithAckPolicy sets this request's ACK policy, overriding Config.Ack, for
+// a bot whose software needs another width (PROTOCOL_SPEC.md §11.4).
+func (r PackRequest) WithAckPolicy(p AckPolicy) PackRequest {
+	r.ack, r.hasAck = p, true
 	return r
 }
 

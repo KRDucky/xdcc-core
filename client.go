@@ -110,6 +110,9 @@ func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error
 	if req.IsZero() || req.pack.Kind == proto.PackNumber && req.pack.Value == 0 {
 		return nil, &TransferError{Kind: KindPolicyRefused, op: "request"}
 	}
+	if err := req.ack.validate(); err != nil {
+		return nil, &TransferError{Kind: KindPolicyRefused, op: "ack policy", err: err}
+	}
 	if len(req.fileName) > 0 {
 		if _, err := policy.SafeNameFromBytes(req.fileName); err != nil {
 			return nil, &TransferError{Kind: KindPolicyRefused, op: "file name", err: err}
@@ -123,6 +126,9 @@ func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error
 	c.nextID++
 	if !req.hasResume {
 		req.resume = c.cfg.Resume
+	}
+	if !req.hasAck {
+		req.ack = c.cfg.Ack
 	}
 	t := &Transfer{c: c, id: c.nextID, req: req, mailbox: make(chan mail, mailboxCapacity),
 		nudge: make(chan struct{}, 1), hub: newHub(), done: make(chan struct{}), taskDone: make(chan struct{}),

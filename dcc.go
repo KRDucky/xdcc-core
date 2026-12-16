@@ -5,7 +5,6 @@ package xdcc
 import (
 	"encoding/binary"
 	"errors"
-	"math"
 	"net"
 	"os"
 	"sync"
@@ -50,7 +49,7 @@ func readLoop(conn net.Conn, out chan<- readResult, end <-chan struct{}) {
 // readable while the ACK write already fails. The read path decides.
 type ackWriter struct {
 	conn   net.Conn
-	wide   bool // 8-byte ACKs (§11.4, D9)
+	wide   bool // 8-byte ACKs (§11.4, D9, or as the AckPolicy forces)
 	mu     sync.Mutex
 	pos    uint64
 	sent   uint64 // the newest position whose frame is fully written
@@ -64,10 +63,13 @@ type ackWriter struct {
 // cannot block anything: the writer tries again with the frame it started.
 const ackWriteTimeout = 30 * time.Second
 
-func newAckWriter(conn net.Conn, size uint64) *ackWriter {
-	w := &ackWriter{conn: conn, wide: size > math.MaxUint32, notify: make(chan struct{}, 1),
+// newAckWriter starts the writer for an attempt that requested from. It
+// sends nothing until a position above from is set (rule 2), except the
+// initial ACK of from that the policy can ask for.
+func newAckWriter(conn net.Conn, size, from uint64, p AckPolicy) *ackWriter {
+	w := &ackWriter{conn: conn, wide: p.wide(size), pos: from, sent: from, notify: make(chan struct{}, 1),
 		quit: make(chan struct{}), exited: make(chan struct{})}
-	go w.run()
+	go w.run(p.Initial && size > 0) // no ACK at all for a zero-length file (§10.1)
 	return w
 }
 
@@ -83,13 +85,28 @@ func (w *ackWriter) set(pos uint64) {
 	}
 }
 
-func (w *ackWriter) run() {
+// run writes frames until close. With initial set, the first frame is the
+// position the writer started at, already in the cell.
+func (w *ackWriter) run(initial bool) {
 	defer close(w.exited)
 	defer func() { recover() }()
 	var frame [8]byte
 	var rest []byte // the unwritten part of the current frame
 	var cur uint64  // the position rest encodes
 	last := false   // close was called: send the newest position once more, briefly
+	encode := func(pos uint64) {
+		if w.wide {
+			binary.BigEndian.PutUint64(frame[:], pos)
+			rest = frame[:8]
+		} else {
+			binary.BigEndian.PutUint32(frame[:4], uint32(pos)) // the low word: wraps above 4 GiB
+			rest = frame[:4]
+		}
+		cur = pos
+	}
+	if initial {
+		encode(w.sent)
+	}
 	for {
 		if len(rest) == 0 {
 			w.mu.Lock()
@@ -106,14 +123,7 @@ func (w *ackWriter) run() {
 				}
 				continue
 			}
-			if w.wide {
-				binary.BigEndian.PutUint64(frame[:], pos)
-				rest = frame[:8]
-			} else {
-				binary.BigEndian.PutUint32(frame[:4], uint32(pos))
-				rest = frame[:4]
-			}
-			cur = pos
+			encode(pos)
 		}
 		if !last {
 			select {

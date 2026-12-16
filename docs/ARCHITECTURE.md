@@ -254,7 +254,7 @@ flowchart LR
 - **Storage worker:** one dedicated goroutine per transfer. It owns every file operation for that partial, and runs them one at a time. A blocking file system call occupies an OS thread while it lasts, and the runtime starts other threads for other goroutines, so a slow disk stalls only its own transfer. The transfer limit (at most 4,096, `policy.MaxConcurrentTransfers`) also bounds those threads, well below the runtime's initial limit of 10,000. See "Storage worker and publication".
 - **Supervisor:** waits for the exit signals of the transfer task and the storage worker. It commits only what the gate and ledger establish, and it never infers an outcome from a goroutine having ended.
 - **Reconciler:** at most one goroutine per `Client`, alive only while it has work. It runs two job types, one at a time, and the job type sets what is allowed, not the goroutine. See "Publication probe", "Reconciliation", and "Reconciler jobs".
-- **ACK writer:** owns the socket's write half and reads a latest-value cell (below). It always sends the newest position, and it can never stall the read path. Frame writes complete fully: a write that times out is tried again, and only a broken write half stops the writer, without failing the attempt. This implements `PROTOCOL_SPEC.md` §10.
+- **ACK writer:** owns the socket's write half and reads a latest-value cell (below). It always sends the newest position, and it can never stall the read path. Frame writes complete fully: a write that times out is tried again, and only a broken write half stops the writer, without failing the attempt. This implements `PROTOCOL_SPEC.md` §10. The frame width, and whether one ACK of the request position goes out before any data, come from the transfer's `AckPolicy` (§8.8); the default is rule D9 with no initial ACK.
 - **Back-pressure:** socket reads wait for space in the bounded job channel (capacity 8), so a slow disk throttles TCP naturally. Observers exert no back-pressure on anything.
 - **Limits:** a buffered channel of capacity `MaxConcurrentTransfers` is the global transfer semaphore. A per-bot gate defaults to one.
 
@@ -1771,22 +1771,35 @@ client, err := xdcc.NewClient(ctx, xdcc.Config{
 // Package profile. Fields may be added; write literals with field names.
 type BotProfile struct {
 	RequestForm  RequestForm
-	Ack          AckPolicy
+	Ack          xdcc.AckPolicy
 	OverlapBytes uint32
 	Notices      NoticeRules
 }
+```
 
-type AckPolicy uint8
+**ACK policy, implemented in M9.** Profiles are not implemented yet. Until they are, the ACK policy is set for a client with `Config.Ack`, and for one request with `PackRequest.WithAckPolicy`, which overrides it. A profile will set the same value.
+
+```go
+// AckPolicy's zero value is the default: rule D9, no ACK before data.
+type AckPolicy struct {
+	Width   AckWidth
+	Initial bool // one ACK of the request position before any data
+}
+
+func DefaultAckPolicy() AckPolicy // AckPolicy{}
+
+type AckWidth uint8
 
 const (
-	AckAuto AckPolicy = iota // 4 bytes up to math.MaxUint32, 8 bytes above (D9)
-	AckAlways32
-	AckAlways64
-	AckNone // for TSEND, later milestone
+	AckWidthAuto AckWidth = iota // 4 bytes up to math.MaxUint32, 8 bytes above (D9)
+	AckWidth4                    // always 4 bytes; the low word above 4 GiB
+	AckWidth8                    // always 8 bytes
 )
 
-func (p AckPolicy) String() string
+func (w AckWidth) String() string
 ```
+
+The values other than the default exist for senders that need them (`PROTOCOL_SPEC.md` §11.4, Q1) and to reproduce the §11.3 cases in tests. `Initial` breaks rule 2 of §10, as KVIrc does on resume, and makes iroffer-dinoex close early on a file over 4 GiB with 4-byte ACKs. No policy can make a transfer complete falsely, because completion is local (§7.5): a sender misled by its ACKs can at worst cut the tail, which ends as a resumable `EarlyEOF`. An unknown `AckWidth` is refused by `NewClient`, and by `Request` with `PolicyRefused`. ACK-less transfers (TSEND, §13) would be a later addition.
 
 ## 9. Deployment notes
 
