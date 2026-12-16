@@ -17,7 +17,11 @@ against the simulator. M7 adds resume: interrupted downloads continue after a
 disconnect or a process restart, with a host-chosen resume policy, and the
 first functional objective's acceptance tests pass against the simulated bots.
 M8 adds passive DCC, off by default, and IPv6 for active and passive
-transfers. The built-in IRC client comes later, and
+transfers. M9 hardens the engine against slow and hostile peers (optional
+minimum rate, per-bot retry budget, offer rate limit) and implements
+`AllowUnknownSize`, whose downloads end unverified at the partial name, never
+published; an env-gated soak test runs transfers with mixed faults for hours.
+The built-in IRC client comes later, and
 the public API is a draft until the owner reviews it. Results come from unit,
 property, fuzz, simulation, and differential tests, so no real-world
 compatibility is claimed. See [the G0 report](docs/G0_REPORT.md),

@@ -784,6 +784,8 @@ stateDiagram-v2
     Draining --> Failed: extra data
     Verifying --> Finalizing: all checks pass
     Verifying --> Failed: size or hash mismatch
+    Receiving --> Verifying: no size, clean EOF
+    Verifying --> EndedUnverified: no size, partial synced
     Finalizing --> Completed: durable rename
     Finalizing --> Failed: F1 failure, or publication confirmed not to have happened
     Receiving --> Cancelled: cancel
@@ -791,6 +793,7 @@ stateDiagram-v2
     Draining --> Cancelled: cancel
     Verifying --> Cancelled: cancel
     Completed --> [*]
+    EndedUnverified --> [*]
     Failed --> [*]
     Cancelled --> [*]
 ```
@@ -798,7 +801,8 @@ stateDiagram-v2
 | Transition | Forbidden because |
 |---|---|
 | Anything → `Completed`, except from `Finalizing` | Only one path proves success |
-| `Receiving` → `Verifying` directly | Must pass through `Draining` to detect overrun |
+| `Receiving` → `Verifying` directly | Must pass through `Draining` to detect overrun. One exception: an offer without a size (§7.4) has no end to drain to, so its clean EOF goes straight to `Verifying`, and from there only to `EndedUnverified`. |
+| `Verifying` → `Completed` or `Finalizing` for an offer without a size | No size, no proof of the whole file (§7.5 check 1) |
 | `VerifyingOverlap` → `Failed` after writing | Overlap never writes, so a mismatch leaves the partial untouched |
 | `Finalizing` → `Failed` after publication | The file is published. Later failures are reported on `Completed` (§7.10). |
 | `Finalizing` → `Cancelled` | `Finalizing` begins at the gate claim, after which cancellation is too late |
@@ -816,7 +820,13 @@ stateDiagram-v2
 | `Failed`, with `Kind` and `Retry` | Attempts exhausted, or non-retryable | Kept |
 | `Cancelled` | The gate closed before claim, so nothing was published | Kept, or discarded on request |
 
-`AllowUnknownSize` adds a fourth outcome, `EndedUnverified`, which is deliberately not `Completed`. The file stays at its partial name. The M3 machine does not model it: every offer it handles has a size. It was planned with the option for M7 but is not implemented: it needs a machine path without `Z` and a storage `Begin` without a size. Until it is, `NewClient` refuses a `Config` that sets `AllowUnknownSize`, and every offer without a size is refused by policy.
+| `EndedUnverified`, with `Unverified{Path, Bytes}` | An offer without a size ended with a clean EOF. Only with `AllowUnknownSize`. | Kept at its partial name, synced, with its sidecar |
+
+`EndedUnverified` (M9) is deliberately not `Completed`, and its `Err` is `ErrEndedUnverified`. Without a size the library cannot tell a whole file from one whose sender closed early, so it never publishes one: the bytes stay at `<name>.xdccpart`, which `Unverified.Path` names, and the host decides what they are. By default every offer without a size is refused by policy before any connection.
+
+With `AllowUnknownSize`, the machine takes `Z` as a limit, `MaxFileSize` or else the policy default of 64 GiB: more is `Overrun`, as for a sized offer. Only a clean EOF (FIN) ends the transfer, and only after at least one byte of this attempt and the whole resume overlap; a reset or read error is `EarlyEOF` and resumes as usual, and so does a stall. Linux reports a received RST to whichever call meets it first, so when an ACK write meets it the next read returns a plain EOF; the engine therefore sends the final ACK and waits for it before taking an EOF as clean, and an ACK write that met `ECONNRESET` or `EPIPE` makes the EOF a reset (found by `TestUnknownSize/reset_resumes`, which failed 32 of 60 runs without it). A sender that closes without reading our ACKs therefore looks reset. Before ending, the partial is synced and checked as for a completed file, except checks 1, 2 and 10: its length must equal `A`, and an expected SHA-256 must match. The sidecar records `size: 0` and `unsized: true`, so a later request resumes it with `RESUME` like any partial, and an offer of the same name with a size is a different file (`Held(IdentityMismatch)`). An expected size on the request refuses an offer without one (`SizeChanged`). An `EndedUnverified` partial is not removed by the library.
+
+The known limit: a sender that closes cleanly before the end produces an `EndedUnverified` with fewer bytes, indistinguishable from the whole file. The test `TestUnknownSize` covers it.
 
 `PublicationUnknown` is not a terminal state and has no entry here (§6).
 
@@ -980,6 +990,8 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | TCP connect | 20 s | Client choice |
 | Passive listen | 60 s, `Timeouts.Listen` | Client choice. The listener closes when it fires, and when the attempt ends for any reason. |
 | Stall, no bytes | 120 s | Below iroffer's 180 s no-contact limit |
+| Minimum rate, `Config.MinRate` | Off. When set, window 60 s unless given. | Optional (SECURITY.md T8). Each window must bring `BytesPerSec × window` bytes, or the attempt fails `TooSlow` (`Resumable`). It runs in `VerifyingOverlap` and `Receiving`, and catches a sender that trickles just often enough to keep the stall timer from firing. |
+| Queue wait, per attempt | — | Runs from the first queue notice of the attempt. A bot that alternates queue and "sending" notices cannot restart it (M9). |
 | Drain grace | 10 s | Client choice |
 | ACK interval | 1 s or 1 MiB, or after read batch | Client choice |
 | Checkpoint | 30 s or 256 MiB of `W` | Trades durability against `fsync` cost. Overlap bytes never count. |
@@ -1002,6 +1014,7 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | No ACCEPT in time | `Resumable` | New request. Unless the sender has answered a RESUME of this transfer, it is taken not to support RESUME (the 1994 DCC has none), so this and every later attempt of the transfer deletes its own partial and starts from zero. A sender that has answered one supports RESUME, so a late ACCEPT from it is a delay and the next attempt resumes. A first RESUME answered too late still restarts: one timeout cannot tell a slow sender from one without RESUME. |
 | Overlap mismatch, hash mismatch | `Never` | Terminal, keep partial for inspection |
 | Link stalled, mailbox overflow | `Resumable` | New request |
+| Below the minimum rate (`TooSlow`) | `Resumable` | New request, resume |
 | Sync failure (`DurabilityFailed`) | `Never` | Terminal. See §7.9. |
 | Held partial (§7.9) | `Never` | Surfaced for host decision |
 | Resume decision timeout | `Never` | Terminal, keep partial |
@@ -1012,7 +1025,7 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Publication unknown | Not applicable | Not terminal, so no retry. See §6. |
 | Overrun | `Never` | Terminal |
 
-Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot budget bounds total retries across transfers. Progress resets the attempt count only after `W` reaches 1 MiB in an attempt, which stops a bot that disconnects instantly from causing an infinite loop. Jitter is drawn by the engine and passed to the machine, which reads no randomness.
+Backoff: 30 s base, doubling, 10 min cap, full jitter, 5 attempts. A per-bot budget bounds total retries across transfers: `RetryPolicy.BotBudget` retries per bot (folded under RFC 1459) per `BotWindow`, by default 20 per hour, in fixed windows. A retry the budget refuses ends the transfer with the failure that asked for it. The table holds at most 1024 bots; with it full of live entries a new bot gets no retries, so many nicks cannot grow it. Progress resets the attempt count only after `W` reaches 1 MiB in an attempt, which stops a bot that disconnects instantly from causing an infinite loop. Jitter is drawn by the engine and passed to the machine, which reads no randomness.
 
 Progress counts only new ground: the bytes by which an attempt's final position passes the furthest position any earlier attempt of the transfer reached, capped at its `W`. An attempt that restarts from zero and fails where the last one failed has moved bytes but made no progress. Without this rule, a sender with no RESUME that resets at the same offset every time looped for ever (found in M7, `TestNoRetryLoopWithoutResume`).
 
@@ -1766,6 +1779,16 @@ client, err := xdcc.NewClient(ctx, xdcc.Config{
 ```
 
 `ProfileFor` is a list of rules rather than a map keyed by nick, because nicks are compared under the server's casemapping, which is known only at run time.
+
+Slow and hostile peers (M9) are bounded by three more `Config` fields, all with safe defaults:
+
+```go
+cfg.MinRate = xdcc.MinRate{BytesPerSec: 4 << 10, Window: time.Minute} // zero: off (§7.7)
+cfg.Retry.BotBudget, cfg.Retry.BotWindow = 20, time.Hour              // per-bot retries (§7.8)
+cfg.OfferRate = policy.RateConfig{Burst: 5, Window: time.Minute, TrackedKeys: 1024} // repeat offers per bot
+```
+
+`OfferRate` applies `policy.OfferRateLimiter` to offers that match a request and are not its first (SECURITY.md T9, §10), so a requested bot that floods offers cannot overflow its transfer's mailbox. Unrequested offers are dropped before it, and the first offer for each request always passes.
 
 ```go
 // Package profile. Fields may be added; write literals with field names.
