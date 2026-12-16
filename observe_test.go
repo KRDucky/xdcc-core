@@ -319,8 +319,8 @@ func TestCancelAndDiscard(t *testing.T) {
 	}
 }
 
-// LT-8: LinkDown during negotiation fails the attempt with LinkLost and the
-// retry succeeds; LinkDown during Data lets the transfer finish. LT-7: no
+// LT-8: EventDown during negotiation fails the attempt with LinkLost and the
+// retry succeeds; EventDown during Data lets the transfer finish. LT-7: no
 // XDCC SEND crosses a reconnect.
 func TestLinkDown(t *testing.T) {
 	content := sim.Seeded(1, 300_000)

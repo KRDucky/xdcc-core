@@ -28,7 +28,7 @@ type pump struct {
 	t    *testing.T
 	addr string
 	nick string
-	host link.HostLink
+	host link.Host
 
 	mu    sync.Mutex
 	epoch link.Epoch
@@ -39,7 +39,7 @@ type pump struct {
 	gate  chan struct{} // the writer reads outbound only while this is closed
 }
 
-func newPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
+func newPump(t *testing.T, addr, nick string, host link.Host) *pump {
 	p := startPump(t, addr, nick, host)
 	t.Cleanup(p.close)
 	return p
@@ -47,7 +47,7 @@ func newPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
 
 // startPump is newPump for a caller that closes the pump itself, such as
 // the soak test, which must not pile up cleanups for hours.
-func startPump(t *testing.T, addr, nick string, host link.HostLink) *pump {
+func startPump(t *testing.T, addr, nick string, host link.Host) *pump {
 	p := &pump{t: t, addr: addr, nick: nick, host: host, quit: make(chan struct{}), gate: make(chan struct{})}
 	close(p.gate)
 	p.wg.Add(1)
@@ -86,7 +86,7 @@ func (p *pump) reader(conn net.Conn, epoch link.Epoch) {
 			conn.Write([]byte("JOIN #chan\r\n"))
 			continue
 		case strings.Contains(string(raw), " 366 "):
-			p.host.Inbound.Deliver(ctx, link.Event{Kind: link.LinkReady, Epoch: epoch,
+			p.host.Inbound.Deliver(ctx, link.Event{Kind: link.EventReady, Epoch: epoch,
 				OwnNick: []byte(p.nick), CaseMapping: proto.CaseMappingRFC1459})
 			continue
 		}
@@ -94,11 +94,11 @@ func (p *pump) reader(conn net.Conn, epoch link.Epoch) {
 		if err != nil {
 			continue
 		}
-		if p.host.Inbound.Deliver(ctx, link.Event{Kind: link.LinkLine, Epoch: epoch, Line: l}) != nil {
+		if p.host.Inbound.Deliver(ctx, link.Event{Kind: link.EventLine, Epoch: epoch, Line: l}) != nil {
 			return
 		}
 	}
-	p.host.Inbound.Deliver(ctx, link.Event{Kind: link.LinkDown, Epoch: epoch, Reason: link.DownConnectionLost})
+	p.host.Inbound.Deliver(ctx, link.Event{Kind: link.EventDown, Epoch: epoch, Reason: link.DownConnectionLost})
 }
 
 func (p *pump) writer() {

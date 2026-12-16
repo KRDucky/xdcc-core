@@ -33,7 +33,7 @@ flowchart TB
       Profile[Bot profiles: data]
       Task[Transfer goroutines]
       Store[Storage]
-      Link[IrcLink]
+      Link[link.Link]
     end
     IRC[(IRC server)]
     Bot[(Bot DCC socket)]
@@ -61,7 +61,7 @@ flowchart TB
 | Candidate split | Verdict | Reason |
 |---|---|---|
 | Separate module for protocol parsing | No | Same release cadence, no independent users yet. A package already gives the isolation: a host that imports only `proto` links nothing else. |
-| Separate module for IRC integration | No | `IrcLink` is a small channel pair in package `link`. The built-in client is its own package, `link/ircclient`, so a host that owns its connection never imports it. |
+| Separate module for IRC integration | No | `link.Link` is a small channel pair in package `link`. The built-in client is its own package, `link/ircclient`, so a host that owns its connection never imports it. |
 | Separate module for DCC transfer | No | Tightly coupled to state machines and storage |
 | Separate module for bot compatibility | No | Profiles are small data tables |
 | Separate public API module | No | A facade over one module adds nothing |
@@ -82,7 +82,7 @@ xdcc-core/
 ├── proto/                IRC lines, CTCP, DCC, XDCC commands, notices (implemented)
 ├── policy/               NetPolicy, filename sanitiser, limits (implemented)
 ├── profile/              Compatibility profiles
-├── link/                 IrcLink channel pair, epochs
+├── link/                 link.Link channel pair, epochs
 │   └── ircclient/        Built-in IRC client with TLS
 ├── internal/
 │   ├── machine/          Negotiation and transfer state machines (M3)
@@ -191,7 +191,7 @@ Linux file identity uses device and inode at M5 (`unix.Stat_t` fields `Dev` and 
 
 | Candidate | Reason |
 |---|---|
-| Third-party Go IRC libraries | Not evaluated one by one (unverified). `proto` already parses IRC from bytes, bounded and fuzzed (M1), and a second parser would be a second path to audit. Filenames must survive byte-exact for RESUME, including non-UTF-8. A Go `string` can hold any bytes, so this is no longer a type problem, but each library's line handling would still need auditing. A host using such a library can still integrate through `IrcLink`, if it can supply raw line bytes. |
+| Third-party Go IRC libraries | Not evaluated one by one (unverified). `proto` already parses IRC from bytes, bounded and fuzzed (M1), and a second parser would be a second path to audit. Filenames must survive byte-exact for RESUME, including non-UTF-8. A Go `string` can hold any bytes, so this is no longer a type problem, but each library's line handling would still need auditing. A host using such a library can still integrate through `link.Link`, if it can supply raw line bytes. |
 | Parser combinator libraries | Grammar is small. Plain slice code is easier to audit and bound. |
 | Third-party DNS resolvers | SEC-3 forbids resolving offer addresses. `net.Resolver` is enough for the IRC server. |
 | `golang.org/x/sync` | A buffered channel is the transfer semaphore, and `sync.WaitGroup` joins goroutines. Reconsider if the same error-group pattern recurs. |
@@ -316,10 +316,10 @@ type Epoch uint64
 type EventKind uint8
 
 const (
-	LinkReady EventKind = iota
-	LinkLine
-	LinkNickChanged
-	LinkDown
+	EventReady EventKind = iota
+	EventLine
+	EventNickChanged
+	EventDown
 )
 
 func (k EventKind) String() string
@@ -328,11 +328,11 @@ func (k EventKind) String() string
 type Event struct {
 	Kind        EventKind
 	Epoch       Epoch
-	OwnNick     []byte            // LinkReady
-	CaseMapping proto.CaseMapping // LinkReady
-	Line        InboundLine       // LinkLine
-	Nick        []byte            // LinkNickChanged
-	Reason      DownReason    // LinkDown
+	OwnNick     []byte            // EventReady
+	CaseMapping proto.CaseMapping // EventReady
+	Line        InboundLine       // EventLine
+	Nick        []byte            // EventNickChanged
+	Reason      DownReason    // EventDown
 }
 
 type OutboundItem struct {
@@ -341,18 +341,18 @@ type OutboundItem struct {
 	Class LineClass
 }
 
-// IrcLink is the library end. NewClient consumes it.
-type IrcLink struct {
+// Link is the library end. NewClient consumes it.
+type Link struct {
 	// Has unexported fields.
 }
 
-// HostLink is the host end.
-type HostLink struct {
+// Host is the host end.
+type Host struct {
 	Inbound  *InboundTx
 	Outbound *OutboundRx
 }
 
-func New(config Config) (*IrcLink, HostLink)
+func New(config Config) (*Link, Host)
 
 // Deliver waits for capacity, for ctx, or for the link to close.
 // Safe for concurrent use.
@@ -374,14 +374,14 @@ func (rx *OutboundRx) Close()
 | Topic | Contract |
 |---|---|
 | **Concurrency** | The directions are independent. A pending read never delays a write, and a full outbound queue never stops inbound draining. |
-| **Ownership** | `Client` owns `IrcLink`. The host owns `InboundTx` and `OutboundRx`, and can use them from separate goroutines. The built-in client is just another pump over the same pair. |
+| **Ownership** | `Client` owns `link.Link`. The host owns `InboundTx` and `OutboundRx`, and can use them from separate goroutines. The built-in client is just another pump over the same pair. |
 | **Line format** | Raw bytes with no CRLF. `InboundLine` refuses more than 8191 + 512 bytes. `proto.OutboundLine` already refuses CR, LF, and NUL. `NewInboundLine` copies its input, and `Deliver` and `TryDeliver` copy `OwnNick` and `Nick`, so the host may reuse its buffers once the call returns. |
 | **Ordering** | FIFO within each direction. No ordering holds across directions. Lines are not reordered by class. |
 | **Delivery** | At most once. Acceptance by a channel does not mean the server received the line. Lost lines surface as protocol timers, never as false state. |
 | **Inbound back-pressure** | Capacity 256. `Deliver` waits for capacity. The session drains continuously, because it never waits on transfers or outbound capacity. |
 | **Host that cannot wait** | `TryDeliver` returns `ErrFull`, and the line may be dropped. A dropped line is equivalent to a lost IRC message. |
 | **Outbound back-pressure** | Capacity 64. The session holds a bounded queue. Its `select` has a send case on the outbound channel that is enabled only when a line is waiting: otherwise the case uses a nil channel, which never proceeds. |
-| **Transfer line requests** | A transfer sends its line request to the session in a `select` with `ctx.Done()` and a `LineSendTimeout` timer (default 30 s). Timeout fails the attempt with `LinkStalled`, class `Resumable`. A request that waits for `LinkReady` is held by the session, at most 1,024 of them, the size of the outbound queue that `LinkReady` moves them to (SEC-7). At the bound, requests the transfer already abandoned are dropped first; if it is still full, the new request fails as a full queue does, and the attempt fails with `LinkStalled`. |
+| **Transfer line requests** | A transfer sends its line request to the session in a `select` with `ctx.Done()` and a `LineSendTimeout` timer (default 30 s). Timeout fails the attempt with `LinkStalled`, class `Resumable`. A request that waits for `EventReady` is held by the session, at most 1,024 of them, the size of the outbound queue that `EventReady` moves them to (SEC-7). At the bound, requests the transfer already abandoned are dropped first; if it is still full, the new request fails as a full queue does, and the attempt fails with `LinkStalled`. |
 | **Best-effort lines** | `XDCC CANCEL` and `XDCC REMOVE` use a non-blocking send, and are dropped and counted if full. Cancellation never waits for the link. |
 | **Closing** | The library never closes the inbound channel, since several host goroutines may send on it and a send on a closed Go channel panics. Closure is a separate `done` channel that `Deliver` also selects on. The outbound channel has one sender, the session, so the session closes it. |
 | **Pacing** | Flood control belongs to the pump. The built-in pump paces lines. An embedding host applies its own. |
@@ -395,18 +395,18 @@ func (rx *OutboundRx) Close()
 | Session inbound read | Same guarantee |
 | Session outbound send | If another case wins, the line was not sent and stays at the head of the session's queue. No line is lost or duplicated, so no separate reserve step is needed. Epoch filtering still applies when it is sent. |
 | `Deliver` | If ctx ends or the link closes first, the event was not delivered, `Deliver` returns an error, and the caller still holds the event. This is stronger than before, where an abandoned delivery could drop the event unseen. Delivering it again is the host's choice, and a repeated line is filtered by epoch like any other. |
-| Pump socket write | The host holds the item until the write finishes. A `Write` that returns an error may have written part of the line. That is a link failure, and the pump must report `LinkDown`. |
+| Pump socket write | The host holds the item until the write finishes. A `Write` that returns an error may have written part of the line. That is a link failure, and the pump must report `EventDown`. |
 
 **Epochs and disconnection.**
 
 | Event | Behaviour |
 |---|---|
-| `LinkReady` with a new epoch | The session records nick and casemapping. `LinkReady` means registered and able to send. Channel membership is the pump's job, so a pump must join required channels first. |
+| `EventReady` with a new epoch | The session records nick and casemapping. `EventReady` means registered and able to send. Channel membership is the pump's job, so a pump must join required channels first. |
 | Item from an old epoch | The pump discards any `OutboundItem` whose epoch is not current, so a queued `XDCC SEND` cannot leak onto a later connection and double-request a pack. The session ignores stale inbound events. |
-| `LinkDown` | Attempts in `Negotiation` fail with `LinkLost`, class `Resumable`. Queued outbound lines are dropped. **Transfers in `Data` continue**, since DCC is a separate TCP connection. If a bot then closes the transfer, as iroffer can [I1], that appears as early EOF. |
-| Retry after `LinkDown` | Waits for the next `LinkReady`, within the retry budget |
-| `InboundTx.Close` | Treated as a permanent `LinkDown`. New requests fail with `LinkClosed`. Active `Data` transfers finish. Go has no destructor, so a host that abandons `InboundTx` without closing it looks like a quiet link. |
-| `OutboundRx.Close` | The session treats it as permanent `LinkDown`. |
+| `EventDown` | Attempts in `Negotiation` fail with `LinkLost`, class `Resumable`. Queued outbound lines are dropped. **Transfers in `Data` continue**, since DCC is a separate TCP connection. If a bot then closes the transfer, as iroffer can [I1], that appears as early EOF. |
+| Retry after `EventDown` | Waits for the next `EventReady`, within the retry budget |
+| `InboundTx.Close` | Treated as a permanent `EventDown`. New requests fail with `LinkClosed`. Active `Data` transfers finish. Go has no destructor, so a host that abandons `InboundTx` without closing it looks like a quiet link. |
+| `OutboundRx.Close` | The session treats it as permanent `EventDown`. |
 | `Client` shut down | The session closes the outbound channel after its queued items, so a `range` over `C()` ends after them. `Deliver` returns `ErrClosed`. |
 
 ### Storage worker and publication
@@ -696,7 +696,7 @@ flowchart TB
     TE --> Retry{RetryClass}
     Retry -- Resumable --> Backoff[Backoff and retry]
     Retry -- Never --> Failed[Terminal Failed]
-    SE[link.Event LinkDown] -- negotiating attempts fail --> TE
+    SE[link.Event EventDown] -- negotiating attempts fail --> TE
 ```
 
 Rules:
@@ -754,7 +754,7 @@ stateDiagram-v2
     Listening --> Cancelled: cancel
 ```
 
-`P` is defined in §7.6. A complete partial with overlap disabled skips the network and sends best-effort `XDCC CANCEL`. A `link.Event` of kind `LinkDown` fails any non-terminal negotiation state with `LinkLost`.
+`P` is defined in §7.6. A complete partial with overlap disabled skips the network and sends best-effort `XDCC CANCEL`. A `link.Event` of kind `EventDown` fails any non-terminal negotiation state with `LinkLost`.
 
 | State | Valid inputs | Invalid inputs, ignored and counted |
 |---|---|---|
@@ -1270,7 +1270,7 @@ Everything below is a proposal, except §8.3, which is implemented. Names may ch
 | `TransferError`, `ErrorKind`, `RetryClass` | Sidecar internals |
 | `Config`, `SecurityPolicy`, `policy.NetPolicy`, `RetryPolicy` | ACK writer |
 | `profile.BotProfile`, `profile.ID` | Exact profile values, which are documented but can change |
-| `link.IrcLink`, `HostLink`, `InboundTx`, `OutboundRx`, `link.Event` | Built-in client internals |
+| `link.Link`, `link.Host`, `InboundTx`, `OutboundRx`, `link.Event` | Built-in client internals |
 | `proto.DccMessage`, `proto.DccOffer`, `proto.XdccCommand`, parse functions | Line-buffer details |
 
 Adding a constant to an exported enum type, or a field to an exported struct, is allowed in a minor release. So host code gives every `switch` over a library enum a `default` case, and writes struct literals with field names. Inside the library, switches stay exhaustive (GO_PORT.md §3). The ACK default was decided after E1, as D9: 8 bytes above 4 GiB.
@@ -1500,7 +1500,7 @@ go func() { // host read path
 		if err != nil {
 			continue
 		}
-		ev := link.Event{Kind: link.LinkLine, Epoch: epoch, Line: line}
+		ev := link.Event{Kind: link.EventLine, Epoch: epoch, Line: line}
 		if err := host.Inbound.Deliver(ctx, ev); err != nil {
 			return
 		}
@@ -1511,7 +1511,7 @@ go func() { // host write path, can run concurrently
 	for item := range host.Outbound.C() {
 		if item.Epoch == currentEpoch() {
 			if _, err := socket.Write(item.Line.ToWire()); err != nil {
-				return // the read path reports LinkDown
+				return // the read path reports EventDown
 			}
 		}
 	}

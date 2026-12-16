@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KRDucky/xdcc-core/internal/linkside"
 	"github.com/KRDucky/xdcc-core/link"
 	"github.com/KRDucky/xdcc-core/policy"
 	"github.com/KRDucky/xdcc-core/proto"
@@ -118,7 +119,7 @@ type route struct {
 }
 
 type session struct {
-	l      *link.IrcLink
+	l      *linkCore
 	reqs   chan sessionReq
 	stop   chan struct{} // closed by Shutdown
 	exited chan struct{}
@@ -143,7 +144,18 @@ type session struct {
 	start time.Time
 }
 
-func newSession(l *link.IrcLink) *session {
+// linkCore is the library side of a link (internal/linkside).
+type linkCore = linkside.Core[link.Event, link.OutboundItem]
+
+// libraryEnd returns l's library side, or nil for a nil or zero link.
+func libraryEnd(l *link.Link) *linkCore {
+	if l == nil {
+		return nil
+	}
+	return linkside.Of[link.Event, link.OutboundItem](l)
+}
+
+func newSession(l *linkCore) *session {
 	return &session{
 		l:      l,
 		reqs:   make(chan sessionReq, sessionReqSize),
@@ -208,13 +220,13 @@ func (s *session) event(ev link.Event) {
 		return
 	}
 	switch ev.Kind {
-	case link.LinkReady:
+	case link.EventReady:
 		if ev.Epoch < s.epoch || ev.Epoch == s.epoch && s.ready {
 			return // stale or repeated
 		}
 		if s.ready {
 			// A new connection means the old one is gone, even if its
-			// LinkDown has not arrived: requests sent on it are lost.
+			// EventDown has not arrived: requests sent on it are lost.
 			s.goDown(false)
 		}
 		s.epoch, s.ready = ev.Epoch, true
@@ -227,15 +239,15 @@ func (s *session) event(ev link.Event) {
 		for _, r := range held {
 			s.queue(r)
 		}
-	case link.LinkNickChanged:
+	case link.EventNickChanged:
 		if ev.Epoch == s.epoch {
 			s.own = append([]byte(nil), ev.Nick...)
 		}
-	case link.LinkDown:
+	case link.EventDown:
 		if ev.Epoch == s.epoch {
 			s.goDown(false)
 		}
-	case link.LinkLine:
+	case link.EventLine:
 		if ev.Epoch == s.epoch && s.ready {
 			s.line(ev.Line)
 		}
@@ -312,7 +324,7 @@ func (s *session) request(r sessionReq) {
 }
 
 // hold keeps a request until the link is ready. The held list is bounded by
-// sessionQueueSize, the most that LinkReady could queue anyway (SEC-7).
+// sessionQueueSize, the most that EventReady could queue anyway (SEC-7).
 // Requests the transfer abandoned, after LineSendTimeout, are dropped first;
 // if the list is still full, the new request fails as a full queue does.
 func (s *session) hold(r *lineReq) {

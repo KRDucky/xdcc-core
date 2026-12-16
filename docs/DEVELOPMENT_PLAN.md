@@ -145,9 +145,9 @@ review, and post-merge CI run 41590039217 passed all seven jobs on Linux, macOS,
 
 | | |
 |---|---|
-| **Scope** | Root package `xdcc` (engine and DCC net layer, unexported) and `link`: session actor, `IrcLink` channel pair, epochs, active connect, ACK writer, outcome cell, status watch, event ring, supervisor, reconciler with probe and recovery jobs, cancellation, shutdown report |
+| **Scope** | Root package `xdcc` (engine and DCC net layer, unexported) and `link`: session actor, `link.Link` channel pair, epochs, active connect, ACK writer, outcome cell, status watch, event ring, supervisor, reconciler with probe and recovery jobs, cancellation, shutdown report |
 | **Dependencies** | M3, M4, M5 |
-| **Deliverables** | End-to-end download against simulated bots over an `IrcLink` channel pair |
+| **Deliverables** | End-to-end download against simulated bots over a `link.Link` channel pair |
 | **Required tests** | All standard scenarios in §3.3. Cancel at each state. Duplicate offers. Slow disk. All tests in §3.6. |
 | **Acceptance** | SHA-256 equals the source for every run in the matrix. Cancel leaves a valid partial. No task, thread, or socket leak after 1,000 runs. A17, A18, A24, and A26 pass. |
 | **Risks** | ACK and read interaction |
@@ -474,7 +474,7 @@ Each result includes date, library commit, bot name and version, network type, m
 |---|---|
 | No specification. Behaviour is whatever deployed bots do. | Evidence tags, M11, profile data |
 | Simulation mirrors assumptions | Independent sim, E1 before the API freeze, real iroffer in Tier 1 |
-| Scope growth into a full IRC client | Non-goals, `IrcLink` channels as the primary boundary |
+| Scope growth into a full IRC client | Non-goals, `link.Link` channels as the primary boundary |
 | Durability overclaimed from process-crash tests | Separate levels in §3.7, claims name the filesystem and level |
 | ACK width has no universally safe value | Provisional default, E1, local completion proof, resumable failure |
 | Project association with piracy | Neutral docs. Legitimate test content. Owner-led policy. |

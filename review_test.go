@@ -207,7 +207,7 @@ func TestResumeSendFailures(t *testing.T) {
 			r.p.mu.Lock()
 			epoch := r.p.epoch
 			r.p.mu.Unlock()
-			r.p.host.Inbound.Deliver(context.Background(), link.Event{Kind: link.LinkDown, Epoch: epoch})
+			r.p.host.Inbound.Deliver(context.Background(), link.Event{Kind: link.EventDown, Epoch: epoch})
 			waitSession(t, r.c, errLinkDown)
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

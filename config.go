@@ -81,7 +81,7 @@ type Config struct {
 	// Link is the library end of an IRC link (package link), whose host
 	// end is driven by the host's own IRC connection or by the built-in
 	// client. A link serves one Client.
-	Link *link.IrcLink
+	Link *link.Link
 	// Network names the IRC network in sidecars, so a partial is only
 	// resumed from the same network.
 	Network string
@@ -191,8 +191,8 @@ func rateBytes(perSec uint64, window time.Duration) uint64 {
 
 func (c *Config) withDefaults() (Config, error) {
 	out := *c
-	if out.Link == nil {
-		return out, errors.New("xdcc: Config.Link is required")
+	if libraryEnd(out.Link) == nil {
+		return out, errors.New("xdcc: Config.Link is required, from link.New")
 	}
 	if out.DownloadDir == "" {
 		return out, errors.New("xdcc: Config.DownloadDir is required")

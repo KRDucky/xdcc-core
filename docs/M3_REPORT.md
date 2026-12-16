@@ -137,7 +137,7 @@ The owner delegated these decisions on 2026-12-15. All six are kept as built, an
 | M3-2 | A re-offer that differs in any field, including the name or the passive token, counts as changed. §7.2 names size, address and port. | Stricter is safer. A bot that legitimately re-offers with a new name has not been seen. |
 | M3-3 | `EndedUnverified` (§7.4, with `AllowUnknownSize`) is not modelled. Every offer has a size. | `AllowUnknownSize` is off by default and is a public-API option. It can be added with the client (M7) if the owner wants it. |
 | M3-4 | Error kinds `QueueFull`, `QueueTimeout`, `QueueRemoved`, `AlreadyRequested`, `ClosingConnection`, `SizeChanged` and `Held` were added after the §8.7 list. | §7.8 classifies these causes, and the §8.7 sketch had no kinds for them. |
-| M3-5 | `LinkDown` is ignored in Data states. | §6, "IRC link contract": transfers in Data continue. |
+| M3-5 | `EventDown` is ignored in Data states. | §6, "IRC link contract": transfers in Data continue. |
 | M3-6 | `PublishInFlight` may move back to `IntentDurable`. | When a probe finds another file and the conflict policy picks a new name, F1 runs again for that name. |
 
 ## Not covered

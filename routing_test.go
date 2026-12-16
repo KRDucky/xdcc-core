@@ -24,7 +24,7 @@ import (
 func testSession(t *testing.T) *session {
 	t.Helper()
 	irc, _ := link.New(link.Config{})
-	s := newSession(irc)
+	s := newSession(libraryEnd(irc))
 	s.ready, s.epoch, s.own, s.cm = true, 1, []byte("me"), proto.CaseMappingRFC1459
 	return s
 }

@@ -62,8 +62,17 @@ func TestNewClientCancelled(t *testing.T) {
 	if c, err := NewClient(ctx, Config{Link: irc, DownloadDir: testDir(t)}); !errors.Is(err, context.Canceled) || c != nil {
 		t.Fatalf("NewClient with a cancelled context: %v %v", c, err)
 	}
-	if !irc.Claim() {
+	if !libraryEnd(irc).Claim() {
 		t.Fatal("the link was claimed")
+	}
+}
+
+// NewClient refuses a link that link.New did not make.
+func TestNewClientZeroLink(t *testing.T) {
+	for _, l := range []*link.Link{nil, {}} {
+		if c, err := NewClient(context.Background(), Config{Link: l, DownloadDir: testDir(t)}); err == nil || c != nil {
+			t.Fatalf("NewClient with link %v: %v %v", l, c, err)
+		}
 	}
 }
 

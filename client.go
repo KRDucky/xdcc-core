@@ -82,7 +82,8 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	// Claim last: a claim cannot be undone, so nothing after it may fail,
 	// or the host could not retry with the same link.
-	if !cfg.Link.Claim() {
+	lc := libraryEnd(cfg.Link)
+	if !lc.Claim() {
 		st.Close()
 		return nil, errors.New("xdcc: the link already belongs to a client")
 	}
@@ -91,7 +92,7 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		params:  cfg.params(),
 		store:   st,
 		net:     np,
-		sess:    newSession(cfg.Link),
+		sess:    newSession(lc),
 		slots:   make(chan struct{}, cfg.MaxConcurrentTransfers),
 		hard:    make(chan struct{}),
 		handoff: make(chan *store.Record, cfg.MaxConcurrentTransfers),

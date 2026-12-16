@@ -384,11 +384,11 @@ func waitFor(tr *xdcc.Transfer, ok func(xdcc.Status) bool) xdcc.Status {
 
 // connectIRC is the host's part: it registers on the IRC server at addr as
 // nick, joins #chan, and bridges the connection to the host end of a link.
-// It delivers each inbound line, LinkReady once registered, and LinkDown
+// It delivers each inbound line, EventReady once registered, and EventDown
 // when the connection ends, and writes each outbound line of the current
 // epoch. A host's own IRC client, or the built-in one, does the same. The
 // returned function disconnects.
-func connectIRC(addr, nick string, host link.HostLink) func() {
+func connectIRC(addr, nick string, host link.Host) func() {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		log.Fatal(err)
@@ -414,7 +414,7 @@ func connectIRC(addr, nick string, host link.HostLink) func() {
 				fmt.Fprint(conn, "JOIN #chan\r\n")
 				continue
 			case strings.Contains(raw, " 366 "): // joined: ready to request
-				host.Inbound.Deliver(ctx, link.Event{Kind: link.LinkReady, Epoch: epoch,
+				host.Inbound.Deliver(ctx, link.Event{Kind: link.EventReady, Epoch: epoch,
 					OwnNick: []byte(nick), CaseMapping: proto.CaseMappingRFC1459})
 				continue
 			}
@@ -422,11 +422,11 @@ func connectIRC(addr, nick string, host link.HostLink) func() {
 			if err != nil {
 				continue // not a valid IRC line
 			}
-			if host.Inbound.Deliver(ctx, link.Event{Kind: link.LinkLine, Epoch: epoch, Line: line}) != nil {
+			if host.Inbound.Deliver(ctx, link.Event{Kind: link.EventLine, Epoch: epoch, Line: line}) != nil {
 				return
 			}
 		}
-		host.Inbound.Deliver(ctx, link.Event{Kind: link.LinkDown, Epoch: epoch, Reason: link.DownConnectionLost})
+		host.Inbound.Deliver(ctx, link.Event{Kind: link.EventDown, Epoch: epoch, Reason: link.DownConnectionLost})
 	}()
 	go func() { // the library to IRC
 		defer wg.Done()

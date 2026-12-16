@@ -62,7 +62,7 @@ Current project state for contributors and agents. Keep this short and update it
 9. **Path traversal in DCC remains a live bug class,** including a 2026 CVE in a Rust client.
 10. **Offer parsing is deterministic.** The shape is chosen first, then values are validated, with no fallback.
 11. **Reporting cannot block work.** The outcome cell is separate from events. Observers lag, transfers do not wait.
-12. **`IrcLink` is a channel pair with epochs,** so reads and writes cannot block each other, and lines cannot cross reconnects.
+12. **`link.Link` is a channel pair with epochs,** so reads and writes cannot block each other, and lines cannot cross reconnects.
 13. **Overlap bytes are received but not written.** Use the `ARCHITECTURE.md` §7.6 counters, never a single received or written count.
 14. **Atomic rename is not durability.** Use the ordered CP and F protocols. Process-crash tests do not prove power-loss durability.
 15. **`Completed` is structural.** Content integrity exists only against a trusted digest. Same-length corruption under `SizeOnly` is undetectable by design.
@@ -99,7 +99,7 @@ The Rust crates had `publish = false`; the Go module has no tagged version. Othe
 | D1 | Licence | Keep GPL-3.0 unless wider library adoption is a goal, in which case choose before any outside contribution. | GPL binds applications that link the library. Relicensing gets harder with each contributor. |
 | D2 | Language and runtime | Accept ADR 0001. **Superseded by owner decision 2026-12-15:** Go (`GO_PORT.md`). | Foundational |
 | D3 | Crate structure | One published crate, plus unpublished `xdcc-sim` and `fuzz/`. **Superseded 2026-12-15:** one Go module with packages, see `ARCHITECTURE.md` §3. | Sets repository shape |
-| D4 | IRC integration | Own byte-exact parser and small client, with the `IrcLink` channel pair as the embedding boundary. Do not depend on `irc`. | Adds code to own, in exchange for byte-exact behaviour. Hosts must run a small pump. |
+| D4 | IRC integration | Own byte-exact parser and small client, with the `link.Link` channel pair as the embedding boundary. Do not depend on `irc`. | Adds code to own, in exchange for byte-exact behaviour. Hosts must run a small pump. |
 | D5 | Public-network testing | Tier 1 self-hosted first. Tier 2 only with written rules. Does not cover E1, which is D13. | Legal, reputational, and network-policy exposure |
 | D6 | mIRC testing | Buy or license a Windows test setup, or accept mIRC as vendor-doc-only | Cost |
 | D7 | Passive source check | `WarnOnly` default | Trades passive interop for inbound safety |
