@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -57,7 +59,14 @@ type ackWriter struct {
 	quit   chan struct{}
 	once   sync.Once
 	exited chan struct{}
+	reset  atomic.Bool // a write saw the peer's reset (see wasReset)
 }
+
+// wasReset reports whether a write saw ECONNRESET or EPIPE. Linux reports
+// a received RST once, to whichever call comes first; when that is an ACK
+// write, the next read returns a plain EOF. Only an offer without a size
+// cares, since there a clean EOF is the end (ARCHITECTURE.md §7.4).
+func (w *ackWriter) wasReset() bool { return w != nil && w.reset.Load() }
 
 // ackWriteTimeout bounds one write call. A peer that stops reading our ACKs
 // cannot block anything: the writer tries again with the frame it started.
@@ -145,6 +154,9 @@ func (w *ackWriter) run(initial bool) {
 		}
 		if err == nil {
 			continue
+		}
+		if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+			w.reset.Store(true)
 		}
 		if !errors.Is(err, os.ErrDeadlineExceeded) || last {
 			return // the write half is gone, or close is waiting

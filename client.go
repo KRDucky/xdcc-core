@@ -5,6 +5,7 @@ package xdcc
 import (
 	"context"
 	"errors"
+	"hash/maphash"
 	"slices"
 	"sort"
 	"sync"
@@ -37,6 +38,7 @@ type Client struct {
 	done     map[TransferID]*Transfer
 	doneFIFO []TransferID
 	bots     map[string]*botGate
+	budget   *botBudget // per-bot retries (§7.8)
 	recovery RecoveryReport
 
 	// Storage workers begun and not yet exited, so that a record handed
@@ -56,6 +58,11 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	st, err := store.Open(cfg.DownloadDir, store.Options{Mode: cfg.FileMode, Failpoints: cfg.failpoints})
 	if err != nil {
+		return nil, err
+	}
+	rate, err := policy.NewOfferRateLimiter(cfg.OfferRate, maphash.MakeSeed())
+	if err != nil {
+		st.Close()
 		return nil, err
 	}
 	np := cfg.Security.Net
@@ -83,7 +90,9 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		active:  map[TransferID]*Transfer{},
 		done:    map[TransferID]*Transfer{},
 		bots:    map[string]*botGate{},
+		budget:  newBotBudget(cfg.Retry),
 	}
+	c.sess.rate = rate
 	c.recovery = st.Recover()
 	c.recon = newReconciler(c)
 	go c.sess.run()

@@ -160,11 +160,14 @@ func (t *Transfer) onCommit(o machine.Outcome, final string) {
 		ts.Failure = e
 	case machine.TerminalCancelled:
 		ts.Partial = disc
+	case machine.TerminalEndedUnverified:
+		ts.Unverified = Unverified{Path: string(name.Bytes()) + store.PartialSuffix, Bytes: o.Bytes}
 	}
 	t.term.Store(&ts)
 	t.unresolved.Store(nil)
 	st := map[machine.TerminalKind]PublicState{machine.TerminalCompleted: StateCompleted,
-		machine.TerminalFailed: StateFailed, machine.TerminalCancelled: StateCancelled}[o.Kind]
+		machine.TerminalFailed: StateFailed, machine.TerminalCancelled: StateCancelled,
+		machine.TerminalEndedUnverified: StateEndedUnverified}[o.Kind]
 	t.status.update(func(s *Status) { s.State = st })
 	close(t.done) // OE-1: the cell first, then Finished from it
 	t.hub.finish()
