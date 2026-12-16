@@ -881,6 +881,27 @@ func TestM11OutputLag(t *testing.T) {
 	c.expectOffer()
 }
 
+func TestM11ReOffer(t *testing.T) {
+	srv, b := newWorld(t, BotConfig{Profile: IrofferLike, ReOfferAfter: 200 * time.Millisecond})
+	c := dialClient(t, srv, "me")
+	c.privmsg("Bot", "XDCC SEND 1")
+	o1 := c.expectOffer()
+	o2 := c.expectOffer()
+	if o1 != o2 {
+		t.Fatalf("repeat %+v differs from %+v", o2, o1)
+	}
+	if !traceHas(b, "reoffer", "#1") {
+		t.Fatal("no reoffer traced")
+	}
+	// Connected before the repeat: no repeat.
+	c.privmsg("Bot", "XDCC CANCEL")
+	c.privmsg("Bot", "XDCC SEND 1")
+	if r := c.download(c.expectOffer(), 0); r.err != nil {
+		t.Fatal(r.err)
+	}
+	c.quiet("DCC SEND", 400*time.Millisecond)
+}
+
 func TestM11RefuseEmpty(t *testing.T) {
 	srv, b := newWorld(t, BotConfig{Profile: IrofferLike, RefuseEmpty: true,
 		Packs: []Pack{{Number: 1, Name: "empty.bin", Content: Seeded(3, 0)}}})

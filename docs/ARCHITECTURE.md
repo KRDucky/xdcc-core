@@ -1029,7 +1029,7 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Early EOF, reset, stall | `Resumable` | New request, resume |
 | Connect failed, listen timed out | `Resumable` | New request |
 | IRC link lost | `Resumable` | Wait for link and rejoin, then new request |
-| `Closing Connection` hint | `Resumable` | New request. For 60 s after an attempt that sent a request ends without completing, a close notice from that bot is taken as the late echo of the client's own abort and fails nothing (`echo.go`, found in M11: iroffer's paced output delivered it after the next request). |
+| `Closing Connection` hint | `Resumable` | New request. For 60 s after an attempt that sent a request ends without completing, a close notice from that bot is taken as the late echo of the client's own abort and fails nothing, and an offer identical to one an abandoned attempt took (name, endpoint, size) is dropped as a late repeat (`echo.go`, found in M11: iroffer's paced output delivered both after the next request). |
 | No offer in time | `Resumable` | Limited |
 | `You already requested` hint | `Resumable` | `XDCC CANCEL`, wait, new request |
 | Queue full, slots full | `AfterDelay` | Long delay |

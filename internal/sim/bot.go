@@ -83,6 +83,9 @@ type BotConfig struct {
 	// notice, "Transfer Completed" with time and rate instead of the
 	// md5sum, and its refusal of a RESUME past the end.
 	Texts34 bool
+	// ReOfferAfter repeats the offer of a transfer nobody has connected to
+	// once, this long after the first, as iroffer did after 30 s in M11.
+	ReOfferAfter time.Duration
 	// RefuseEmpty refuses zero-byte packs as unknown pack numbers: iroffer
 	// will not add an empty file, so it is never offered.
 	RefuseEmpty bool
@@ -160,6 +163,12 @@ type laggedLine struct {
 
 // restrictCheck is posted RestrictTimeout after nick left the channels.
 type restrictCheck struct{ nick string }
+
+// reOffer is posted ReOfferAfter after a transfer's offer.
+type reOffer struct {
+	t    *transfer
+	host netip.Addr
+}
 
 // NewBot creates a bot and attaches it to srv.
 func NewBot(srv *Server, cfg BotConfig) (*Bot, error) {
@@ -302,6 +311,8 @@ func (b *Bot) run() {
 				b.handleTransfer(ev)
 			case restrictCheck:
 				b.closeAway(ev.nick)
+			case reOffer:
+				b.repeatOffer(ev.t, ev.host)
 			}
 		}
 	}
@@ -333,6 +344,23 @@ func (b *Bot) handleLine(line []byte) {
 				return
 			}
 			b.closeAway(gone)
+		}
+	}
+}
+
+// repeatOffer sends a transfer's offer again if it is still waiting.
+func (b *Bot) repeatOffer(t *transfer, host netip.Addr) {
+	if t.closing {
+		return
+	}
+	t.mu.Lock()
+	started := t.started
+	t.mu.Unlock()
+	for _, x := range b.transfers {
+		if x == t && !started {
+			b.record("reoffer", fmt.Sprintf("#%d", t.id))
+			b.offer(t, host, t.size)
+			return
 		}
 	}
 }
@@ -571,7 +599,7 @@ func (b *Bot) start(nick string, pack *Pack, queued bool) {
 		}
 		t.ln = ln
 		t.port = ln.Addr().(*net.TCPAddr).Port
-		if t.has(FaultRefuse) {
+		if t.has(FaultRefuse) || t.has(FaultUnreachable) {
 			// Advertise a port held by a socket that is bound but never
 			// listens: connections are refused, and no other listener in
 			// the process can be given the port while the transfer lives.
@@ -610,7 +638,10 @@ func (b *Bot) start(nick string, pack *Pack, queued bool) {
 	if t.has(FaultNoticeAfterOffer) {
 		b.notice(nick, starting)
 	}
-	if t.has(FaultRefuse) && t.ln != nil {
+	if d := b.cfg.ReOfferAfter; d > 0 {
+		time.AfterFunc(d, func() { b.post(reOffer{t, host}) })
+	}
+	if (t.has(FaultRefuse) || t.has(FaultUnreachable)) && t.ln != nil {
 		t.ln.Close()
 	}
 	go t.run()

@@ -156,6 +156,16 @@ func (t *transfer) connect() (net.Conn, string) {
 		rwg.Wait()
 	}()
 
+	if !t.passive && t.has(FaultUnreachable) {
+		// The advertised port refuses, but the transfer waits as a bot
+		// behind an unreachable port does, until cancelled or timed out.
+		select {
+		case <-t.cancel:
+			return nil, "cancelled"
+		case <-deadline.C:
+			return nil, "timeout waiting for connection"
+		}
+	}
 	if !t.passive {
 		got := make(chan net.Conn, 1)
 		go func() {
