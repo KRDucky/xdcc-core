@@ -90,13 +90,11 @@ func (k ErrorKind) Fatal() bool {
 	return false
 }
 
-// ClientError is returned by [New] and [Client.Run]. Err, if set, is the
-// underlying cause, such as a certificate verification error. Detail is a
-// short, sanitised hint, such as the configuration field or the numeric.
+// ClientError is returned by [New] and [Client.Run].
 type ClientError struct {
-	Kind   ErrorKind
-	Detail string
-	Err    error
+	Kind   ErrorKind // what failed; [ErrorKind.Fatal] says whether Run gave up
+	Detail string    // a short, sanitised hint, such as the configuration field or the numeric
+	Err    error     // the underlying cause, such as a certificate verification error, or nil
 }
 
 // Error returns the kind's text, with Detail and the cause if set.

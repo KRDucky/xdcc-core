@@ -259,10 +259,10 @@ func (p *pki) serverTLS(t *testing.T) *tls.Config {
 // fakeLib is the library end of the link, for tests: the client reaches
 // it only through hostEnd, the host half, as it reaches a real link. It
 // keeps the link's semantics that matter here: bounded channels, copied
-// nicks, ErrLinkClosed once the library has closed, and both halves closed
+// nicks, ErrClosed once the library has closed, and both halves closed
 // by the host.
 type fakeLib struct {
-	events   chan link.LinkEvent
+	events   chan link.Event
 	out      chan link.OutboundItem
 	libDone  chan struct{} // the library shut down
 	hostDone chan struct{} // the host closed both halves
@@ -271,19 +271,19 @@ type fakeLib struct {
 }
 
 func newFakeLib() *fakeLib {
-	return &fakeLib{events: make(chan link.LinkEvent, link.DefaultInboundCapacity),
+	return &fakeLib{events: make(chan link.Event, link.DefaultInboundCapacity),
 		out:     make(chan link.OutboundItem, link.DefaultOutboundCapacity),
 		libDone: make(chan struct{}), hostDone: make(chan struct{})}
 }
 
-func (f *fakeLib) deliver(ctx context.Context, ev link.LinkEvent) error {
+func (f *fakeLib) deliver(ctx context.Context, ev link.Event) error {
 	ev.OwnNick = append([]byte(nil), ev.OwnNick...)
 	ev.Nick = append([]byte(nil), ev.Nick...)
 	select {
 	case <-f.libDone:
-		return link.ErrLinkClosed
+		return link.ErrClosed
 	case <-f.hostDone:
-		return link.ErrLinkClosed
+		return link.ErrClosed
 	default:
 	}
 	select {
@@ -292,7 +292,7 @@ func (f *fakeLib) deliver(ctx context.Context, ev link.LinkEvent) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-f.libDone:
-		return link.ErrLinkClosed
+		return link.ErrClosed
 	}
 }
 
@@ -348,13 +348,13 @@ func start(t *testing.T, cfg Config) *harness {
 }
 
 // event returns the next link event that is not a line.
-func (h *harness) event() link.LinkEvent {
+func (h *harness) event() link.Event {
 	h.t.Helper()
 	deadline := time.After(waitFor)
 	for {
 		select {
 		case ev := <-h.lib.events:
-			if ev.Kind != link.LinkLine {
+			if ev.Kind != link.EventLine {
 				return ev
 			}
 		case <-deadline:
@@ -370,7 +370,7 @@ func (h *harness) line() string {
 	for {
 		select {
 		case ev := <-h.lib.events:
-			if ev.Kind == link.LinkLine {
+			if ev.Kind == link.EventLine {
 				return string(ev.Line.Bytes())
 			}
 		case <-deadline:
@@ -379,10 +379,10 @@ func (h *harness) line() string {
 	}
 }
 
-func (h *harness) ready() link.LinkEvent {
+func (h *harness) ready() link.Event {
 	h.t.Helper()
 	ev := h.event()
-	if ev.Kind != link.LinkReady {
+	if ev.Kind != link.EventReady {
 		h.t.Fatalf("event %v, want Ready", ev.Kind)
 	}
 	return ev
@@ -411,7 +411,7 @@ func (h *harness) wantKind(k ErrorKind) {
 }
 
 // sendItem queues an outbound line on the library side.
-func (h *harness) sendItem(epoch link.LinkEpoch, class link.LineClass, line string) {
+func (h *harness) sendItem(epoch link.Epoch, class link.LineClass, line string) {
 	h.t.Helper()
 	l, err := newLine(line)
 	if err != nil {

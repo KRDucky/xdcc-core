@@ -19,7 +19,7 @@ import (
 )
 
 // Client is the built-in IRC client. It is a host of package link: it owns
-// the IRC connection and drives one [link.HostLink]. Create it with [New],
+// the IRC connection and drives one [link.Host]. Create it with [New],
 // then call [Client.Run].
 type Client struct {
 	cfg   Config
@@ -27,7 +27,7 @@ type Client struct {
 	nicks []string
 
 	running    atomic.Bool
-	readyEpoch atomic.Uint64 // the connection whose LinkReady was delivered, 0 if none
+	readyEpoch atomic.Uint64 // the connection whose EventReady was delivered, 0 if none
 	libClosed  atomic.Bool   // the library closed its end of the link
 
 	stats struct {
@@ -61,7 +61,7 @@ type Stats struct {
 // New checks cfg and returns a client for host. host is the host end of a
 // [link.New] pair whose library end a Client of package xdcc consumes.
 // Errors are *ClientError of kind KindConfig.
-func New(cfg Config, host link.HostLink) (*Client, error) {
+func New(cfg Config, host link.Host) (*Client, error) {
 	if host.Inbound == nil || host.Outbound == nil {
 		return nil, clientErr(KindConfig, "host link is incomplete", nil)
 	}
@@ -79,14 +79,14 @@ func newClient(cfg Config, host hostEnd) (*Client, error) {
 // hostEnd is what the client uses of the link: only the host half. Tests
 // replace it with a fake library end.
 type hostEnd interface {
-	deliver(ctx context.Context, ev link.LinkEvent) error
+	deliver(ctx context.Context, ev link.Event) error
 	outbound() <-chan link.OutboundItem
 	close() // both halves, for good
 }
 
-type linkHost struct{ h link.HostLink }
+type linkHost struct{ h link.Host }
 
-func (l linkHost) deliver(ctx context.Context, ev link.LinkEvent) error {
+func (l linkHost) deliver(ctx context.Context, ev link.Event) error {
 	return l.h.Inbound.Deliver(ctx, ev)
 }
 
@@ -113,7 +113,7 @@ func (c *Client) Stats() Stats {
 // Timeouts.Quit for the server to close.
 //
 // When Run returns, it has closed both host halves of the link, so the
-// library sees a permanent LinkDown: new requests fail with LinkClosed and
+// library sees a permanent EventDown: new requests fail with LinkClosed and
 // transfers already in their data phase finish. Run returns nil after a
 // shutdown through ctx or the library, and a *ClientError otherwise. It
 // may be called only once.
@@ -124,7 +124,7 @@ func (c *Client) Run(ctx context.Context) error {
 	defer func() {
 		c.host.close()
 	}()
-	var epoch link.LinkEpoch
+	var epoch link.Epoch
 	failures := 0
 	for {
 		if ctx.Err() != nil || c.libClosed.Load() {
@@ -258,7 +258,7 @@ func certificateError(err error) bool {
 		errors.As(err, &he) || errors.As(err, &ci)
 }
 
-func (c *Client) connect(ctx context.Context, t target, epoch link.LinkEpoch) result {
+func (c *Client) connect(ctx context.Context, t target, epoch link.Epoch) result {
 	addr := net.JoinHostPort(t.host, strconv.Itoa(t.port))
 	dctx, cancel := context.WithTimeout(ctx, c.cfg.Timeouts.Dial)
 	defer cancel()
@@ -286,11 +286,11 @@ func (c *Client) connect(ctx context.Context, t target, epoch link.LinkEpoch) re
 // deliverDown tells the library a connection is gone. The session drains
 // its inbound channel continuously, so the wait is short; the bound only
 // keeps a broken library from holding Run.
-func (c *Client) deliverDown(epoch link.LinkEpoch, reason link.LinkDownReason) {
+func (c *Client) deliverDown(epoch link.Epoch, reason link.DownReason) {
 	c.readyEpoch.Store(0)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := c.host.deliver(ctx, link.LinkEvent{Kind: link.LinkDown, Epoch: epoch, Reason: reason}); errors.Is(err, link.ErrLinkClosed) {
+	if err := c.host.deliver(ctx, link.Event{Kind: link.EventDown, Epoch: epoch, Reason: reason}); errors.Is(err, link.ErrClosed) {
 		c.libClosed.Store(true)
 	}
 }

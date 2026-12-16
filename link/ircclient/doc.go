@@ -5,11 +5,11 @@
 // own (ARCHITECTURE.md §6, "IRC link contract").
 //
 // A [Client] connects to one server, registers, joins the configured
-// channels and then pumps lines between the socket and a [link.HostLink],
+// channels and then pumps lines between the socket and a [link.Host],
 // exactly as an embedding host would: each connection gets a new
-// [link.LinkEpoch], [link.LinkReady] is delivered once registration and the
-// joins are done, every later line is delivered as [link.LinkLine], and
-// [link.LinkDown] follows when the connection ends. Outbound items whose
+// [link.Epoch], [link.EventReady] is delivered once registration and the
+// joins are done, every later line is delivered as [link.EventLine], and
+// [link.EventDown] follows when the connection ends. Outbound items whose
 // epoch is not the current connection's are discarded, so a queued XDCC SEND
 // never crosses a reconnect.
 //

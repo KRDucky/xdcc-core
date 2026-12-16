@@ -91,7 +91,7 @@ func TestErgo(t *testing.T) {
 			t.Fatalf("%+v", s)
 		}
 	})
-	for _, mech := range []SASLMechanism{SASLPlain, SASLScramSHA256, SASLExternal} {
+	for _, mech := range []SASLMechanism{SASLPlain, SASLSCRAMSHA256, SASLExternal} {
 		t.Run("SASL "+mech.String(), func(t *testing.T) {
 			cfg := config("u" + strings.ReplaceAll(mech.String(), "-", ""))
 			cfg.SASL = SASLConfig{Mechanism: mech, Username: "acct", Password: NewSecret("s3cret-pass")}

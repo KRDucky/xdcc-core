@@ -49,7 +49,7 @@ type Config struct {
 	// nothing.
 	SASL SASLConfig
 
-	// Channels are joined after each registration. [link.LinkReady] is
+	// Channels are joined after each registration. [link.EventReady] is
 	// delivered once each has been joined or refused, or after
 	// Timeouts.Join.
 	Channels []Channel
@@ -125,7 +125,7 @@ type Timeouts struct {
 	// Write bounds each socket write. Default 30 s.
 	Write time.Duration
 	// Join bounds the wait for the end of the MOTD after 001, and then the
-	// wait for the joins, before LinkReady is delivered anyway. Default
+	// wait for the joins, before EventReady is delivered anyway. Default
 	// 30 s.
 	Join time.Duration
 	// Rejoin is the delay before joining again after a KICK. Default 5 s.

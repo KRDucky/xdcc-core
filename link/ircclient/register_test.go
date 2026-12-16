@@ -26,7 +26,7 @@ func newLine(s string) (proto.OutboundLine, error) {
 }
 
 // Plain registration: CAP LS, PASS, NICK, USER, the welcome, the joins,
-// then LinkReady with the nick and CASEMAPPING; lines flow both ways and
+// then EventReady with the nick and CASEMAPPING; lines flow both ways and
 // PING is answered without reaching the library.
 func TestRegisterPlain(t *testing.T) {
 	srv := newFakeServer(t, nil)
@@ -236,7 +236,7 @@ func TestSASLUnavailable(t *testing.T) {
 			srv := newFakeServer(t, p.serverTLS(t))
 			cfg := baseConfig(srv.addr())
 			cfg.Plaintext, cfg.TLS.RootCAs = false, p.pool
-			cfg.SASL = SASLConfig{Mechanism: SASLScramSHA256, Username: "acct", Password: NewSecret("pw")}
+			cfg.SASL = SASLConfig{Mechanism: SASLSCRAMSHA256, Username: "acct", Password: NewSecret("pw")}
 			h := start(t, cfg)
 			fc := srv.accept()
 			fc.skipTo("USER ")
@@ -286,7 +286,7 @@ func TestSASLScram(t *testing.T) {
 			srv := newFakeServer(t, p.serverTLS(t))
 			cfg := baseConfig(srv.addr())
 			cfg.Plaintext, cfg.TLS.RootCAs = false, p.pool
-			cfg.SASL = SASLConfig{Mechanism: SASLScramSHA256, Username: "us,er", Password: NewSecret("pencil")}
+			cfg.SASL = SASLConfig{Mechanism: SASLSCRAMSHA256, Username: "us,er", Password: NewSecret("pencil")}
 			h := start(t, cfg)
 			fc := srv.accept()
 			expectSASLStart(fc, "SCRAM-SHA-256", "sasl=SCRAM-SHA-256")
@@ -398,7 +398,7 @@ func TestNickCollision(t *testing.T) {
 	}
 	// A later nick change is reported to the library.
 	fc.send(":me_2!u@h NICK :me")
-	if ev := h.event(); ev.Kind != link.LinkNickChanged || string(ev.Nick) != "me" {
+	if ev := h.event(); ev.Kind != link.EventNickChanged || string(ev.Nick) != "me" {
 		t.Fatalf("%+v", ev)
 	}
 }
@@ -530,7 +530,7 @@ func mustParse(t *testing.T, c tls.Certificate) *x509.Certificate {
 
 // Config errors are reported by New.
 func TestConfigErrors(t *testing.T) {
-	_, host := link.New(link.LinkConfig{})
+	_, host := link.New(link.Config{})
 	for _, cfg := range []Config{
 		{Server: "nohost", Nick: "me"},
 		{Server: "h:0", Nick: "me"},
@@ -550,7 +550,7 @@ func TestConfigErrors(t *testing.T) {
 			t.Errorf("%+v: %v", cfg, err)
 		}
 	}
-	if _, err := New(Config{Server: "h:6697", Nick: "me"}, link.HostLink{}); err == nil {
+	if _, err := New(Config{Server: "h:6697", Nick: "me"}, link.Host{}); err == nil {
 		t.Error("empty host link accepted")
 	}
 }

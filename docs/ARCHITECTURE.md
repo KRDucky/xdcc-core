@@ -417,7 +417,7 @@ func (rx *OutboundRx) Close()
 
 ### Built-in IRC client
 
-Package `link/ircclient` (M10) is a host of the pair above for applications with no IRC connection of their own. `ircclient.New(cfg, host)` takes the `HostLink` of a `link.New` pair whose `IrcLink` an `xdcc.Client` consumes, and `Client.Run(ctx)` connects and reconnects until ctx ends, the library shuts down, or a fatal error occurs. When Run returns it closes both host halves, which the library treats as a permanent `LinkDown`.
+Package `link/ircclient` (M10) is a host of the pair above for applications with no IRC connection of their own. `ircclient.New(cfg, host)` takes the `Host` of a `link.New` pair whose `Link` an `xdcc.Client` consumes, and `Client.Run(ctx)` connects and reconnects until ctx ends, the library shuts down, or a fatal error occurs. When Run returns it closes both host halves, which the library treats as a permanent `EventDown`.
 
 | Concern | Behaviour |
 |---|---|
@@ -425,13 +425,13 @@ Package `link/ircclient` (M10) is a host of the pair above for applications with
 | Registration | `CAP LS 302`, `PASS`, `NICK`, `USER`. Capabilities are read for `sasl` and `sts` only; message tags are tolerated on every line and passed to the library unchanged. |
 | SASL | PLAIN (TLS only), EXTERNAL, SCRAM-SHA-256, with 400-byte `AUTHENTICATE` chunks. A configured mechanism that is missing or fails is fatal: the client never registers without its account. |
 | Nicks | `Nick`, then `AltNicks`, then `Nick_`, `Nick_2` and so on, on 432, 433, 436 and 437 during registration. All refused is fatal. |
-| Ready | `LinkReady` with a new epoch, the nick and `CASEMAPPING` once 001, the end of the MOTD, and every configured join have been answered, each wait bounded by `Timeouts.Join`. Lines are delivered from then on, except PING, which the client answers. |
+| Ready | `EventReady` with a new epoch, the nick and `CASEMAPPING` once 001, the end of the MOTD, and every configured join have been answered, each wait bounded by `Timeouts.Join`. Lines are delivered from then on, except PING, which the client answers. |
 | Liveness | After `PingInterval` of silence the client sends PING; with nothing within `PingTimeout` the connection is lost. |
 | Rejoin | Configured channels are joined on every connection, and after a KICK if `RejoinOnKick`. |
 | STS | An upgrade advertised on plaintext ends the connection at once, for TLS on the advertised port for the rest of the run. A duration from a TLS connection is stored in an `STSStore` (in memory by default, host-provided to persist) and rescheduled at close; while it lasts the host is reached only by TLS, on the stored port. `duration=0` deletes it. |
 | Reconnect | Exponential backoff from `Backoff.Base` to `Max`, each delay drawn between half and all of it, reset after a registration. Refused certificates, passwords, bans, nicks and SASL are fatal instead. |
 | Flood control | Token bucket, default 5 lines then one per 2 s, after registration. Order: QUIT, then the client's control lines, then library items in queue order. A best-effort item with no token is dropped and counted. |
-| Shutdown | QUIT, then up to `Timeouts.Quit` for the server to close; `LinkDown` with `DownHostRequest`. |
+| Shutdown | QUIT, then up to `Timeouts.Quit` for the server to close; `EventDown` with `DownHostRequest`. |
 
 ### Storage worker and publication
 

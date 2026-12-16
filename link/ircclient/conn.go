@@ -37,7 +37,7 @@ type conn struct {
 	c      *Client
 	nc     net.Conn
 	t      target
-	epoch  link.LinkEpoch
+	epoch  link.Epoch
 	ctrl   chan []byte
 	quit   chan []byte
 	done   chan struct{}
@@ -81,7 +81,7 @@ type conn struct {
 	pingedAt    time.Time
 }
 
-func newConn(c *Client, nc net.Conn, t target, epoch link.LinkEpoch) *conn {
+func newConn(c *Client, nc net.Conn, t target, epoch link.Epoch) *conn {
 	ctx, cancel := context.WithCancel(context.Background())
 	cn := &conn{c: c, nc: nc, t: t, epoch: epoch,
 		ctrl: make(chan []byte, controlQueue), quit: make(chan []byte, 1), done: make(chan struct{}),
@@ -409,7 +409,7 @@ func (cn *conn) timers() error {
 func (cn *conn) line(raw []byte) error {
 	c := cn.c
 	c.stats.received.Add(1)
-	m, err := proto.ParseIrcMessage(raw)
+	m, err := proto.ParseIRCMessage(raw)
 	if err != nil {
 		return nil
 	}
@@ -502,7 +502,7 @@ func (cn *conn) line(raw []byte) error {
 	if cmd == "NICK" && cn.registered && cn.isMe(&m) && m.NumParams() >= 1 {
 		cn.nick = p(0)
 		if cn.ready {
-			c.host.deliver(cn.ctx, link.LinkEvent{Kind: link.LinkNickChanged, Epoch: cn.epoch, Nick: m.Param(0)})
+			c.host.deliver(cn.ctx, link.Event{Kind: link.EventNickChanged, Epoch: cn.epoch, Nick: m.Param(0)})
 		}
 	}
 	return nil
@@ -513,22 +513,22 @@ func (cn *conn) deliver(raw []byte) error {
 	if err != nil {
 		return nil
 	}
-	err = cn.c.host.deliver(cn.ctx, link.LinkEvent{Kind: link.LinkLine, Epoch: cn.epoch, Line: l})
-	if errors.Is(err, link.ErrLinkClosed) {
+	err = cn.c.host.deliver(cn.ctx, link.Event{Kind: link.EventLine, Epoch: cn.epoch, Line: l})
+	if errors.Is(err, link.ErrClosed) {
 		cn.c.libClosed.Store(true)
 		cn.startQuit()
 	}
 	return err
 }
 
-func (cn *conn) isMe(m *proto.IrcMessage) bool {
+func (cn *conn) isMe(m *proto.IRCMessage) bool {
 	nick, ok := m.SourceNick()
 	return ok && cn.cm.Equal(nick, []byte(cn.nick))
 }
 
 // pong echoes a PING's parameters, without any 0x01 (PROTOCOL_SPEC.md §4
 // rule 6).
-func pong(m *proto.IrcMessage) string {
+func pong(m *proto.IRCMessage) string {
 	var sb strings.Builder
 	sb.WriteString("PONG")
 	for i := 0; i < m.NumParams(); i++ {
@@ -556,7 +556,7 @@ func (cn *conn) setCaseMapping(cm proto.CaseMapping) {
 }
 
 // capability handles CAP LS, ACK, NAK and NEW.
-func (cn *conn) capability(m *proto.IrcMessage) error {
+func (cn *conn) capability(m *proto.IRCMessage) error {
 	if m.NumParams() < 3 {
 		return nil
 	}
@@ -784,9 +784,9 @@ func (cn *conn) becomeReady() {
 	cn.ready = true
 	c := cn.c
 	c.readyEpoch.Store(uint64(cn.epoch))
-	err := c.host.deliver(cn.ctx, link.LinkEvent{Kind: link.LinkReady, Epoch: cn.epoch,
+	err := c.host.deliver(cn.ctx, link.Event{Kind: link.EventReady, Epoch: cn.epoch,
 		OwnNick: []byte(cn.nick), CaseMapping: cn.cm})
-	if errors.Is(err, link.ErrLinkClosed) {
+	if errors.Is(err, link.ErrClosed) {
 		c.libClosed.Store(true)
 		cn.startQuit()
 	}

@@ -19,7 +19,7 @@ func Example() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	lib, host := link.New(link.LinkConfig{})
+	lib, host := link.New(link.Config{})
 	client, err := xdcc.NewClient(ctx, xdcc.Config{
 		Link:        lib,
 		Network:     "example",
@@ -48,7 +48,7 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// The request waits for the IRC client's first LinkReady.
+	// The request waits for the IRC client's first EventReady.
 	tr, err := client.Request(ctx, xdcc.NewPackRequest(bot, proto.PackRef{Kind: proto.PackNumber, Value: 1}))
 	if err != nil {
 		log.Fatal(err)

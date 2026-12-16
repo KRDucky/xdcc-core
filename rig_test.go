@@ -158,7 +158,7 @@ func (p *pump) lines() []string {
 }
 
 // closeInbound closes the host's inbound side: the library sees a
-// permanent LinkDown.
+// permanent EventDown.
 func (p *pump) closeInbound() { p.host.Inbound.Close() }
 
 func (p *pump) close() {

@@ -30,7 +30,7 @@ type builtinHost struct {
 	release chan struct{} // nil, or open while writes are held
 }
 
-func startBuiltin(t *testing.T, addr, nick string, host link.HostLink) *builtinHost {
+func startBuiltin(t *testing.T, addr, nick string, host link.Host) *builtinHost {
 	t.Helper()
 	b := &builtinHost{t: t, done: make(chan error, 1)}
 	c, err := ircclient.New(ircclient.Config{
@@ -139,7 +139,7 @@ func TestBuiltinDownload(t *testing.T) {
 
 // Link loss during a transfer: the IRC connection drops while data flows,
 // and the DCC connection is then reset. The retry waits for the built-in
-// client's next LinkReady, on a new connection, and resumes from the
+// client's next EventReady, on a new connection, and resumes from the
 // partial.
 func TestBuiltinLinkLossResume(t *testing.T) {
 	content := sim.Seeded(32, 1_000_000)

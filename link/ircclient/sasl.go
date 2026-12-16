@@ -26,11 +26,11 @@ const (
 	// SASLExternal: the TLS client certificate identifies the account
 	// (RFC 4422 appendix A). Needs TLSConfig.Certificates.
 	SASLExternal
-	// SASLScramSHA256: salted challenge-response (RFC 7677). The password
+	// SASLSCRAMSHA256: salted challenge-response (RFC 7677). The password
 	// never crosses the wire, and the server proves it knows the account.
 	// Names and passwords are used as given, without SASLprep, so they
 	// should be ASCII.
-	SASLScramSHA256
+	SASLSCRAMSHA256
 	saslMechanismCount
 )
 
@@ -62,7 +62,7 @@ func (s *SASLConfig) check(c *Config) *ClientError {
 	switch s.Mechanism {
 	case SASLNone:
 		return nil
-	case SASLPlain, SASLScramSHA256:
+	case SASLPlain, SASLSCRAMSHA256:
 		if s.Username == "" || s.Password.IsZero() {
 			return bad("username and password are required")
 		}

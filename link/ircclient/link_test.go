@@ -27,7 +27,7 @@ func TestLivenessTimeout(t *testing.T) {
 	fc.expect("PING :xdcc-core")
 	fc.send(":irc.test PONG irc.test :xdcc-core")
 	fc.expect("PING :xdcc-core") // answered, so it is still up and pings again
-	if ev := h.event(); ev.Kind != link.LinkDown || ev.Epoch != 1 || ev.Reason != link.DownConnectionLost {
+	if ev := h.event(); ev.Kind != link.EventDown || ev.Epoch != 1 || ev.Reason != link.DownConnectionLost {
 		t.Fatalf("%+v", ev)
 	}
 	fc.closed()
@@ -90,7 +90,7 @@ func TestBucket(t *testing.T) {
 	}
 }
 
-// Joins: LinkReady waits for each channel to be joined or refused; a KICK
+// Joins: EventReady waits for each channel to be joined or refused; a KICK
 // is delivered and, with RejoinOnKick, the channel is joined again.
 func TestJoinAndRejoin(t *testing.T) {
 	srv := newFakeServer(t, nil)
@@ -119,7 +119,7 @@ func TestJoinAndRejoin(t *testing.T) {
 }
 
 // Joins and the end of the MOTD are each bounded: a server that answers
-// neither still gets LinkReady after Timeouts.Join each.
+// neither still gets EventReady after Timeouts.Join each.
 func TestJoinTimeout(t *testing.T) {
 	srv := newFakeServer(t, nil)
 	cfg := baseConfig(srv.addr())
@@ -144,7 +144,7 @@ func TestEpochsAndStaleItems(t *testing.T) {
 	h.ready()
 	fc.send("ERROR :Closing Link")
 	fc.c.Close()
-	if ev := h.event(); ev.Kind != link.LinkDown || ev.Epoch != 1 || ev.Reason != link.DownServerClosed {
+	if ev := h.event(); ev.Kind != link.EventDown || ev.Epoch != 1 || ev.Reason != link.DownServerClosed {
 		t.Fatalf("%+v", ev)
 	}
 	h.sendItem(1, link.ClassRequest, "PRIVMSG Bot :stale")
@@ -162,7 +162,7 @@ func TestEpochsAndStaleItems(t *testing.T) {
 	}
 }
 
-// Clean shutdown: QUIT, LinkDown with DownHostRequest, both host halves
+// Clean shutdown: QUIT, EventDown with DownHostRequest, both host halves
 // closed, and Run returns nil.
 func TestShutdown(t *testing.T) {
 	srv := newFakeServer(t, nil)
@@ -176,7 +176,7 @@ func TestShutdown(t *testing.T) {
 	if err := h.runErr(); err != nil {
 		t.Fatal(err)
 	}
-	if ev := h.event(); ev.Kind != link.LinkDown || ev.Reason != link.DownHostRequest {
+	if ev := h.event(); ev.Kind != link.EventDown || ev.Reason != link.DownHostRequest {
 		t.Fatalf("%+v", ev)
 	}
 	select {
