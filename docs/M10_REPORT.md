@@ -3,6 +3,13 @@
 **Date:** 2026-12-16
 **Authorization:** owner go-ahead for M3 to M12, 2026-12-15, with design decisions delegated. API approval is the owner's (`DEVELOPMENT_PLAN.md`, M10 "Done").
 
+**Status: done.** The owner approved the public API as it stands on main at
+`acfc077` (2026-12-16), and the maintainer tagged `v0.1.0-rc.1` there at the
+owner's request. Later changes follow `VERSIONING.md`. The items under "Open"
+below were written before the approval; the API approval and the tag are
+settled, the baseline for `link/ircclient` is committed, and P6 and P8 stay
+deferred.
+
 M10 was split into parts on separate branches. Each part has its own section.
 
 ## API review
