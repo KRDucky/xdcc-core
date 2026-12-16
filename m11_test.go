@@ -9,7 +9,6 @@ import (
 
 	"github.com/KRDucky/xdcc-core/internal/machine"
 	"github.com/KRDucky/xdcc-core/internal/sim"
-	"github.com/KRDucky/xdcc-core/proto"
 )
 
 // M11: iroffer-dinoex paces its output, so the "Closing Connection" notice
@@ -110,28 +109,56 @@ func TestM11NoticeTexts34(t *testing.T) {
 	}
 }
 
+// M11: a sender with one fixed DCC port (mIRC) offers a new transfer with
+// exactly the offer of the one before. A host that cancels and asks again
+// must take it: a library change (10875ae, reverted) dropped offers equal
+// to an abandoned one as late repeats, and mIRC's resume never got an
+// offer. Equal offers are therefore always taken.
+func TestM11FixedPortReOfferAfterCancel(t *testing.T) {
+	content := sim.Seeded(64, 400_000)
+	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, ReusePort: true,
+		Packs:  []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
+		Faults: []sim.Fault{{Kind: sim.FaultStallAt, Offset: 100_000, Attempt: 1}}},
+		func(c *Config) {
+			c.Timeouts.Stall = time.Minute
+			c.Timeouts.Checkpoint = 10 * time.Millisecond
+		})
+	first := r.request(1)
+	waitState(t, first, StateReceiving)
+	deadline := time.Now().Add(10 * time.Second)
+	for first.Status().Progress.Position < 100_000 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	first.Cancel()
+	if o := wait(t, first, 5*time.Second); o.Kind != TerminalCancelled {
+		t.Fatal(o.Kind)
+	}
+	<-first.taskDone
+
+	tr := r.request(1)
+	items := collect(tr)
+	r.mustComplete(tr, content)
+	got := <-items
+	if !resumed(got) {
+		t.Fatal("started from zero")
+	}
+	if a := tr.Status().Attempt; a != 1 {
+		t.Fatalf("%d attempts: the fixed-port offer was not taken", a)
+	}
+}
+
 // M11: iroffer repeats an unanswered offer after 30 s, and with its paced
 // output the repeat can arrive after the client gave the transfer up and
-// asked again. Taken as the new answer it led to a closed port (or a
-// RESUME the bot matched to its newest transfer by name), and in the Tier
-// 1 run the 255-byte-name resume never finished. A repeat of an offer an
-// attempt abandoned is now dropped.
-func TestM11StaleReOfferAfterRetry(t *testing.T) {
+// asked again. The library takes it (it cannot tell it from a fixed-port
+// sender's new offer, above); the attempt fails to connect and the retry
+// gets the bot's real offer. This costs retries, not the transfer.
+func TestM11StaleReOfferCostsARetry(t *testing.T) {
 	content := sim.Seeded(62, 200_000)
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, OutputLag: time.Second, ReOfferAfter: 200 * time.Millisecond,
 		Packs:  []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
 		Faults: []sim.Fault{{Kind: sim.FaultUnreachable, Attempt: 1}}})
 	tr := r.request(1)
-	items := collect(tr)
 	r.mustComplete(tr, content)
-	got := <-items
-	// The unreachable offer, then the one that completed: the repeat of
-	// the first was never taken. (A retry may also meet "You already
-	// requested that pack" when the bot reads the new request before the
-	// abandoned attempt's CANCEL; that costs a retry, not an offer.)
-	if n := count(got, EventOfferAccepted); n != 2 {
-		t.Fatalf("%d offers taken, want 2: a stale repeat of the unreachable offer was taken", n)
-	}
 }
 
 func TestM11EchoWindow(t *testing.T) {
@@ -145,43 +172,12 @@ func TestM11EchoWindow(t *testing.T) {
 	if !e.echo(bot, now.Add(closeEchoWindow-time.Second)) || e.echo(bot, now.Add(closeEchoWindow)) {
 		t.Fatal("window")
 	}
-	o, other := testOffer(t, 4000), testOffer(t, 4001)
-	e.abandoned(bot, o, now)
-	if !e.stale(bot, o, now) || e.stale(bot, other, now) || e.stale([]byte("Other"), o, now) {
-		t.Fatal("stale offer match")
-	}
-	if e.stale(bot, o, now.Add(closeEchoWindow)) {
-		t.Fatal("stale offer outlived the window")
-	}
-	for i := range maxStaleOffers + 2 {
-		e.abandoned(bot, testOffer(t, 5000+i), now)
-	}
-	if n := len(e.offers[string(foldRFC1459(bot))]); n != maxStaleOffers {
-		t.Fatalf("%d offers kept", n)
-	}
 	for i := range maxEchoBots + 10 {
 		e.aborted([]byte("n"+strconv.Itoa(i)), now)
 	}
-	if len(e.bots) > maxEchoBots || len(e.offers) > len(e.bots) {
-		t.Fatalf("%d bots, %d offer lists", len(e.bots), len(e.offers))
+	if len(e.bots) > maxEchoBots {
+		t.Fatalf("%d bots", len(e.bots))
 	}
-}
-
-func testOffer(t *testing.T, port int) proto.DCCOffer {
-	t.Helper()
-	msg, err := proto.ParseIRCMessage([]byte(":Bot!u@h PRIVMSG me :\x01DCC SEND f.bin 2130706433 " + strconv.Itoa(port) + " 100\x01"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, ok, err := proto.ExtractCTCP(&msg)
-	if !ok || err != nil {
-		t.Fatal(ok, err)
-	}
-	m, err := proto.ParseDCC(c.CTCP, proto.ReplyTailNone)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m.Offer
 }
 
 // M11: iroffer quotes the pack's file name in its notices, and mIRC

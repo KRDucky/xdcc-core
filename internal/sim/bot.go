@@ -86,6 +86,10 @@ type BotConfig struct {
 	// ReOfferAfter repeats the offer of a transfer nobody has connected to
 	// once, this long after the first, as iroffer did after 30 s in M11.
 	ReOfferAfter time.Duration
+	// ReusePort listens for every active transfer on the port of the
+	// first, when it is free, as a sender with one fixed DCC port does
+	// (mIRC in M11): a new transfer's offer can equal an old one's.
+	ReusePort bool
 	// RefuseEmpty refuses zero-byte packs as unknown pack numbers: iroffer
 	// will not add an empty file, so it is never offered.
 	RefuseEmpty bool
@@ -137,6 +141,7 @@ type Bot struct {
 	done   chan struct{}
 	exited chan struct{}
 	stop   sync.Once
+	port   int // the first active transfer's port, for ReusePort
 
 	mu    sync.Mutex
 	trace []Event
@@ -591,7 +596,14 @@ func (b *Bot) start(nick string, pack *Pack, queued bool) {
 		return
 	}
 	if !t.passive {
-		ln, err := net.Listen("tcp", net.JoinHostPort(b.cfg.Host, "0"))
+		var ln net.Listener
+		var err error
+		if b.cfg.ReusePort && b.port != 0 {
+			ln, err = net.Listen("tcp", net.JoinHostPort(b.cfg.Host, strconv.Itoa(b.port)))
+		}
+		if ln == nil {
+			ln, err = net.Listen("tcp", net.JoinHostPort(b.cfg.Host, "0"))
+		}
 		if err != nil {
 			b.record("end", fmt.Sprintf("#%d listen failed", t.id))
 			b.notice(nick, "** Closing Connection: Unable to open a listening socket")
@@ -599,6 +611,9 @@ func (b *Bot) start(nick string, pack *Pack, queued bool) {
 		}
 		t.ln = ln
 		t.port = ln.Addr().(*net.TCPAddr).Port
+		if b.port == 0 {
+			b.port = t.port
+		}
 		if t.has(FaultRefuse) || t.has(FaultUnreachable) {
 			// Advertise a port held by a socket that is bound but never
 			// listens: connections are refused, and no other listener in

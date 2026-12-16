@@ -192,7 +192,6 @@ type attempt struct {
 	fromZero    bool           // delete the partial and start from zero
 	accepted    bool           // an ACCEPT reached this attempt
 	sentRequest bool           // XDCC SEND reached the link
-	tookOffer   bool           // a.offer holds the offer this attempt took
 
 	linkClosed bool
 	cancelCh   <-chan struct{} // the transfer's ctx.Done, nil once the gate is claimed
@@ -469,11 +468,7 @@ func (a *attempt) act(act machine.Action) {
 func (a *attempt) commit(o machine.Outcome) {
 	if o.Kind != machine.TerminalCompleted && a.sentRequest {
 		// The bot may still answer for what this attempt gives up.
-		if a.tookOffer {
-			a.c.echoes.abandoned(a.t.req.bot.Bytes(), a.offer, time.Now())
-		} else {
-			a.c.echoes.aborted(a.t.req.bot.Bytes(), time.Now())
-		}
+		a.c.echoes.aborted(a.t.req.bot.Bytes(), time.Now())
 	}
 	a.ended = true
 	a.end.w = a.s.Accounting().W
@@ -737,11 +732,8 @@ func (a *attempt) offerMail(o proto.DCCOffer) {
 	info := machine.OfferInfo{Name: string(o.WireName.Bytes()), Addr: o.Endpoint.Addr, Port: o.Endpoint.Port,
 		Size: o.Size, Passive: o.Endpoint.Kind == proto.EndpointPassive, NoSize: !o.HasSize}
 	offer := func() { a.step(machine.Input{Kind: machine.InOffer, Offer: info, FromBot: true}) }
-	if first && a.c.echoes.stale(a.t.req.bot.Bytes(), o, time.Now()) {
-		return // a late repeat of an offer given up (echo.go)
-	}
 	if first {
-		a.offer, a.tookOffer = o, true
+		a.offer = o
 		if !a.haveName {
 			name, err := policy.SafeNameFromWire(o.WireName)
 			if err == nil {
