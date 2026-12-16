@@ -11,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -147,6 +149,7 @@ type soak struct {
 	gate   sync.RWMutex // workers hold it shared for a transfer; sampling takes it
 	failed atomic.Bool
 	once   sync.Once
+	dump   sync.Once // dumpGoroutines logs once
 	halt   chan struct{}
 	haltMu sync.Mutex
 
@@ -405,6 +408,29 @@ func (s *soak) scenario(rng *rand.Rand) (soakScenario, sim.Content) {
 	return sc, content
 }
 
+// dumpGoroutines logs every goroutine's stack, once per soak, so a run that
+// stops making progress shows where it waits: the second 24-hour run's
+// failure could only be diagnosed by reproducing it.
+func (s *soak) dumpGoroutines() {
+	s.dump.Do(func() {
+		var b strings.Builder
+		pprof.Lookup("goroutine").WriteTo(&b, 2)
+		s.t.Logf("soak: goroutines at the first stuck run:\n%s", b.String())
+	})
+}
+
+// floodReady reports whether the flood scenario may inject its offers: the
+// transfer has taken its offer and data flows, or it has ended. A small
+// file can pass Receiving between two polls and spend the next ones
+// verifying or publishing, which on a slow disk takes seconds (TestSoak's
+// second 24-hour run, docs/M9_REPORT.md), so every state from Receiving to
+// publication counts. RetryWait does not: offers then would race the next
+// attempt's own. A transfer that stops in one of these states is caught by
+// the Wait deadline instead.
+func floodReady(s PublicState) bool {
+	return s >= StateReceiving && s <= StatePublicationUnknown || s.Terminal()
+}
+
 // iteration runs one scenario and checks its outcome. A broken invariant,
 // a hang or a slow shutdown fails the soak.
 func (s *soak) iteration(rng *rand.Rand, id string) {
@@ -439,10 +465,11 @@ func (s *soak) run(n *soakNet, sc soakScenario, content sim.Content) (string, er
 	if sc.flood {
 		for deadline := time.Now().Add(10 * time.Second); ; {
 			st := tr.Status()
-			if st.State == StateReceiving || st.State.Terminal() {
+			if floodReady(st.State) {
 				break
 			}
 			if time.Now().After(deadline) {
+				s.dumpGoroutines()
 				return "", fmt.Errorf("never receiving: %+v", st)
 			}
 			time.Sleep(5 * time.Millisecond)
@@ -456,6 +483,7 @@ func (s *soak) run(n *soakNet, sc soakScenario, content sim.Content) (string, er
 	defer cancel()
 	o, err := tr.Wait(ctx)
 	if err != nil {
+		s.dumpGoroutines()
 		return "", fmt.Errorf("no outcome: %v, status %+v", err, tr.Status())
 	}
 	final := filepath.Join(n.dir, "file.bin")
