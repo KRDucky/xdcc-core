@@ -40,7 +40,9 @@ import (
 // took one sends RESUME for it, and the bot's real offer for the request,
 // the same file on another port, arrives while the ACCEPT is awaited
 // (M12). The attempt then drops the repeat the same way and resumes on the
-// real offer (task.go, attempt.superseded).
+// real offer (task.go, attempt.superseded). Whether the taken offer was
+// stale is judged when it is taken: the real offer can come after the
+// window has closed.
 
 // maxStaleOffers bounds the abandoned offers remembered per bot.
 const maxStaleOffers = 8
@@ -59,6 +61,14 @@ type closeEchoes struct {
 	mu     sync.Mutex
 	bots   map[string]time.Time    // folded nick -> end of the window
 	offers map[string][]staleOffer // folded nick -> offers abandoned in it
+	window time.Duration           // 0: closeEchoWindow (tests shorten it)
+}
+
+func (e *closeEchoes) span() time.Duration {
+	if e.window > 0 {
+		return e.window
+	}
+	return closeEchoWindow
 }
 
 type staleOffer struct {
@@ -93,11 +103,12 @@ func (e *closeEchoes) abandoned(bot []byte, o proto.DCCOffer, now time.Time) {
 	if len(kept) >= maxStaleOffers {
 		kept = kept[1:]
 	}
-	e.offers[key] = append(kept, staleOffer{o, now.Add(closeEchoWindow)})
+	e.offers[key] = append(kept, staleOffer{o, now.Add(e.span())})
 }
 
 // stale reports whether an offer from bot at now equals one abandoned in the
-// window. Only asked once a connection to the offer has failed.
+// window. Asked when an attempt takes an offer (task.go, takenStale), and
+// again when a connection to it fails.
 func (e *closeEchoes) stale(bot []byte, o proto.DCCOffer, now time.Time) bool {
 	key := foldRFC1459(bot)
 	e.mu.Lock()
@@ -139,7 +150,7 @@ func (e *closeEchoes) aborted(bot []byte, now time.Time) {
 			}
 		}
 	}
-	e.bots[key] = now.Add(closeEchoWindow)
+	e.bots[key] = now.Add(e.span())
 }
 
 // echo reports whether a close notice from bot at now falls in its window.

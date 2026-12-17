@@ -333,3 +333,69 @@ func TestM12DroppedOfferAccept(t *testing.T) {
 		t.Error("dropped with no dropped offer")
 	}
 }
+
+// The M12 rerun with the superseded-offer drop still failed once in the
+// same way: the drop did not fire, because iroffer's real offer came 62 s
+// after the cancel, past the 60 s echo window, though the repeat it
+// superseded came 21 s after it, inside. Whether the taken offer was a
+// stale repeat is now judged when it is taken. The window here is 1.2 s,
+// the bot's output lags 1.5 s: the repeat of the cancelled transfer's
+// offer arrives about 0.9 s after the cancel, the real offer about 1.5 s.
+// The bot sends no close notices: the shortened window also governs the
+// close-notice echo, and the notice for the cancel, 1.5 s late, would fall
+// outside it and fail the new attempt (the M11 tests cover that echo).
+func TestM12StaleJudgedWhenTaken(t *testing.T) {
+	content := sim.Seeded(140, 400_000)
+	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, OutputLag: 1500 * time.Millisecond,
+		ReOfferAfter: 900 * time.Millisecond, Texts34: true,
+		Packs:  []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
+		Faults: []sim.Fault{{Kind: sim.FaultStallAt, Offset: 100_000, Attempt: 1}}},
+		func(c *Config) { c.Timeouts.Stall = time.Minute })
+	r.c.echoes.window = 1200 * time.Millisecond
+	first := r.request(1)
+	waitFor(t, first, func(s Status) bool { return s.Progress.Position >= 100_000 })
+	if d := first.Cancel(); d != CancelAccepted {
+		t.Fatalf("cancel: %v", d)
+	}
+	if o := wait(t, first, 10*time.Second); o.Kind != TerminalCancelled {
+		t.Fatalf("first: %v %v", o.Kind, o.Err())
+	}
+	tr := r.request(1)
+	items := collect(tr)
+	o := r.mustComplete(tr, content)
+	got := <-items
+	if n := count(got, EventRetrying); n != 0 || o.Completed.Attempts != 1 || !resumed(got) {
+		t.Fatalf("%d attempts, %d retries, resumed %v", o.Completed.Attempts, n, resumed(got))
+	}
+}
+
+// The other order of TestM12StaleJudgedWhenTaken (1 run in 300 there at
+// -cpu 4): the real offer came first and was taken, then the late repeat
+// of the cancelled transfer's offer, which differed from the offer taken
+// and failed the attempt as OfferChanged. It is now ignored.
+func TestM12LateRepeatAfterRealOffer(t *testing.T) {
+	bot, err := proto.ParseBotNick([]byte("Bot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, real, other := testOffer(4000), testOffer(4001), testOffer(4002)
+	a := &attempt{c: &Client{}, t: &Transfer{req: NewPackRequest(bot, proto.PackRef{Kind: proto.PackNumber, Value: 1})}}
+	a.c.echoes.abandoned([]byte("Bot"), stale, time.Now())
+	a.offer, a.tookOffer = real, true
+	if !a.lateRepeat(stale) {
+		t.Error("a late repeat of the abandoned offer after the real one was not ignored")
+	}
+	if a.lateRepeat(real) || a.lateRepeat(other) {
+		t.Error("an offer that is no repeat of an abandoned one was ignored")
+	}
+	// Taken offer stale itself: superseded handles the other order.
+	a.takenStale = true
+	if a.lateRepeat(stale) {
+		t.Error("ignored while the offer taken was the stale one")
+	}
+	// A fixed-port sender: the new offer equals the abandoned one.
+	a.offer, a.takenStale = stale, false
+	if a.lateRepeat(stale) {
+		t.Error("a fixed-port sender's repeat of the offer taken was ignored")
+	}
+}

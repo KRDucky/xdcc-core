@@ -198,8 +198,13 @@ type attempt struct {
 	accepted    bool           // an ACCEPT reached this attempt
 	sentRequest bool           // XDCC SEND reached the link
 	tookOffer   bool           // offer holds the offer this attempt took
-	requestedAt time.Duration  // when XDCC SEND reached the link
-	staleSkips  int            // stale offers dropped (staleOffer)
+	// takenStale: when taken, the offer equalled one abandoned in the
+	// bot's echo window (echo.go). It is judged then, not when the offer
+	// is found dead: in M11 and M12 iroffer's real offer came 62 s after
+	// the cancel, past the 60 s window, though the repeat came at 21 s.
+	takenStale  bool
+	requestedAt time.Duration // when XDCC SEND reached the link
+	staleSkips  int           // stale offers dropped (staleOffer)
 	// resumeTail and resumePos are the last RESUME sent; droppedTail and
 	// droppedPos the one sent for an offer staleOffer dropped, whose
 	// ACCEPT the session may already have routed here (mail).
@@ -766,6 +771,10 @@ func (a *attempt) offerMail(o proto.DCCOffer) {
 		// The RESUME went to a late repeat of an abandoned offer (M12):
 		// drop it and take this one as the answer to the request.
 		a.staleOffer(machine.KindOfferChanged)
+	} else if a.lateRepeat(o) {
+		// The other order: the real offer came first (M12).
+		a.t.emit(Event{Kind: EventOfferRejected, Cause: ErrorKind(machine.KindOfferChanged)})
+		return
 	}
 	k := a.s.Kind()
 	first := k == machine.StateAwaitingOffer || k == machine.StateQueued
@@ -774,6 +783,7 @@ func (a *attempt) offerMail(o proto.DCCOffer) {
 	offer := func() { a.step(machine.Input{Kind: machine.InOffer, Offer: info, FromBot: true}) }
 	if first {
 		a.offer, a.tookOffer = o, true
+		a.takenStale = o.Endpoint.Kind == proto.EndpointActive && a.c.echoes.stale(a.t.req.bot.Bytes(), o, time.Now())
 		if !a.haveName {
 			name, err := policy.SafeNameFromWire(o.WireName)
 			if err == nil {
@@ -1094,7 +1104,20 @@ func (a *attempt) superseded(o proto.DCCOffer) bool {
 		!bytes.Equal(o.WireName.Bytes(), a.offer.WireName.Bytes()) {
 		return false
 	}
-	return a.c.echoes.stale(a.t.req.bot.Bytes(), a.offer, time.Now())
+	return a.takenStale || a.c.echoes.stale(a.t.req.bot.Bytes(), a.offer, time.Now())
+}
+
+// lateRepeat reports whether o, arriving after the attempt took an offer,
+// is a late repeat of an offer an abandoned attempt took in the bot's echo
+// window, while the offer taken was not: the bot's repeat of a transfer it
+// has closed, queued behind the real offer. It is ignored; before, it
+// differed from the offer taken and failed the attempt as OfferChanged. A
+// fixed-port sender's offers are all equal, so this never fires for one.
+func (a *attempt) lateRepeat(o proto.DCCOffer) bool {
+	if !a.tookOffer || a.takenStale || o.Endpoint.Kind != proto.EndpointActive || sameOffer(o, a.offer) {
+		return false
+	}
+	return a.c.echoes.stale(a.t.req.bot.Bytes(), o, time.Now())
 }
 
 // maxStaleOffersPerAttempt bounds the stale offers one attempt drops. A bot
@@ -1114,7 +1137,7 @@ const maxStaleOffersPerAttempt = 3
 func (a *attempt) staleOffer(cause machine.ErrorKind) bool {
 	o, bot, now := a.offer, a.t.req.bot.Bytes(), time.Now()
 	if a.staleSkips >= maxStaleOffersPerAttempt || !a.tookOffer || o.Endpoint.Kind != proto.EndpointActive ||
-		a.choice != nil || !a.c.echoes.stale(bot, o, now) {
+		a.choice != nil || !(a.takenStale || a.c.echoes.stale(bot, o, now)) {
 		return false
 	}
 	a.staleSkips++
@@ -1122,7 +1145,7 @@ func (a *attempt) staleOffer(cause machine.ErrorKind) bool {
 	a.droppedTail, a.droppedPos = a.resumeTail, a.resumePos
 	a.resumeTail = proto.ReplyTail{}
 	a.releaseWorker() // Begin's worker; no data was written
-	a.offer, a.tookOffer, a.approved = proto.DCCOffer{}, false, policy.ApprovedAddr{}
+	a.offer, a.tookOffer, a.takenStale, a.approved = proto.DCCOffer{}, false, false, policy.ApprovedAddr{}
 	in := a.preflightInput()
 	s, _ := machine.Step(machine.NewState(a.n), in, a.requestedAt, &a.params)
 	if s.Kind() != machine.StateRequesting {
