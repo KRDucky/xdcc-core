@@ -6,11 +6,14 @@ import (
 	"context"
 	"net"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	xdcc "github.com/KRDucky/xdcc-core"
+	"github.com/KRDucky/xdcc-core/internal/sim"
 	"github.com/KRDucky/xdcc-core/link"
 	"github.com/KRDucky/xdcc-core/proto"
 )
@@ -34,6 +37,7 @@ func TestStrayConnectionRetries(t *testing.T) {
 	retry := xdcc.DefaultRetryPolicy()
 	retry.Base = 50 * time.Millisecond
 	var once sync.Once
+	simBot := network.bot
 	c, err := xdcc.NewClient(context.Background(), xdcc.Config{
 		Link: irc, Network: "test", DownloadDir: dir,
 		Security: xdcc.SecurityPolicy{Net: loopbackPolicy()},
@@ -42,7 +46,18 @@ func TestStrayConnectionRetries(t *testing.T) {
 			once.Do(func() { // the stray connection, before the first real one
 				if s, err := net.Dial(network, address); err == nil {
 					defer s.Close()
-					time.Sleep(200 * time.Millisecond) // the bot closes its listener meanwhile
+					// The bot records the connection once it has closed
+					// its listener: the real dial below is then refused.
+					// This runs in the library's goroutine, so it cannot
+					// fail the test; if the wait runs out, the outcome
+					// check does.
+					for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+						if slices.ContainsFunc(simBot.Trace(), func(e sim.Event) bool {
+							return e.Kind == "connect" && strings.HasPrefix(e.Text, "#1 ")
+						}) {
+							break
+						}
+					}
 				}
 			})
 			var d net.Dialer

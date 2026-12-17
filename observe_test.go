@@ -5,12 +5,14 @@ package xdcc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +69,7 @@ func TestLaggingSubscribers(t *testing.T) {
 		stalled <- got
 	}()
 	fast := make(chan []EventItem)
+	var fastGot atomic.Int64 // items the fast subscriber has taken
 	go func() {
 		var got []EventItem
 		first := true
@@ -76,6 +79,7 @@ func TestLaggingSubscribers(t *testing.T) {
 				ready <- struct{}{}
 			}
 			got = append(got, it)
+			fastGot.Add(1)
 		}
 		fast <- got
 	}()
@@ -83,10 +87,11 @@ func TestLaggingSubscribers(t *testing.T) {
 	<-ready
 	const n = subscriberCapacity + 100
 	for i := range n {
+		// Keep the fast one within half its buffer, however the
+		// goroutines are scheduled: it must never lag.
+		waitUntil(t, 10*time.Second, func() bool { return int64(i)-fastGot.Load() <= subscriberCapacity/2 },
+			func() string { return fmt.Sprintf("the fast subscriber took %d items of %d events", fastGot.Load(), i) })
 		tr.emit(Event{Kind: EventBotNotice, Position: uint64(i)})
-		if i%64 == 0 {
-			time.Sleep(time.Millisecond) // let the fast one keep up
-		}
 	}
 	tr.commit(machine.Outcome{Kind: machine.TerminalCancelled})
 	close(release)

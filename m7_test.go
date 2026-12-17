@@ -11,6 +11,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -580,10 +582,11 @@ func TestCancelInResumeStates(t *testing.T) {
 			r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Slots: 1,
 				Faults: []sim.Fault{{Kind: sim.FaultStallAt, Offset: 1000}}}, func(c *Config) { c.Timeouts.Stall = time.Minute })
 			other := r.second("other")
-			if _, err := other.Request(context.Background(), botRequest(t, 1)); err != nil {
+			holder, err := other.Request(context.Background(), botRequest(t, 1))
+			if err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(200 * time.Millisecond) // the other nick holds the slot
+			waitState(t, holder, StateReceiving) // the other nick holds the slot
 			tr := r.request(1)
 			waitState(t, tr, StateQueued)
 			return r, tr
@@ -593,7 +596,12 @@ func TestCancelInResumeStates(t *testing.T) {
 				func(c *Config) { c.Timeouts.Accept = time.Minute })
 			tr := r.request(1)
 			waitFor(t, tr, func(s Status) bool { return s.State == StateNegotiating && s.Name != "" })
-			time.Sleep(50 * time.Millisecond) // RESUME sent, no ACCEPT coming
+			// The bot has the RESUME, and ignores it: no ACCEPT is coming.
+			waitUntil(t, 10*time.Second, func() bool {
+				return slices.ContainsFunc(r.bot.Trace(), func(e sim.Event) bool {
+					return e.Kind == "recv" && strings.Contains(e.Text, "DCC RESUME")
+				})
+			}, func() string { return fmt.Sprintf("the bot never got the RESUME: %v", r.bot.Trace()) })
 			return r, tr
 		}, true},
 		{"verifying the overlap", func(t *testing.T) (*rig, *Transfer) {
@@ -646,9 +654,6 @@ func TestCancelInResumeStates(t *testing.T) {
 // waitFor waits until the transfer's status satisfies ok.
 func waitFor(t *testing.T, tr *Transfer, ok func(Status) bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !ok(tr.Status()); time.Sleep(2 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("status %+v", tr.Status())
-		}
-	}
+	waitUntil(t, 10*time.Second, func() bool { return ok(tr.Status()) },
+		func() string { return fmt.Sprintf("status %+v", tr.Status()) })
 }
