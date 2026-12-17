@@ -94,12 +94,16 @@ const (
 	// KindClosed: the worker has stopped, or refuses jobs after a crash,
 	// discard or panic.
 	KindClosed
+	// KindPublished: Begin's recovery pass published the request's file,
+	// so nothing is opened (§7.10, "Where recovery runs").
+	KindPublished
 	kindCount
 )
 
 var kindNames = [kindCount]string{
 	"internal", "held", "I/O error", "no space", "durability failed", "final name exists",
 	"no-replace publication unsupported", "resume mismatch", "overrun", "invalid", "closed",
+	"published by recovery",
 }
 
 // String returns the kind's name, as used in error messages.

@@ -12,15 +12,17 @@ import (
 
 // The second 24-hour soak stopped after 3 h 16 min on a flood run of 4,177
 // bytes that sat in Verifying on attempt 2 for the flood's whole 10 s wait
-// (docs/M9_REPORT.md). This replays that status with the storage stall that
-// produces it, and shows it is no hang: a stalled fsync while the first
-// partial's sidecar is written outlasts the bot's connect wait, so attempt
-// 1 fails to connect and attempt 2 starts from zero; its finalize fsync
-// stalls too, and the whole Finalize job runs while the public state is
-// still Verifying. When the disk answers, the transfer completes. The soak's
-// flood wait now treats every state from Receiving to publication as
-// progress (floodReady), so it no longer reports this as a run that never
-// received.
+// (docs/M9_REPORT.md). This replays that run with the storage stall that
+// produced it, and shows it is no hang. Then a stalled fsync while the
+// first partial's sidecar was written ran on the transfer task and outlasted
+// the bot's connect wait, so attempt 1 failed to connect. The open is now a
+// job the task does not wait for (R4): the attempt connects at once and
+// receives the whole file while the fsync stalls, and the stall timer waits
+// for the disk instead of blaming the sender. Its finalize fsync stalls too,
+// and the F0 sync runs while the public state is still Verifying (the gate
+// is claimed after it). When the disk answers, the transfer completes on
+// its first attempt. The soak's flood wait treats every state from
+// Receiving to publication as progress (floodReady).
 func TestStorageStallDuringRetryIsNotAHang(t *testing.T) {
 	content := sim.Seeded(9, 4177)
 	cp4, cp4In := make(chan struct{}), make(chan struct{})
@@ -49,16 +51,38 @@ func TestStorageStallDuringRetryIsNotAHang(t *testing.T) {
 		}
 	}
 
-	// Attempt 1: the first sidecar's fsync stalls until the bot has given
-	// up waiting for the connection.
+	// The first sidecar's fsync stalls; the attempt connects and receives
+	// the whole file meanwhile, past the bot's connect wait and the stall
+	// timer, without failing.
 	reached(cp4In, "the first sidecar's fsync")
-	r.botEnded(1)
+	connected := func() bool {
+		for _, e := range r.bot.Trace() {
+			if e.Kind == "connect" {
+				return true
+			}
+		}
+		return false
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !connected() {
+		if time.Now().After(deadline) {
+			t.Fatalf("no connection while the open stalls, status %+v", tr.Status())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Hold the disk for twice the stall wait and past the bot's connect
+	// wait: the attempt must survive it.
+	for until := time.Now().Add(700 * time.Millisecond); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+		if st := tr.Status(); st.Attempt != 1 || st.State.Terminal() || st.State == StateRetryWait {
+			t.Fatalf("status %+v while the open stalls", st)
+		}
+	}
 	close(cp4)
 
-	// Attempt 2 downloads everything and stalls in the finalize fsync.
+	// The first attempt writes everything and stalls in the finalize fsync.
 	reached(f0In, "the finalize fsync")
 	st := tr.Status()
-	want := Status{State: StateVerifying, Attempt: 2, Name: "file.bin",
+	want := Status{State: StateVerifying, Attempt: 1, Name: "file.bin",
 		Progress: Progress{Position: 4177, Size: 4177, NewBytes: 4177}}
 	if st != want {
 		t.Fatalf("status %+v, want %+v", st, want)
@@ -72,7 +96,7 @@ func TestStorageStallDuringRetryIsNotAHang(t *testing.T) {
 
 	close(f0)
 	o := r.mustComplete(tr, content)
-	if o.Completed.Attempts != 2 {
+	if o.Completed.Attempts != 1 {
 		t.Fatalf("%d attempts", o.Completed.Attempts)
 	}
 }

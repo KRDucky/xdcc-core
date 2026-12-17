@@ -68,6 +68,7 @@ func (s Sidecar) encode() []byte {
 var (
 	errSidecarCorrupt = errors.New("store: sidecar is empty, torn or has a bad crc32")
 	errSidecarVersion = errors.New("store: sidecar has an unknown version")
+	errSidecarForeign = errors.New("store: sidecar belongs to another user")
 )
 
 func decodeSidecar(b []byte) (Sidecar, error) {
@@ -93,11 +94,15 @@ func decodeSidecar(b []byte) (Sidecar, error) {
 }
 
 // readSidecar reads and decodes name. It returns a lookup-style result: an
-// absent sidecar is not an error.
+// absent sidecar is not an error. The open does not block: a FIFO planted at
+// the name would otherwise hang every caller, NewClient's recovery included,
+// until something opened its write end. Anything but a regular file is
+// corrupt, and a sidecar owned by another user is refused as foreign, as a
+// partial is (SECURITY.md §6, T14).
 func (d *dirFS) readSidecar(name string) (Sidecar, bool, error) {
 	var b []byte
 	err := d.fp.do(StepReadSidecar, func() error {
-		f, err := d.open(stepCount, name, os.O_RDONLY, 0)
+		f, err := d.open(stepCount, name, os.O_RDONLY|unix.O_NONBLOCK, 0)
 		if err != nil {
 			return err
 		}
@@ -108,6 +113,9 @@ func (d *dirFS) readSidecar(name string) (Sidecar, bool, error) {
 		}
 		if !info.regular() {
 			return errSidecarCorrupt
+		}
+		if info.uid != d.uid {
+			return errSidecarForeign
 		}
 		b, err = io.ReadAll(io.LimitReader(f, maxSidecar+1))
 		return err

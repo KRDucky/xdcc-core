@@ -191,6 +191,7 @@ func (l lookup) failed() bool { return !l.present && !l.absent }
 type dirFS struct {
 	dir *os.File
 	fp  *failpoints
+	uid uint32 // the owner a sidecar must have (SECURITY.md §6)
 }
 
 const resolveFlags = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS

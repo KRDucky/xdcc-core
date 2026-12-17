@@ -212,16 +212,20 @@ func TestInspect(t *testing.T) {
 	if !ok || p.Held != HeldNone || p.Length != 300 || p.Size != 1000 || p.DurableOffset != 300 {
 		t.Fatalf("%+v", p)
 	}
+	// Inspect only reads: a finalizing partial is reported held, and left
+	// to recovery, which a worker's JobInspect runs (TestJobInspect).
 	data := content(41, 1500)
 	finalizing(t, e, data)
-	if p, ok := e.s.Inspect(safe(t, "c.bin")); ok || p.Held != HeldNone {
-		t.Fatalf("finalizing partial not recovered first: %+v", p)
+	if p, ok := e.s.Inspect(safe(t, "c.bin")); !ok || p.Held != HeldPublicationUnknown {
+		t.Fatalf("finalizing partial: %+v", p)
 	}
-	mustEqual(t, e.read("c.bin"), data)
+	if e.exists("c.bin") {
+		t.Fatal("Inspect published")
+	}
 	var got []machine.Outcome
-	sh := &Shared{Committed: func(o machine.Outcome, _ string) { got = append(got, o) }}
-	sh.commit(machine.Outcome{Kind: machine.TerminalCancelled}, "")
-	sh.commit(machine.Outcome{Kind: machine.TerminalCancelled}, "")
+	sh := &Shared{Committed: func(o machine.Outcome, _ string, _ error) { got = append(got, o) }}
+	sh.commit(machine.Outcome{Kind: machine.TerminalCancelled}, "", nil)
+	sh.commit(machine.Outcome{Kind: machine.TerminalCancelled}, "", nil)
 	if len(got) != 1 {
 		t.Fatal("Committed must run once")
 	}

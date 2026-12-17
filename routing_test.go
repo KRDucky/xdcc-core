@@ -294,9 +294,9 @@ func TestUnresolvedOwnerNextStartupIsFinal(t *testing.T) {
 	}
 }
 
-// CancelAndDiscard during the retry wait: no worker holds the partial, so it
-// is not deleted, and the outcome says the discard is pending instead of
-// claiming the partial was kept as asked.
+// CancelAndDiscard during the retry wait: no worker holds the partial, so a
+// storage worker takes its lock and deletes it, and the outcome says it was
+// discarded (F9). It used to be kept, reported DiscardPending.
 func TestCancelAndDiscardInRetryWait(t *testing.T) {
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Faults: []sim.Fault{{Kind: sim.FaultCloseAt, Offset: 100_000}}},
 		func(c *Config) {
@@ -308,11 +308,11 @@ func TestCancelAndDiscardInRetryWait(t *testing.T) {
 		t.Fatal("not accepted")
 	}
 	o := wait(t, tr, 5*time.Second)
-	if o.Kind != TerminalCancelled || o.Partial != PartialDiscardPending {
+	if o.Kind != TerminalCancelled || o.Partial != PartialDiscarded {
 		t.Fatalf("%+v", o)
 	}
-	if len(r.listing()) == 0 {
-		t.Fatal("deleted without the lock")
+	if l := r.listing(); len(l) != 0 {
+		t.Fatalf("left %v", l)
 	}
 }
 

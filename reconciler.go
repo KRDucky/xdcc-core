@@ -3,6 +3,7 @@
 package xdcc
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -203,21 +204,25 @@ func (r *reconciler) nextDue() time.Duration {
 // dormant, keeping everything the record holds.
 func (r *reconciler) probe(rc *record) {
 	rc.attempts++
-	_, conclusive := rc.rec.Probe(rc.rec.AfterPanic())
+	conclusive, panicked := probeSafe(rc)
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	rc.probing = false
 	if r.stopping {
 		// Shutdown left this record to us: settle or close it, and stop.
 		r.removeLocked(rc)
+		r.mu.Unlock()
 		if conclusive {
 			if rc.t != nil {
 				r.c.releaseSlot(rc.t)
 			}
 			return
 		}
-		r.closeRecord(rc)
+		r.closeRecord(rc) // not under r.mu: it closes descriptors (R16)
 		return
+	}
+	defer r.mu.Unlock()
+	if panicked {
+		rc.dormant = true // only ReconcileUnresolved tries it again
 	}
 	if conclusive {
 		r.removeLocked(rc)
@@ -226,7 +231,7 @@ func (r *reconciler) probe(rc *record) {
 		}
 		return
 	}
-	if rc.attempts >= reconcileBudget {
+	if rc.attempts >= reconcileBudget || rc.dormant {
 		rc.dormant = true
 	} else {
 		delay := r.first << (rc.attempts - 1)
@@ -250,33 +255,48 @@ func (r *reconciler) removeLocked(rc *record) {
 	}
 }
 
+// recover runs one recovery job. It stops at its next stop check once
+// shutdown begins (§6, "Reconciler jobs"), leaving what recovery handles
+// after a crash there. A panic in it is the store's bug: the entry says so,
+// and the goroutine goes on (R13).
 func (r *reconciler) recover(name string) {
-	e, ok := r.c.store.RecoverName(name)
+	stop := func() bool {
+		select {
+		case <-r.stop:
+			return true
+		default:
+			return false
+		}
+	}
+	e, ok := store.RecoveryEntry{}, false
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				e = store.RecoveryEntry{Name: name, Row: store.RowUnknown, Held: store.HeldPublicationUnknown,
+					Err: fmt.Errorf("%w: %v", errPanic, p)}
+				ok = true
+			}
+		}()
+		e, ok = r.c.store.RecoverName(name, stop)
+	}()
 	r.mu.Lock()
 	delete(r.inQ, name)
 	r.busy = ""
 	r.mu.Unlock()
-	r.c.mu.Lock()
-	rep := &r.c.recovery
-	replaced := false
-	// A new array: callers of RecoveryReport read the old one without
-	// the client's lock.
-	kept := make([]store.RecoveryEntry, 0, len(rep.Entries)+1)
-	for _, x := range rep.Entries {
-		switch {
-		case x.Name != name:
-			kept = append(kept, x)
-		case ok && !replaced:
-			kept = append(kept, e)
-			replaced = true
+	// !ok: settled meanwhile, so its stale entry is dropped.
+	r.c.replaceRecovery(name, e, ok)
+}
+
+// probeSafe is rec.Probe, with a panic in the store reported as
+// inconclusive: the record keeps its lock and goes dormant (R13).
+func probeSafe(rc *record) (conclusive, panicked bool) {
+	defer func() {
+		if recover() != nil {
+			conclusive, panicked = false, true
 		}
-		// !ok: settled meanwhile, so its stale entry is dropped
-	}
-	if ok && !replaced {
-		kept = append(kept, e)
-	}
-	rep.Entries = kept
-	r.c.mu.Unlock()
+	}()
+	_, conclusive = rc.rec.Probe(rc.rec.AfterPanic())
+	return conclusive, false
 }
 
 // shutdown gives every record one more attempt within the time left, then
@@ -287,17 +307,26 @@ func (r *reconciler) recover(name string) {
 // so a record the loop accepted meanwhile is not missed. A probe still
 // running past the deadline keeps its record: the run goroutine settles or
 // closes it when the probe returns, so no record is used by two goroutines.
-func (r *reconciler) shutdown(deadline time.Time) {
+//
+// It returns the partial whose recovery job was still running when it
+// stopped waiting, for ShutdownReport.RecoveryBusy (R8).
+func (r *reconciler) shutdown(deadline <-chan struct{}) string {
 	r.mu.Lock()
 	r.queue, r.inQ = nil, map[string]bool{}
 	r.mu.Unlock()
 	close(r.stop)
-	timer := time.NewTimer(time.Until(deadline))
 	select {
 	case <-r.done:
-	case <-timer.C:
+	case <-deadline:
 	}
-	timer.Stop()
+	expired := func() bool {
+		select {
+		case <-deadline:
+			return true
+		default:
+			return false
+		}
+	}
 	// Records handed over that the loop did not take.
 	for {
 		select {
@@ -310,6 +339,7 @@ func (r *reconciler) shutdown(deadline time.Time) {
 	}
 	r.mu.Lock()
 	r.stopping = true
+	busy := r.busy
 	var recs []*record
 	for _, rc := range r.recs {
 		if !rc.probing {
@@ -319,8 +349,8 @@ func (r *reconciler) shutdown(deadline time.Time) {
 	r.recs = slices.DeleteFunc(r.recs, func(rc *record) bool { return !rc.probing })
 	r.mu.Unlock()
 	for _, rc := range recs {
-		if time.Now().Before(deadline) {
-			if _, ok := rc.rec.Probe(rc.rec.AfterPanic()); ok {
+		if !expired() {
+			if ok, _ := probeSafe(rc); ok {
 				if rc.t != nil {
 					r.c.releaseSlot(rc.t)
 				}
@@ -329,4 +359,5 @@ func (r *reconciler) shutdown(deadline time.Time) {
 		}
 		r.closeRecord(rc)
 	}
+	return busy
 }

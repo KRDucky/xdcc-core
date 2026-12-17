@@ -20,8 +20,11 @@ const readBuffer = 64 << 10
 // task. It waits for the task to take each read, so a slow disk throttles
 // TCP (§6, "Back-pressure"). It ends at EOF, on error, or when end closes;
 // a pending Read returns because closeSocket closes conn together with end.
-func readLoop(conn net.Conn, out chan<- readResult, end <-chan struct{}) {
-	defer func() { recover() }()
+//
+// A panic, in a host-supplied conn for one, is reported to the task as
+// errPanic: the attempt fails with Internal, not as a stall (R13).
+func readLoop(conn net.Conn, out chan<- readResult, end <-chan struct{}, panics chan<- struct{}) {
+	defer recoverTo(panics)
 	for {
 		buf := make([]byte, readBuffer)
 		n, err := conn.Read(buf)
@@ -60,6 +63,7 @@ type ackWriter struct {
 	once   sync.Once
 	exited chan struct{}
 	reset  atomic.Bool // a write saw the peer's reset (see wasReset)
+	panics chan<- struct{}
 }
 
 // wasReset reports whether a write saw ECONNRESET or EPIPE. Linux reports
@@ -76,8 +80,14 @@ const ackWriteTimeout = 30 * time.Second
 // sends nothing until a position above from is set (rule 2), except the
 // initial ACK of from that the policy can ask for.
 func newAckWriter(conn net.Conn, size, from uint64, p AckPolicy) *ackWriter {
+	return newAckWriterTo(conn, size, from, p, nil)
+}
+
+// newAckWriterTo is newAckWriter whose writer wakes the task through panics
+// if it panics (R13).
+func newAckWriterTo(conn net.Conn, size, from uint64, p AckPolicy, panics chan<- struct{}) *ackWriter {
 	w := &ackWriter{conn: conn, wide: p.wide(size), pos: from, sent: from, notify: make(chan struct{}, 1),
-		quit: make(chan struct{}), exited: make(chan struct{})}
+		quit: make(chan struct{}), exited: make(chan struct{}), panics: panics}
 	go w.run(p.Initial && size > 0) // no ACK at all for a zero-length file (§10.1)
 	return w
 }
@@ -98,7 +108,7 @@ func (w *ackWriter) set(pos uint64) {
 // position the writer started at, already in the cell.
 func (w *ackWriter) run(initial bool) {
 	defer close(w.exited)
-	defer func() { recover() }()
+	defer recoverTo(w.panics)
 	var frame [8]byte
 	var rest []byte // the unwritten part of the current frame
 	var cur uint64  // the position rest encodes
