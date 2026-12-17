@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KRDucky/xdcc-core/link"
 	"github.com/KRDucky/xdcc-core/proto"
@@ -31,6 +33,10 @@ var errUpgrade = errors.New("STS upgrade")
 // replaced by the newer one (sendPong). A server that floods PINGs
 // therefore costs the client one pending line, not one per PING.
 const controlQueue = 64
+
+// randomNicks is how many random nicks follow the configured sequence when
+// a nick in it was refused as in use or unavailable (see nextNick).
+const randomNicks = 5
 
 // maxCaps bounds the capabilities collected from CAP LS.
 const maxCaps = 256
@@ -62,6 +68,8 @@ type conn struct {
 	registeredAt time.Time
 	ready        bool
 	nickIdx      int
+	nickBusy     bool // a nick was refused as in use or unavailable, not as erroneous
+	nickGaveUp   bool // every nick was refused; waiting for the registration timeout
 	nick         string
 	cm           proto.CaseMapping
 	caps         map[string]string
@@ -430,6 +438,9 @@ func (cn *conn) timers() error {
 		return nil
 	}
 	if !cn.registered && !now.Before(cn.regBy) {
+		if cn.nickGaveUp {
+			return clientErr(KindRegistrationTimeout, "every nick refused", nil)
+		}
 		return clientErr(KindRegistrationTimeout, "", nil)
 	}
 	if cn.registered && !cn.motdDone && !now.Before(cn.motdBy) {
@@ -504,7 +515,7 @@ func (cn *conn) line(raw []byte) error {
 		}
 	case "432", "433", "436", "437":
 		if !cn.registered && (cmd != "437" || strings.EqualFold(p(1), cn.nick)) {
-			return cn.nextNick()
+			return cn.nextNick(cmd)
 		}
 		if cmd == "437" {
 			cn.joinRefused(p(1))
@@ -750,15 +761,56 @@ func (cn *conn) authenticate(chunk string) error {
 	return nil
 }
 
-// nextNick tries the next nick in the sequence during registration.
-func (cn *conn) nextNick() error {
-	cn.nickIdx++
-	if cn.nickIdx >= len(cn.c.nicks) {
-		return clientErr(KindNickUnavailable, "", nil)
+// nextNick tries the next nick during registration, after the server
+// refused the current one with cmd.
+//
+// In use (433) and unavailable (436, 437) are passing conditions: another
+// user, or a ghost of this client after a lost connection, holds the nick.
+// Once the configured sequence is used up, randomNicks random ones follow,
+// which nobody can register in advance. If those are refused too, the
+// client sends nothing more and the registration timeout ends the
+// connection, which is retried with backoff and starts again at Nick. Only
+// when every configured nick was refused as erroneous (432), which retrying
+// cannot change, is the result KindNickUnavailable, which is fatal.
+func (cn *conn) nextNick(cmd string) error {
+	if cmd != "432" {
+		cn.nickBusy = true
 	}
-	cn.nick = cn.c.nicks[cn.nickIdx]
+	cn.nickIdx++
+	switch n := len(cn.c.nicks); {
+	case cn.nickIdx < n:
+		cn.nick = cn.c.nicks[cn.nickIdx]
+	case !cn.nickBusy:
+		return clientErr(KindNickUnavailable, "every nick refused as erroneous", nil)
+	case cn.nickIdx < n+randomNicks:
+		cn.nick = randomNick(cn.c.cfg.Nick)
+	default:
+		if !cn.nickGaveUp {
+			cn.nickGaveUp = true
+			cn.c.log().Warn("ircclient: every nick refused, retrying after the registration timeout")
+		}
+		return nil
+	}
 	cn.send("NICK " + cn.nick)
 	return nil
+}
+
+// randomNick is a fallback nick: the start of nick, at most five bytes and
+// cut at a UTF-8 boundary, then four random letters or digits. It is at
+// most nine bytes, the smallest NICKLEN in use, which is not known before
+// registration. Others cannot predict it, so they cannot hold it in
+// advance.
+func randomNick(nick string) string {
+	n := min(len(nick), 5)
+	for n > 1 && n < len(nick) && !utf8.RuneStart(nick[n]) {
+		n--
+	}
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := []byte(nick[:n])
+	for range 4 {
+		b = append(b, alphabet[rand.N(len(alphabet))])
+	}
+	return string(b)
 }
 
 func (cn *conn) welcome(nick string) error {

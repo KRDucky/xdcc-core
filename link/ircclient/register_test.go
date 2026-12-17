@@ -13,9 +13,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KRDucky/xdcc-core/link"
 	"github.com/KRDucky/xdcc-core/proto"
@@ -414,6 +416,78 @@ func TestNickExhausted(t *testing.T) {
 	fc.skipTo("USER ")
 	fc.send(":irc.test 432 * me :Erroneous nickname")
 	h.wantKind(KindNickUnavailable)
+}
+
+// When every configured nick is in use (review finding L2), random ones
+// follow instead of a fatal error.
+func TestNickRandomFallback(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.Nick, cfg.GeneratedNicks = "longnick", -1
+	h := start(t, cfg)
+	fc := srv.accept()
+	fc.expect("CAP LS 302")
+	fc.expect("NICK longnick")
+	fc.skipTo("USER ")
+	fc.send(":irc.test 433 * longnick :Nickname is already in use")
+	first := strings.TrimPrefix(fc.next(), "NICK ")
+	fc.send(":irc.test 433 * %s :Nickname is already in use", first)
+	second := strings.TrimPrefix(fc.next(), "NICK ")
+	for _, n := range []string{first, second} {
+		if !randomNickRE.MatchString(n) {
+			t.Fatalf("random nick %q", n)
+		}
+	}
+	fc.send(":irc.test CAP * LS :")
+	fc.expect("CAP END")
+	fc.welcome(second)
+	if ev := h.ready(); string(ev.OwnNick) != second {
+		t.Fatalf("%q, want %q", ev.OwnNick, second)
+	}
+}
+
+var randomNickRE = regexp.MustCompile(`^longn[a-z0-9]{4}$`)
+
+// randomNick keeps to nine bytes and never cuts a UTF-8 sequence.
+func TestRandomNick(t *testing.T) {
+	for _, tc := range []struct{ nick, prefix string }{
+		{"me", "me"}, {"abcde", "abcde"}, {"abcdefgh", "abcde"}, {"abcdéf", "abcd"},
+	} {
+		got := randomNick(tc.nick)
+		if len(got) != len(tc.prefix)+4 || !strings.HasPrefix(got, tc.prefix) || !utf8.ValidString(got) {
+			t.Errorf("randomNick(%q) = %q", tc.nick, got)
+		}
+	}
+}
+
+// When the random nicks are refused too, the client stops proposing nicks;
+// the registration timeout ends the connection, and it is retried from
+// Nick, not given up.
+func TestNickAllBusyRetried(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.GeneratedNicks = -1
+	cfg.Timeouts.Registration = 300 * time.Millisecond
+	h := start(t, cfg)
+	fc := srv.accept()
+	fc.skipTo("USER ")
+	nick := "me"
+	for range randomNicks {
+		fc.send(":irc.test 433 * %s :Nickname is already in use", nick)
+		l := fc.next()
+		if !strings.HasPrefix(l, "NICK ") {
+			t.Fatalf("%q", l)
+		}
+		nick = strings.TrimPrefix(l, "NICK ")
+	}
+	fc.send(":irc.test 436 * %s :Nickname collision KILL", nick)
+	for _, l := range fc.closed() {
+		if strings.HasPrefix(l, "NICK ") {
+			t.Fatalf("%q after %d random nicks", l, randomNicks)
+		}
+	}
+	srv.accept().handshake("me", "")
+	h.ready()
 }
 
 // Error numerics during registration: a refused password or a ban ends

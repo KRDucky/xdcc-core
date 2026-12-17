@@ -21,7 +21,11 @@ const (
 	// KindRegistrationTimeout: no welcome (001) within the registration
 	// timeout. Retried.
 	KindRegistrationTimeout
-	// KindNickUnavailable: every nick in the sequence was refused. Fatal.
+	// KindNickUnavailable: the server refuses the configured nicks
+	// themselves: every one was refused as erroneous (432), or the server
+	// saw no nick (431). Retrying would be refused again. Fatal. Nicks
+	// refused as in use or unavailable are retried instead (see
+	// Config.AltNicks).
 	KindNickUnavailable
 	// KindPasswordMismatch: the server refused the PASS password (464).
 	// Fatal.
@@ -84,8 +88,8 @@ func (k ErrorKind) String() string {
 }
 
 // Fatal reports whether [Client.Run] stops on this kind instead of
-// reconnecting. Retrying a refused certificate, password or nick would
-// repeat the same refusal, and the host must change something first.
+// reconnecting. Retrying a refused certificate, password or erroneous nick
+// would repeat the same refusal, and the host must change something first.
 func (k ErrorKind) Fatal() bool {
 	switch k {
 	case KindConfig, KindAlreadyRunning, KindCertificate, KindNickUnavailable, KindPasswordMismatch,

@@ -35,7 +35,12 @@ type Config struct {
 	Nick string
 	// AltNicks are tried in order when the server refuses Nick. After them,
 	// GeneratedNicks more are tried: Nick + "_", then Nick + "_2", "_3" and
-	// so on. When all are refused, Run ends with KindNickUnavailable.
+	// so on. If one of these was refused as in use or unavailable (433,
+	// 436, 437), up to five random nicks follow: the first five bytes of
+	// Nick and four random letters or digits. If they are refused too, the
+	// connection ends at Timeouts.Registration and is retried with backoff,
+	// from Nick again. Only when every nick is refused as erroneous (432)
+	// does Run end with KindNickUnavailable.
 	AltNicks []string
 	// GeneratedNicks is how many generated alternatives follow AltNicks.
 	// Default 4; negative means none.
