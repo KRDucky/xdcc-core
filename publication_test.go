@@ -4,6 +4,7 @@ package xdcc
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -122,24 +123,25 @@ func TestPublicationNeverResolvable(t *testing.T) {
 		store.Failpoint{Step: store.StepLookupFinal, Mode: store.FailBefore, Err: syscall.EIO, Skip: 0},
 	))
 	tr := r.request(1)
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if u, ok := tr.Unresolved(); ok && u.Attempts >= reconcileBudget {
-			break
-		}
-		if time.Now().After(deadline) {
-			u, _ := tr.Unresolved()
-			t.Fatalf("not dormant: %+v", u)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(300 * time.Millisecond)
+	waitUntil(t, 20*time.Second, func() bool {
+		u, ok := tr.Unresolved()
+		return ok && u.Attempts >= reconcileBudget
+	}, func() string {
+		u, _ := tr.Unresolved()
+		return fmt.Sprintf("not dormant: %+v", u)
+	})
+	// Idle, with its one record dormant, the reconciler has nothing left
+	// to run until a re-arm: no further attempt can follow the check.
+	waitUntil(t, 10*time.Second, r.c.recon.idle, r.c.recon.describe)
 	if u, _ := tr.Unresolved(); u.Attempts != reconcileBudget {
 		t.Fatalf("attempts after dormancy: %d", u.Attempts)
 	}
 	r.c.ReconcileUnresolved()
 	r.c.ReconcileUnresolved() // idempotent until it runs
-	time.Sleep(300 * time.Millisecond)
+	waitUntil(t, 10*time.Second, func() bool {
+		u, _ := tr.Unresolved()
+		return u.Attempts > reconcileBudget && r.c.recon.idle()
+	}, r.c.recon.describe)
 	if u, _ := tr.Unresolved(); u.Attempts != reconcileBudget+1 {
 		t.Fatalf("attempts after re-arm: %d", u.Attempts)
 	}
@@ -192,4 +194,31 @@ func TestTaskPanic(t *testing.T) {
 	}
 	// The slot and the bot's gate were released: another request runs.
 	r.cfg.taskHook = nil
+}
+
+// idle reports that the reconciler can run nothing until it is re-armed or
+// handed a record: no record is due or being probed, and no recovery job
+// is queued or running. Each record is then dormant.
+func (r *reconciler) idle() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.queue) > 0 || r.busy != "" {
+		return false
+	}
+	for _, rc := range r.recs {
+		if !rc.dormant || rc.probing {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *reconciler) describe() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := fmt.Sprintf("reconciler not idle: %d queued, busy %q", len(r.queue), r.busy)
+	for _, rc := range r.recs {
+		s += fmt.Sprintf("; record dormant %v probing %v", rc.dormant, rc.probing) // attempts: not under mu
+	}
+	return s
 }
