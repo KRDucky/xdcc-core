@@ -256,17 +256,16 @@ func (t *transfer) send(conn net.Conn, start uint64) transferEvent {
 	notify := make(chan struct{}, 1)
 	readerDone := make(chan struct{})
 	var readErr error
-	// FaultNoAckRead: the ACKs are not read while data is sent, so the
-	// receiver's ACK writes back up into full socket buffers. Reading
-	// starts once the data is out, so the close stays a FIN: closing with
-	// ACKs unread would make it a reset.
+	// FaultNoAckRead: the ACKs are not read while data is sent; they queue
+	// in the socket buffers. Reading starts once the data is out, so the
+	// close stays a FIN: closing with ACKs unread would make it a reset.
+	// The buffers keep their default sizes. Shrinking them to make the
+	// receiver's ACK writes block is host-dependent: on some kernels it
+	// stops the data too. A test that needs the writes to block holds
+	// them in the receiver's connection (TestAckNeverRead's ackGate).
 	readNow := make(chan struct{})
 	noAckRead := iroffer && t.has(FaultNoAckRead)
-	if noAckRead {
-		if tc != nil {
-			tc.SetReadBuffer(1) // the kernel's minimum
-		}
-	} else {
+	if !noAckRead {
 		close(readNow)
 	}
 	startReading := sync.OnceFunc(func() {
