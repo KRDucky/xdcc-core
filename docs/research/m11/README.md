@@ -15,7 +15,7 @@ is ever transferred. Results are in `docs/M11_REPORT.md`.
 | `tools/interop/` | The harness, a Go command (`package main`, not part of the library). Its unit tests run in `go test ./...`; the matrix runs only by hand. |
 | `docs/research/m11/iroffer/` | The iroffer-dinoex image: E1's Dockerfile, built from a pinned commit given as a build argument, with the configuration written by the harness for each cell. |
 | `docs/research/m11/senders/<client>/` | One directory per client sender (WeeChat, irssi, HexChat, KVIrc, mIRC), each with a `Dockerfile` that follows the contract below and a `README.md`. |
-| `docs/research/m11/results/<sender>.jsonl` | One evidence record per run, and a CSV of the same records beside it. |
+| `docs/research/m11/results/<sender>.jsonl` | The evidence of record: one record per run, and a CSV of the same records beside it. Files with a suffix (`-rerun`, `-stale-fix`, `-m12`, ...) are later runs of single cells, named for what they test. |
 
 Raw evidence (captures, logs, receiver results) is kept outside the
 repository, under the evidence directory given to the harness. Each record's
@@ -36,9 +36,23 @@ bin/interop run -sender weechat -data ... -evidence ...
 bin/interop run -sender ref -cells active   # the reference sender, a self-test
 ```
 
-Run it from inside the repository: it records `git rev-parse HEAD` as the
-library commit, and whether tracked files were modified. `-cells` selects
-cells by ID. `-results` overrides the results file. The 5 GiB file is
+Run it from inside the repository. The library commit and the
+`LibraryDirty` flag come from the binary's own build information (Go's
+`vcs.revision` and `vcs.modified`), not from the worktree at run time: the
+receiver runs this binary, so the library under test is the one it was
+built from. `vcs.modified` is true for uncommitted changes and for untracked
+files that `.gitignore` does not cover, so build from a clean tree (`/bin/`
+is ignored). `-cells` selects cells by ID.
+
+By default the records go to `<label>.jsonl` and `.csv` in the run's own
+directory under `-evidence` (the path is printed at the end), not to
+`docs/research/m11/results/`: a self-test or a rerun of one cell must not
+extend the committed evidence by accident. To add a run to the evidence of
+record, copy its file there under a name that says what it is (for example
+`iroffer-3.34-long-name-m12.jsonl`), or give that path with `-results`;
+`-results` appends to an existing file. Absolute paths of the data and
+evidence roots, the repository and the home directory are replaced in
+`Notes` by `<data>`, `<evidence>`, `<repo>` and `<home>`. The 5 GiB file is
 generated only for the cells that need it and deleted afterwards unless
 `-keep-data` is given. Downloads are deleted after each run unless
 `-keep-downloads` is given.

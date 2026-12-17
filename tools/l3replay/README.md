@@ -49,7 +49,9 @@ Recovery and convergence:
 
 ## Running it
 
-Build both binaries on any Linux host:
+Build both binaries on any Linux host, from the repository root (`/bin/`
+and `/xfstests-dev/` are in `.gitignore`, so they do not mark later builds
+as modified):
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o bin/l3replay ./tools/l3replay
@@ -76,7 +78,12 @@ on a disk-backed file it took several seconds a point.
 entry). The output directory holds `summary.txt`, `env.txt` (kernel, mkfs
 and mount options, entry and point counts), `points.tsv`, `results.jsonl`
 and `marks.txt`, plus the directory listing and fsck output of any failing
-point. Exit status 0 means every point passed verify and fsck.
+point. `points.tsv` has the point, the verify exit status (3: the replica
+did not mount, 4: `replay-log` failed, 5: it did not unmount) and the fsck
+exit status. A failing replay, mount or unmount is recorded for its point
+and the run goes on; a discard or unmount failure, which leaves the devices
+in an unknown state, ends the loop, and `summary.txt` is still written with
+an `aborted=` line. Exit status 0 means every point passed verify and fsck.
 
 ## Limits
 

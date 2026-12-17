@@ -351,3 +351,34 @@ func TestGenerateIsReproducible(t *testing.T) {
 		t.Errorf("hashFile %s %d", h, n)
 	}
 }
+
+func TestRedactPaths(t *testing.T) {
+	roots := []pathRoot{
+		{"/srv/scratch/data", "<data>"},
+		{"/srv/scratch/data/evidence", "<evidence>"}, // inside data: keeps its own name
+		{"/home/someone/src/xdcc-core", "<repo>"},
+		{"/home/someone", "<home>"},
+		{"", "<empty>"},
+		{"relative/dir", "<relative>"},
+		{"/", "<root>"},
+	}
+	for _, c := range []struct{ in, want string }{
+		{"harness error: clear /srv/scratch/data/dl/x-1 (files left by an interrupted run?): unlinkat /srv/scratch/data/dl/x-1/p: permission denied",
+			"harness error: clear <data>/dl/x-1 (files left by an interrupted run?): unlinkat <data>/dl/x-1/p: permission denied"},
+		{"receiver: open /srv/scratch/data/evidence/iroffer-3.34/s/run-3/out/result.json: no such file or directory",
+			"receiver: open <evidence>/iroffer-3.34/s/run-3/out/result.json: no such file or directory"},
+		{"docker run -v /srv/scratch/data/files:/data:ro -v /home/someone/src/xdcc-core/docs/x:/cfg",
+			"docker run -v <data>/files:/data:ro -v <repo>/docs/x:/cfg"},
+		{"open /home/someone/.cache/x: denied", "open <home>/.cache/x: denied"},
+		{"relative/dir and / stay", "relative/dir and / stay"},
+		{"", ""},
+	} {
+		if got := redactPaths(c.in, roots); got != c.want {
+			t.Errorf("redactPaths(%q)\n got %q\nwant %q", c.in, got, c.want)
+		}
+	}
+	d := &driver{data: "/srv/scratch/data", evidence: "/srv/ev", repo: "/srv/repo"}
+	if got, want := d.redact("x /srv/ev/a /srv/repo/b /srv/scratch/data/c"), "x <evidence>/a <repo>/b <data>/c"; got != want {
+		t.Errorf("driver.redact: got %q, want %q", got, want)
+	}
+}

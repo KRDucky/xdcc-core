@@ -3,10 +3,18 @@
 *.out
 *.distilled
 
+# Tool binaries built by the READMEs (tools/interop, tools/l3replay) and the
+# xfstests checkout for replay-log. Untracked files that are not ignored
+# would make Go's vcs.modified, recorded as LibraryDirty, true.
+/bin/
+/xfstests-dev/
+
 # Research scripts
 **/__pycache__/
 *.pyc
 
-# Local agent state
+# Local agent state and instructions, never committed
 /.claude/
 /.handoff/
+/AGENTS.md
+/CLAUDE.md

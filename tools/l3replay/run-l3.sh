@@ -21,7 +21,8 @@
 #    point, unmount, and run a read-only fsck.
 #
 # Outputs in OUTDIR: points.tsv (point, verify exit, fsck exit), results.jsonl
-# (one verify report per point), marks.txt, env.txt and summary.txt.
+# (one verify report per point), marks.txt, env.txt and summary.txt. The
+# summary is written even when a point fails to replay, mount or unmount.
 # Exit 0 only if every point passed verify and fsck.
 set -euo pipefail
 
@@ -152,32 +153,61 @@ done
 
 : >"$OUT/points.tsv"
 : >"$OUT/results.jsonl"
-pass=0 fail=0 fsckfail=0
+
+# json_text: stdin as the body of a JSON string. Control characters (tabs,
+# newlines, escape sequences in a kernel message) become spaces; backslash
+# and quote are escaped.
+json_text() { tr '[:cntrl:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+# fail_point P WHAT ERRFILE: one failed-point line in results.jsonl.
+fail_point() {
+	printf '{"point":%d,"ok":false,"violations":["%s: %s"]}\n' "$1" "$2" "$(json_text <"$3")" >>"$OUT/results.jsonl"
+}
+
+# The verify column of points.tsv is the verify exit status, or 3 when the
+# replica did not mount, 4 when replay-log failed, 5 when it did not
+# unmount. A step that leaves the devices in an unknown state (discard,
+# unmount) ends the loop; the summary is still written and says so.
+pass=0 fail=0 fsckfail=0 aborted=""
 while read -r p; do
-	blkdiscard "$REPLICA"
-	"$RL" --log "$LOGDEV" --replay "$REPLICA" --limit $((p + 1)) >/dev/null 2>>"$OUT/replay.err"
-	marks=$(awk -v p="$p" '$1 <= p { print $2 }' "$OUT/marks.txt" | paste -sd, -)
+	if ! blkdiscard "$REPLICA" 2>"$OUT/step.err"; then
+		fail_point "$p" "discard failed" "$OUT/step.err"
+		fail=$((fail + 1)) aborted="discard failed at point $p"
+		break
+	fi
 	vrc=0 frc=0
-	if ! mount -t "$FS" -o "$MOPTS" "$REPLICA" "$RMNT" 2>"$OUT/mount.err"; then
-		vrc=3
-		printf '{"point":%d,"ok":false,"violations":["mount failed: %s"]}\n' "$p" "$(tr -d '"\\\n' <"$OUT/mount.err")" >>"$OUT/results.jsonl"
+	if ! "$RL" --log "$LOGDEV" --replay "$REPLICA" --limit $((p + 1)) >/dev/null 2>"$OUT/step.err"; then
+		cat "$OUT/step.err" >>"$OUT/replay.err"
+		vrc=4
+		fail_point "$p" "replay failed" "$OUT/step.err"
 	else
-		ls -la --time-style=+ "$RMNT" >"$OUT/pre.ls" 2>&1 || true
-		"$BIN" verify -dir "$RMNT" -marks "$marks" -point "$p" >>"$OUT/results.jsonl" 2>>"$OUT/verify.err" || vrc=$?
-		[ "$vrc" = 0 ] || cp "$OUT/pre.ls" "$OUT/fail-$p.ls"
-		umount "$RMNT"
+		marks=$(awk -v p="$p" '$1 <= p { print $2 }' "$OUT/marks.txt" | paste -sd, -)
+		if ! mount -t "$FS" -o "$MOPTS" "$REPLICA" "$RMNT" 2>"$OUT/step.err"; then
+			vrc=3
+			fail_point "$p" "mount failed" "$OUT/step.err"
+		else
+			ls -la --time-style=+ "$RMNT" >"$OUT/pre.ls" 2>&1 || true
+			"$BIN" verify -dir "$RMNT" -marks "$marks" -point "$p" >>"$OUT/results.jsonl" 2>>"$OUT/verify.err" || vrc=$?
+			[ "$vrc" = 0 ] || cp "$OUT/pre.ls" "$OUT/fail-$p.ls"
+			if ! umount "$RMNT" 2>"$OUT/step.err"; then
+				fail_point "$p" "unmount failed" "$OUT/step.err"
+				fail=$((fail + 1)) aborted="unmount failed at point $p"
+				printf '%s\t%s\t%s\n' "$p" 5 - >>"$OUT/points.tsv"
+				break
+			fi
+		fi
 	fi
 	"${FSCK[@]}" "$REPLICA" >"$OUT/fsck.out" 2>&1 || frc=$?
 	[ "$frc" = 0 ] || { fsckfail=$((fsckfail + 1)); cp "$OUT/fsck.out" "$OUT/fsck-$p.out"; }
 	if [ "$vrc" = 0 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
 	printf '%s\t%s\t%s\n' "$p" "$vrc" "$frc" >>"$OUT/points.tsv"
 done <"$OUT/points.txt"
-rm -f "$OUT/pre.ls" "$OUT/fsck.out" "$OUT/mount.err"
+rm -f "$OUT/pre.ls" "$OUT/fsck.out" "$OUT/step.err"
 
 {
 	cat "$OUT/env.txt"
 	echo "verify_pass=$pass"
 	echo "verify_fail=$fail"
 	echo "fsck_fail=$fsckfail"
+	if [ -n "$aborted" ]; then echo "aborted=$aborted"; fi
 } | tee "$OUT/summary.txt"
-[ "$fail" = 0 ] && [ "$fsckfail" = 0 ]
+[ "$fail" = 0 ] && [ "$fsckfail" = 0 ] && [ -z "$aborted" ]
