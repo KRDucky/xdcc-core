@@ -3,6 +3,7 @@
 package proto
 
 import (
+	"bytes"
 	"math"
 	"strconv"
 	"strings"
@@ -326,7 +327,7 @@ func Privmsg(bot BotNick, text []byte, budget LineBudget) (OutboundLine, error) 
 	if len(text) == 0 {
 		return OutboundLine{}, outboundError(OutboundEmpty)
 	}
-	if indexByte(text, ctcpDelimiter) >= 0 {
+	if bytes.IndexByte(text, ctcpDelimiter) >= 0 {
 		return OutboundLine{}, outboundError(OutboundForbiddenByte)
 	}
 	return messageLine(bot, text, budget)

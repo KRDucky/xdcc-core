@@ -2,6 +2,8 @@
 
 package proto
 
+import "bytes"
+
 // Oversized says which budget an oversized line exceeded.
 type Oversized uint8
 
@@ -115,7 +117,7 @@ func (f *LineFramer) Push(input []byte) Step {
 	consumed := 0
 	for consumed < len(input) {
 		if f.discarding {
-			if at := indexByte(input[consumed:], '\n'); at >= 0 {
+			if at := bytes.IndexByte(input[consumed:], '\n'); at >= 0 {
 				consumed += at + 1
 				f.discarding = false
 			} else {

@@ -2,6 +2,8 @@
 
 package proto
 
+import "bytes"
+
 // CTCP extraction and encoding, with no quoting layer in either direction.
 
 const ctcpDelimiter = 0x01
@@ -139,13 +141,13 @@ func ParseCTCP(body []byte, line LineContext) (CTCP, error) {
 		}
 	}
 	rest := body[1:]
-	end := indexByte(rest, ctcpDelimiter)
+	end := bytes.IndexByte(rest, ctcpDelimiter)
 	content := rest
 	if end >= 0 {
 		content = rest[:end]
 	}
 	tag, args := content, content[len(content):]
-	if space := indexByte(content, ' '); space >= 0 {
+	if space := bytes.IndexByte(content, ' '); space >= 0 {
 		tag, args = content[:space], content[space+1:]
 	}
 	if len(tag) == 0 {
@@ -213,7 +215,7 @@ func ctcpForbidden(b byte) bool {
 // delimiter. It returns a new slice, and allocates nothing for a refused
 // value. Errors are *CTCPEncodeError.
 func EncodeCTCP(tag, args []byte) ([]byte, error) {
-	if len(tag) == 0 || indexByte(tag, ' ') >= 0 {
+	if len(tag) == 0 || bytes.IndexByte(tag, ' ') >= 0 {
 		return nil, ctcpEncodeError(CTCPEncodeBadTag)
 	}
 	for _, b := range tag {
@@ -301,9 +303,9 @@ func (c *InboundCTCP) MayCarryDCCOffer(ownNick []byte, mapping CaseMapping) bool
 func ExtractCTCP(m *IRCMessage) (c InboundCTCP, ok bool, err error) {
 	var carrier CTCPCarrier
 	switch {
-	case asciiEqualFold(m.Command(), []byte("PRIVMSG")):
+	case CaseMappingASCII.Equal(m.Command(), []byte("PRIVMSG")):
 		carrier = CTCPCarrierPrivmsg
-	case asciiEqualFold(m.Command(), []byte("NOTICE")):
+	case CaseMappingASCII.Equal(m.Command(), []byte("NOTICE")):
 		carrier = CTCPCarrierNotice
 	default:
 		return InboundCTCP{}, false, nil
@@ -320,18 +322,4 @@ func ExtractCTCP(m *IRCMessage) (c InboundCTCP, ok bool, err error) {
 	}
 	sender, hasSender := m.SourceNick()
 	return InboundCTCP{Carrier: carrier, Target: m.Param(0), Sender: sender, HasSender: hasSender, CTCP: parsed}, true, nil
-}
-
-// asciiEqualFold compares ignoring ASCII case only. bytes.EqualFold also
-// applies Unicode folding, which would match, for example, U+017F to 's'.
-func asciiEqualFold(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if CaseMappingASCII.Fold(a[i]) != CaseMappingASCII.Fold(b[i]) {
-			return false
-		}
-	}
-	return true
 }

@@ -116,9 +116,10 @@
 //     new in Unicode 18 that Go treats as unassigned starters: U+05C8-05C9,
 //     U+1ADE-1ADF, U+1AEC-1AF0, U+10ECB-10ECF, U+10EF0-10EF9, U+1D127-1D128,
 //     U+1D250-1D252, U+1D25B-1D25C, U+1D25F and U+1D280-1D281. Next to other
-//     marks they change mark order and which compositions happen. Unlike x/text's own NFC, this package does not
-//     insert U+034F into runs of more than 30 combining marks; it applies plain
-//     Unicode NFC, as the Rust implementation did.
+//     marks they change mark order and which compositions happen.
+//   - Unlike x/text's own NFC, this package does not insert U+034F into runs
+//     of more than 30 combining marks; it applies plain Unicode NFC, as the
+//     Rust implementation did (docs/GO_PORT.md GD-9).
 //
 // # Steps
 //

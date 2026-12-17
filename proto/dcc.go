@@ -3,6 +3,7 @@
 package proto
 
 import (
+	"bytes"
 	"errors"
 	"net/netip"
 	"strconv"
@@ -635,13 +636,13 @@ func encodeReply(name WireName, tail *ReplyTail, position uint64, args []byte) (
 // The result is untrusted. A well-formed offer is not an approved one. A
 // decoded message allocates only its name, and a refused one nothing.
 func ParseDCC(c CTCP, pending ReplyTailKind) (DCCMessage, error) {
-	turbo := asciiEqualFold(c.Tag(), []byte("TDCC"))
-	if !turbo && !asciiEqualFold(c.Tag(), []byte("DCC")) {
+	turbo := CaseMappingASCII.Equal(c.Tag(), []byte("TDCC"))
+	if !turbo && !CaseMappingASCII.Equal(c.Tag(), []byte("DCC")) {
 		return DCCMessage{}, dccParseError(DCCParseNotDCC)
 	}
 	args := trimSpaces(c.Args())
 	kind, rest := args, args[len(args):]
-	if space := indexByte(args, ' '); space >= 0 {
+	if space := bytes.IndexByte(args, ' '); space >= 0 {
 		kind, rest = args[:space], args[space+1:]
 	}
 	if len(kind) == 0 {
@@ -650,7 +651,7 @@ func ParseDCC(c CTCP, pending ReplyTailKind) (DCCMessage, error) {
 	if turbo {
 		return DCCMessage{Kind: DCCMessageOther, Other: DCCTurbo}, nil
 	}
-	is := func(name string) bool { return asciiEqualFold(kind, []byte(name)) }
+	is := func(name string) bool { return CaseMappingASCII.Equal(kind, []byte(name)) }
 	switch {
 	case is("SEND"):
 		offer, err := parseSend(rest, &c)
@@ -887,7 +888,7 @@ func parsePort(field []byte) (uint16, bool) {
 // (::ffff:a.b.c.d) is returned as the IPv4 address it maps, so later checks
 // and callers see one form (GO_PORT.md GD-13).
 func parseAddress(field []byte) (netip.Addr, bool) {
-	if indexByte(field, ':') >= 0 {
+	if bytes.IndexByte(field, ':') >= 0 {
 		p := addrParser{s: field}
 		a, ok := p.readIPv6()
 		if !ok || p.pos != len(field) {
@@ -895,7 +896,7 @@ func parseAddress(field []byte) (netip.Addr, bool) {
 		}
 		return netip.AddrFrom16(a).Unmap(), true
 	}
-	if indexByte(field, '.') >= 0 {
+	if bytes.IndexByte(field, '.') >= 0 {
 		if len(field) > 15 {
 			return netip.Addr{}, false
 		}

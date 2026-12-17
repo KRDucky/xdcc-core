@@ -274,61 +274,41 @@ func isReplaced(r rune) bool {
 
 // reservedStems are the stems Windows treats as devices. Superscript digits are
 // listed separately by Microsoft, so they are spelled out here.
-var reservedStems = [...]string{
-	"CON", "PRN", "AUX", "NUL",
-	"COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-	"LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-	"COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
-	"CONIN$", "CONOUT$",
+var reservedStems = [...][]byte{
+	[]byte("CON"), []byte("PRN"), []byte("AUX"), []byte("NUL"),
+	[]byte("COM0"), []byte("COM1"), []byte("COM2"), []byte("COM3"), []byte("COM4"),
+	[]byte("COM5"), []byte("COM6"), []byte("COM7"), []byte("COM8"), []byte("COM9"),
+	[]byte("LPT0"), []byte("LPT1"), []byte("LPT2"), []byte("LPT3"), []byte("LPT4"),
+	[]byte("LPT5"), []byte("LPT6"), []byte("LPT7"), []byte("LPT8"), []byte("LPT9"),
+	[]byte("COM¹"), []byte("COM²"), []byte("COM³"), []byte("LPT¹"), []byte("LPT²"), []byte("LPT³"),
+	[]byte("CONIN$"), []byte("CONOUT$"),
 }
 
-var reservedSuffixes = [...]string{".xdccpart", ".xdccmeta", ".xdccmeta.tmp"}
-
-type text interface{ ~string | ~[]byte }
-
-// equalFoldASCII compares ignoring ASCII case only. strings.EqualFold would also
-// fold Unicode, so U+0131 would match 'I'.
-func equalFoldASCII[T text](a T, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := 0; i < len(a); i++ {
-		x, y := a[i], b[i]
-		if x >= 'A' && x <= 'Z' {
-			x += 'a' - 'A'
-		}
-		if y >= 'A' && y <= 'Z' {
-			y += 'a' - 'A'
-		}
-		if x != y {
-			return false
-		}
-	}
-	return true
-}
+var reservedSuffixes = [...][]byte{[]byte(".xdccpart"), []byte(".xdccmeta"), []byte(".xdccmeta.tmp")}
 
 // hasReservedStem reports whether the text before the first dot, ignoring
-// trailing spaces, is reserved.
-func hasReservedStem[T text](name T) bool {
-	end := 0
-	for end < len(name) && name[end] != '.' {
-		end++
+// trailing spaces, is reserved. Reserved names compare ignoring ASCII case
+// only (proto.CaseMappingASCII): Unicode folding would match U+0131 to 'I'.
+func hasReservedStem(name []byte) bool {
+	end := bytes.IndexByte(name, '.')
+	if end < 0 {
+		end = len(name)
 	}
 	for end > 0 && name[end-1] == ' ' {
 		end--
 	}
 	stem := name[:end]
 	for _, reserved := range reservedStems {
-		if equalFoldASCII(stem, reserved) {
+		if proto.CaseMappingASCII.Equal(stem, reserved) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasReservedSuffix[T text](name T) bool {
+func hasReservedSuffix(name []byte) bool {
 	for _, suffix := range reservedSuffixes {
-		if len(name) >= len(suffix) && equalFoldASCII(name[len(name)-len(suffix):], suffix) {
+		if len(name) >= len(suffix) && proto.CaseMappingASCII.Equal(name[len(name)-len(suffix):], suffix) {
 			return true
 		}
 	}
