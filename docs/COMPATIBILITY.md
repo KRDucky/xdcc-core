@@ -48,7 +48,7 @@ networks. Details, per-run records and method: `M11_REPORT.md`,
 | 5 GiB, `mirc_dcc64` off and on; resume past 4 GiB | Completed with 8-byte ACKs, 2/2 each |
 | Queue (`slotsmax 1`) | Queued, then served, 3/3 |
 | Request forms `#n`, `n`, lower case, `GET`, CTCP | All accepted, 3/3 each |
-| 255-byte name with resume | Name and RESUME fit and match; completed 1/3, then 3/5 with `0261b18`: on this ircd the bot's long lines arrive 10 to 45 s late, and late repeats and ACCEPTs defeat the default timeouts (open) |
+| 255-byte name with resume | Name and RESUME fit and match; completed 1/3, then 3/5 with `0261b18`: on this ircd the bot's long lines arrive 10 to 57 s late, and late repeats and ACCEPTs defeated the default timeouts. **M12:** 5/5 with `ac90a2d` (accept wait follows the bot's lag; superseded stale offers dropped; `M12_REPORT.md`) |
 | Zero-length file | Never offered: `Invalid Pack Number`, failed cleanly |
 | `restrictsend` | Off by default; on: denied outside channels, closed about 60 s after a PART |
 
@@ -92,7 +92,7 @@ Ranked by severity, then frequency as a reasonable judgment from the evidence. F
 | R6 | Resume offset mismatch: ACCEPT carries another position, or position equals size and no ACCEPT arrives. | S2 | L | Exact match. Equal-size path. Timer. |
 | R7 | Passive connection failure: wrong advertised address, closed port, NAT. Containers in bridge mode have a non-routable address. | S2 | M | Explicit `advertise_addr` and port range. No IP guessing. Clear errors. Active preferred. |
 | R8 | IRC session lost or channel left during transfer. iroffer can close active transfers [I1]. | S2 | M | Keep session up. Rejoin. Classify as resumable. |
-| R9 | Duplicate offer from reminder retransmission creating a second transfer. iroffer-dinoex 3.34 repeats an unanswered offer after 30 s, and on a paced ircd the repeat can arrive after the client has given that attempt up [M11]. | S2 | L | Idempotent offer handling. A late repeat equal to an abandoned offer is still taken (a fixed-port sender such as mIRC sends the same offer for a new transfer), but if the connection to it fails it is dropped as stale: no `XDCC CANCEL`, no retry or attempt used, `EventOfferRejected` emitted, at most 3 per attempt (M11). A late repeat on a new port is not caught (M11, open). |
+| R9 | Duplicate offer from reminder retransmission creating a second transfer. iroffer-dinoex 3.34 repeats an unanswered offer after 30 s, and on a paced ircd the repeat can arrive after the client has given that attempt up [M11]. | S2 | L | Idempotent offer handling. A late repeat equal to an abandoned offer is still taken (a fixed-port sender such as mIRC sends the same offer for a new transfer), but if the connection to it fails it is dropped as stale: no `XDCC CANCEL`, no retry or attempt used, `EventOfferRejected` emitted, at most 3 per attempt (M11). If, while its RESUME waits, the bot offers the same file on another endpoint, the taken repeat is dropped the same way and the attempt resumes on the new offer (M12). A late repeat on a new port is not caught (M11, open). |
 | R10 | Stall with no EOF. Half-open connections leave clients hanging. | S2 | L | Stall timer, resumable |
 | R11 | Receiver blocked by ACK write, deadlocking when both sides have full buffers. | S2 | M | Independent ACK path, coalescing |
 | R12 | Retries triggering bans, or queue loss from over-aggressive retry. | S2 | L | Per-bot budget, backoff, no retry on denial |
@@ -158,7 +158,7 @@ Phase 0 is **not** closed on these. None can be settled by reading alone. The "S
 | Q11 | Medium | Which encodings appear in filenames in practice? | Corpus | M11 |
 | Q12 | Medium | How does mIRC's closed-source sender react to edge cases? | Owner decision: Windows test host | M11 |
 | Q13 | Low | Is a zero token used in passive offers? **iroffer-dinoex 3.34:** no; the token is its transfer counter from 1, with port 0 and its real address. | Corpus | M11 (iroffer done) |
-| Q14 | Low | Does turbo appear without announcement, per X3? | Corpus | M11 |
+| Q14 | Low | Does turbo appear without announcement, per X3? **M12, Tier 1 only:** no `TSEND` or `SSEND` on the wire in any M11 capture. WeeChat's `fast_send`, KVIrc's `UseFastDccSend` (both on by default) and irssi send without waiting for ACKs under a plain `DCC SEND`, and all of them took the library's ACKs (`M12_REPORT.md`). Public bots: open. | Corpus | M11 |
 | Q15 | Low | Do bots require channel presence for the whole transfer by default? **iroffer-dinoex 3.34:** no, `restrictsend` is off by default. With it on, a transfer is closed `restrictsend_timeout` (default 300 s) after leaving, at a once-a-minute check, without warning. | Default for `restrictsend` in iroffer sample config is commented out, deployments are unknown | M11 (default done; deployments open) |
 | Q16 | Low | What is the exact behaviour of `file.ext` era senders? | Probably moot. Confirm no live use. | M11 |
 | Q17 | Low | Does any live bot offer zero-length files, and does any sender wait for an ACK on one? **iroffer-dinoex 3.34:** never offers one; it refuses to add a 0-byte file. | Corpus | M11 (iroffer done) |

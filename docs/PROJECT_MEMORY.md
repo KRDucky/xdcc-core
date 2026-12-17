@@ -48,6 +48,7 @@ Current project state for contributors and agents. Keep this short and update it
 | M6 engine, link, observation tests, API draft | `M6_REPORT.md` |
 | M7 resume, acceptance A1 to A16, recorded run | `M7_REPORT.md` |
 | M8 passive DCC, IPv6, NAT guide | `M8_REPORT.md` |
+| M12 extension evidence (TSEND, SSEND: none), late ACCEPT under lag | `M12_REPORT.md` |
 
 ## Key findings
 
@@ -124,6 +125,7 @@ M9, large files and fault hardening (`DEVELOPMENT_PLAN.md` M9), on top of M8. It
 
 | Date | Change |
 |---|---|
+| 2026-12-17 | M12 on `m12` (`M12_REPORT.md`): no Tier 1 evidence of TSEND, SSEND or a needed profile, so none implemented (revisit with Tier 2, which awaits network staff permission). The accept wait follows the bot's lag (up to 4 × `Timeouts.Accept`), a late ACCEPT for an earlier RESUME is ignored and counts as RESUME support, and a stale repeat superseded by the real offer while a RESUME waits is dropped (staleness judged when the offer is taken); no API change. `sim.FaultLateAccept`. M11 long-name cell 5/5 with `ac90a2d` (`results/iroffer-3.34-long-name-m12.jsonl`). |
 | 2026-12-16 | M9 large files and ACK modes on `m9-large` (`M9_REPORT.md`, "Large files and ACK modes"): `AckPolicy` (width auto/4/8, initial ACK; default D9 with none) on `Config.Ack` and `PackRequest.WithAckPolicy`; every §11.3 row reproduced against `iroffer-like` (A22); 5 and 17 GiB transfers and resume across 4 GiB (A20, A21), gated by `XDCC_LARGE=1`. |
 | 2026-12-16 | PRs #9–#12 (M5–M8) merged after three Graphify review rounds; round-three findings go to a follow-up PR before M9. |
 | 2026-12-16 | M9 merged (PRs #17–#19, soak fix #21). The first 24-hour soak failed on a test scenario that could not finish in its deadline; it is being rerun on main. |
