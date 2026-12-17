@@ -35,6 +35,12 @@ import (
 // transfer, whose own repeat then failed the next attempt, until the
 // attempts were spent. A fixed-port sender's new offer connects, so it is
 // never dropped.
+//
+// A stale repeat can also be found before any connection: an attempt that
+// took one sends RESUME for it, and the bot's real offer for the request,
+// the same file on another port, arrives while the ACCEPT is awaited
+// (M12). The attempt then drops the repeat the same way and resumes on the
+// real offer (task.go, attempt.superseded).
 
 // maxStaleOffers bounds the abandoned offers remembered per bot.
 const maxStaleOffers = 8

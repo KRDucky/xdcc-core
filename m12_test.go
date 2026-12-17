@@ -246,3 +246,90 @@ func TestM12StaleAcceptForEarlierResume(t *testing.T) {
 		t.Fatalf("between attempts: %v, recorded %v", g, tr.lateAccept.Load())
 	}
 }
+
+// The second failure of the first M12 rerun (run 2): the host cancelled
+// and asked again; iroffer's repeat of the cancelled transfer's offer
+// arrived after the new request and before the new transfer's offer. The
+// attempt took it and sent RESUME for its port, which iroffer matched by
+// name to the new transfer. With the longer accept wait, the new transfer's
+// own offer then arrived while the RESUME waited and failed the attempt as
+// OfferChanged. Now that offer shows the taken one was a late repeat (it
+// equals the abandoned offer): the attempt drops it, takes the new offer and
+// resumes on it, and the ACCEPT for the first RESUME is ignored as late.
+//
+// Whether the repeat lands inside the new attempt depends on scheduling, as
+// in TestM11StaleReOfferCascade: every run must complete in one attempt,
+// and the scenario repeats until one run has dropped a superseded offer.
+func TestM12SupersededStaleOffer(t *testing.T) {
+	const tries = 5
+	for i := range tries {
+		if supersededRun(t, i) > 0 {
+			return
+		}
+	}
+	t.Fatalf("no run of %d dropped a superseded offer: the path was never exercised", tries)
+}
+
+func supersededRun(t *testing.T, i int) int {
+	t.Helper()
+	r, content := lateRig(t, 130+uint64(i), sim.BotConfig{OutputLag: time.Second, ReOfferAfter: 500 * time.Millisecond,
+		CloseNotices: true, Texts34: true}, nil)
+	tr := r.request(1)
+	items := collect(tr)
+	o := r.mustComplete(tr, content)
+	got := <-items
+	if n := count(got, EventRetrying); n != 0 || o.Completed.Attempts != 1 {
+		var causes []string
+		for _, it := range got {
+			if it.Kind == ItemEvent && it.Event.Kind == EventRetrying {
+				causes = append(causes, it.Event.Cause.String())
+			}
+		}
+		t.Fatalf("run %d: %d attempts, retries: %s", i, o.Completed.Attempts, strings.Join(causes, ", "))
+	}
+	if !resumed(got) {
+		t.Fatalf("run %d: started from zero", i)
+	}
+	dropped := 0
+	for _, it := range got {
+		if it.Kind == ItemEvent && it.Event.Kind == EventOfferRejected && it.Event.Cause == KindOfferChanged {
+			dropped++
+		}
+	}
+	return dropped
+}
+
+// The race the stress run of TestM12SupersededStaleOffer found (1 run in
+// 300, -cpu 1): the ACCEPT for the RESUME sent to the dropped offer reached
+// the session before the next RESUME's expectation, so the session routed
+// it as the pending RESUME's answer, and the attempt, by then waiting for
+// the next ACCEPT, failed it as an AcceptMismatch. The attempt now ignores
+// an ACCEPT that answers exactly the dropped offer's RESUME.
+func TestM12DroppedOfferAccept(t *testing.T) {
+	act := func(port uint16) proto.ReplyTail { return proto.ReplyTail{Kind: proto.ReplyTailActive, Port: port} }
+	a := &attempt{droppedTail: act(5000), droppedPos: 100, resumeTail: act(6000), resumePos: 100}
+	for _, c := range []struct {
+		name string
+		acc  proto.DCCAccept
+		want bool
+	}{
+		{"answers the dropped RESUME", proto.DCCAccept{Tail: act(5000), Position: 100}, true},
+		{"answers the pending RESUME", proto.DCCAccept{Tail: act(6000), Position: 100}, false},
+		{"dropped port, other position", proto.DCCAccept{Tail: act(5000), Position: 101}, false},
+		{"other port", proto.DCCAccept{Tail: act(5001), Position: 100}, false},
+	} {
+		if got := a.droppedAccept(c.acc); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	// A fixed-port sender: the pending RESUME has the dropped one's port
+	// and position, so the ACCEPT is the pending one's.
+	a.resumeTail = act(5000)
+	if a.droppedAccept(proto.DCCAccept{Tail: act(5000), Position: 100}) {
+		t.Error("an ACCEPT that also answers the pending RESUME was dropped")
+	}
+	// Nothing dropped.
+	if (&attempt{resumeTail: act(5000), resumePos: 100}).droppedAccept(proto.DCCAccept{Tail: act(5000), Position: 100}) {
+		t.Error("dropped with no dropped offer")
+	}
+}
