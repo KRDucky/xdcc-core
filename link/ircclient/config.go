@@ -31,7 +31,9 @@ type Config struct {
 	// Password is sent as PASS before registration, if set.
 	Password Secret
 
-	// Nick is the preferred nick. Required.
+	// Nick is the preferred nick. Required. Once ready under another nick,
+	// the client sends NICK for it every 90 s, and at once when the server
+	// reports it free through MONITOR (if advertised), until it has it.
 	Nick string
 	// AltNicks are tried in order when the server refuses Nick. After them,
 	// GeneratedNicks more are tried: Nick + "_", then Nick + "_2", "_3" and

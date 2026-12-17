@@ -94,6 +94,10 @@ type conn struct {
 	lastRead     time.Time
 	pinged       bool
 	pingedAt     time.Time
+	monitor      bool      // the server advertises MONITOR (ISUPPORT)
+	monitoring   bool      // MONITOR + Nick was sent
+	regainAt     time.Time // next attempt to take Nick back, zero if none is due
+	regainLast   time.Time // the last attempt
 }
 
 func newConn(c *Client, nc net.Conn, t target, epoch link.Epoch) *conn {
@@ -424,6 +428,7 @@ func (cn *conn) nextTimer() time.Time {
 	for _, at := range cn.rejoinAt {
 		earlier(at)
 	}
+	earlier(cn.regainAt)
 	return next
 }
 
@@ -455,6 +460,9 @@ func (cn *conn) timers() error {
 			delete(cn.rejoinAt, key)
 			cn.join(cn.channels[key])
 		}
+	}
+	if !cn.regainAt.IsZero() && !now.Before(cn.regainAt) {
+		cn.tryRegain(now)
 	}
 	if cn.pinged {
 		if !now.Before(cn.pingedAt.Add(t.PingTimeout)) {
@@ -498,6 +506,11 @@ func (cn *conn) line(raw []byte) error {
 		}
 	case "005":
 		for i := 1; i < m.NumParams()-1; i++ {
+			if name, _, _ := strings.Cut(p(i), "="); name == "MONITOR" {
+				cn.monitor = true
+			} else if p(i) == "-MONITOR" {
+				cn.monitor = false
+			}
 			if v, ok := strings.CutPrefix(p(i), "CASEMAPPING="); ok {
 				cm, err := proto.CaseMappingFromISupport([]byte(v))
 				if err != nil {
@@ -548,6 +561,8 @@ func (cn *conn) line(raw []byte) error {
 		cn.joined(p(1))
 	case "403", "405", "471", "473", "474", "475", "476", "477", "489":
 		cn.joinRefused(p(1))
+	case "731": // RPL_MONOFFLINE
+		cn.monitorOffline(p(m.NumParams() - 1))
 	case "KICK":
 		if cn.registered && cn.cm.Equal(m.Param(1), []byte(cn.nick)) {
 			key := cn.fold(p(0))
@@ -566,6 +581,7 @@ func (cn *conn) line(raw []byte) error {
 		if cn.ready {
 			c.host.deliver(cn.ctx, link.Event{Kind: link.EventNickChanged, Epoch: cn.epoch, Nick: m.Param(0)})
 		}
+		cn.updateRegain()
 	}
 	return nil
 }
@@ -894,4 +910,58 @@ func (cn *conn) becomeReady() {
 		cn.startQuit()
 	}
 	c.log().Info("ircclient: link ready", "epoch", uint64(cn.epoch))
+	cn.updateRegain()
+}
+
+// regainGap is the shortest pause between two attempts to take the
+// preferred nick back, whatever the server reports through MONITOR.
+const regainGap = 10 * time.Second
+
+// updateRegain starts or stops taking the preferred nick (Config.Nick) back.
+// Once ready under another nick, the client sends NICK for it every
+// regainEvery; if the server advertises MONITOR it also watches the nick
+// and tries at once when the server reports it offline. A refusal (433,
+// 437) after registration changes nothing, and the next attempt follows.
+// It all stops once the client has the nick.
+func (cn *conn) updateRegain() {
+	pref := cn.c.nicks[0]
+	if !cn.ready || cn.cm.Equal([]byte(cn.nick), []byte(pref)) {
+		cn.regainAt = time.Time{}
+		if cn.monitoring {
+			cn.monitoring = false
+			cn.send("MONITOR - " + pref)
+		}
+		return
+	}
+	if cn.monitor && !cn.monitoring {
+		cn.monitoring = true
+		cn.send("MONITOR + " + pref)
+	}
+	if cn.regainAt.IsZero() {
+		cn.regainAt = time.Now().Add(cn.c.regainEvery)
+	}
+}
+
+func (cn *conn) tryRegain(now time.Time) {
+	cn.regainLast, cn.regainAt = now, now.Add(cn.c.regainEvery)
+	cn.send("NICK " + cn.c.nicks[0])
+}
+
+// monitorOffline handles RPL_MONOFFLINE: a target list of nicks, each
+// possibly with !user@host.
+func (cn *conn) monitorOffline(targets string) {
+	if !cn.monitoring || cn.regainAt.IsZero() {
+		return
+	}
+	now := time.Now()
+	if !cn.regainLast.IsZero() && now.Sub(cn.regainLast) < min(regainGap, cn.c.regainEvery) {
+		return
+	}
+	for _, t := range strings.Split(targets, ",") {
+		nick, _, _ := strings.Cut(t, "!")
+		if cn.cm.Equal([]byte(nick), []byte(cn.c.nicks[0])) {
+			cn.tryRegain(now)
+			return
+		}
+	}
 }

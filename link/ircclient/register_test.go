@@ -490,6 +490,63 @@ func TestNickAllBusyRetried(t *testing.T) {
 	h.ready()
 }
 
+// Once ready under another nick, the client takes its preferred nick back
+// when it frees up (review finding L4): without MONITOR by a slow NICK
+// retry, which a refusal does not stop, and not after it succeeded.
+func TestNickRegain(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	h := startWith(t, baseConfig(srv.addr()), func(c *Client) { c.regainEvery = 100 * time.Millisecond })
+	fc := srv.accept()
+	fc.expect("CAP LS 302")
+	fc.expect("NICK me")
+	fc.skipTo("USER ")
+	fc.send(":irc.test 433 * me :Nickname is already in use")
+	fc.expect("NICK me_")
+	fc.send(":irc.test CAP * LS :")
+	fc.expect("CAP END")
+	fc.welcome("me_")
+	h.ready()
+	fc.expect("NICK me")
+	fc.send(":irc.test 433 me_ me :Nickname is already in use")
+	fc.expect("NICK me")
+	fc.send(":me_!u@h NICK :me")
+	if ev := h.event(); ev.Kind != link.EventNickChanged || string(ev.Nick) != "me" {
+		t.Fatalf("%+v", ev)
+	}
+	// A NICK queued before the change was read may still be written:
+	// after two PING round trips anything written is new.
+	for _, tok := range []string{"x", "y"} {
+		fc.send("PING :%s", tok)
+		fc.skipTo("PONG :" + tok)
+	}
+	fc.noLine("NICK", 500*time.Millisecond)
+}
+
+// With MONITOR the client watches its preferred nick and takes it as soon
+// as the server reports it offline, then stops watching.
+func TestNickRegainMonitor(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	h := startWith(t, baseConfig(srv.addr()), func(c *Client) { c.regainEvery = time.Hour })
+	fc := srv.accept()
+	fc.expect("CAP LS 302")
+	fc.expect("NICK me")
+	fc.skipTo("USER ")
+	fc.send(":irc.test 433 * me :Nickname is already in use")
+	fc.expect("NICK me_")
+	fc.send(":irc.test CAP * LS :")
+	fc.expect("CAP END")
+	fc.send(":irc.test 001 me_ :Welcome")
+	fc.send(":irc.test 005 me_ CASEMAPPING=ascii MONITOR=100 :are supported")
+	fc.send(":irc.test 422 me_ :MOTD File is missing")
+	h.ready()
+	fc.expect("MONITOR + me")
+	fc.send(":irc.test 730 me_ :me!u@h")
+	fc.send(":irc.test 731 me_ :other,ME")
+	fc.expect("NICK me")
+	fc.send(":me_!u@h NICK :me")
+	fc.expect("MONITOR - me")
+}
+
 // Error numerics during registration: a refused password or a ban ends
 // Run; ERROR and a registration timeout are retried.
 func TestRegistrationErrors(t *testing.T) {

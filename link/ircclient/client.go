@@ -34,7 +34,13 @@ type Client struct {
 		connections, registrations, received, sent, stale, bestEffort, control atomic.Uint64
 	}
 	upgraded int // STS upgrade port for the rest of this run, 0 if none
+
+	regainEvery time.Duration // between attempts to take Nick back; tests shorten it
 }
+
+// regainInterval is the default pause between attempts to take the
+// preferred nick back once ready.
+const regainInterval = 90 * time.Second
 
 // Stats counts what a [Client] did since it was created.
 type Stats struct {
@@ -78,7 +84,7 @@ func newClient(cfg Config, host hostEnd) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cfg: cfg, host: host, nicks: nicks}, nil
+	return &Client{cfg: cfg, host: host, nicks: nicks, regainEvery: regainInterval}, nil
 }
 
 // hostEnd is what the client uses of the link: only the host half. Tests
