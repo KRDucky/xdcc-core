@@ -120,6 +120,33 @@ func TestJoinAndRejoin(t *testing.T) {
 	fc.expect("JOIN #a")
 }
 
+// A CASEMAPPING announced after the joins went out keys the pending joins
+// and a scheduled rejoin again (review finding L8): the answer, folded
+// under the new mapping, still clears the join, and the rejoin still
+// happens.
+func TestCaseMappingChange(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.Channels = []Channel{{Name: "#Foo[1]"}}
+	cfg.RejoinOnKick = true
+	cfg.Timeouts.Rejoin = 100 * time.Millisecond
+	h := start(t, cfg)
+	fc := srv.accept()
+	fc.handshake("me", "") // CASEMAPPING=ascii
+	fc.expect("JOIN #Foo[1]")
+	fc.send(":irc.test 005 me CASEMAPPING=rfc1459 :are supported")
+	fc.send(":me!u@h JOIN #foo{1}")
+	// Without the re-key, Ready would wait for Timeouts.Join (waitFor).
+	start := time.Now()
+	h.ready()
+	if d := time.Since(start); d > waitFor/2 {
+		t.Fatalf("ready after %v", d)
+	}
+	fc.send(":irc.test KICK #foo{1} me :out")
+	fc.send(":irc.test 005 me CASEMAPPING=ascii :are supported")
+	fc.expect("JOIN #Foo[1]")
+}
+
 // Joins and the end of the MOTD are each bounded: a server that answers
 // neither still gets EventReady after Timeouts.Join each.
 func TestJoinTimeout(t *testing.T) {

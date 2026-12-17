@@ -118,10 +118,12 @@ func newConn(c *Client, nc net.Conn, t target, epoch link.Epoch) *conn {
 	return cn
 }
 
-func (cn *conn) fold(s string) string {
+func (cn *conn) fold(s string) string { return foldWith(cn.cm, s) }
+
+func foldWith(cm proto.CaseMapping, s string) string {
 	b := []byte(s)
 	for i := range b {
-		b[i] = cn.cm.Fold(b[i])
+		b[i] = cm.Fold(b[i])
 	}
 	return string(b)
 }
@@ -654,16 +656,30 @@ func pong(m *proto.IRCMessage) string {
 	return sb.String()
 }
 
+// setCaseMapping applies a CASEMAPPING, which a server may also announce,
+// or change, after registration. Every map keyed by a folded channel name
+// is keyed again under the new mapping, so that a pending join or a
+// scheduled rejoin is still found. Only configured channels are keys.
 func (cn *conn) setCaseMapping(cm proto.CaseMapping) {
 	if cm == cn.cm {
 		return
 	}
+	old := cn.cm
 	cn.cm = cm
 	channels := make(map[string]Channel, len(cn.channels))
-	for _, ch := range cn.channels {
-		channels[cn.fold(ch.Name)] = ch
+	pending := make(map[string]bool, len(cn.pending))
+	rejoinAt := make(map[string]time.Time, len(cn.rejoinAt))
+	for _, ch := range cn.c.cfg.Channels {
+		was, now := foldWith(old, ch.Name), cn.fold(ch.Name)
+		channels[now] = ch
+		if cn.pending[was] {
+			pending[now] = true
+		}
+		if at, ok := cn.rejoinAt[was]; ok {
+			rejoinAt[now] = at
+		}
 	}
-	cn.channels = channels
+	cn.channels, cn.pending, cn.rejoinAt = channels, pending, rejoinAt
 }
 
 // capability handles CAP LS, ACK, NAK and NEW.
