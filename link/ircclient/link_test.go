@@ -162,6 +162,38 @@ func TestEpochsAndStaleItems(t *testing.T) {
 	}
 }
 
+// The down reason follows how the connection ended: ERROR or a clean
+// close by the server is DownServerClosed, a reset is DownConnectionLost
+// (a timeout is covered by TestLivenessTimeout).
+func TestDownReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(fc *fakeConn)
+		want link.DownReason
+	}{
+		{"ERROR", func(fc *fakeConn) { fc.send("ERROR :Closing Link"); fc.c.Close() }, link.DownServerClosed},
+		{"clean close", func(fc *fakeConn) { fc.c.Close() }, link.DownServerClosed},
+		{"reset", func(fc *fakeConn) {
+			fc.c.(*net.TCPConn).SetLinger(0)
+			fc.c.Close()
+		}, link.DownConnectionLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newFakeServer(t, nil)
+			h := start(t, baseConfig(srv.addr()))
+			fc := srv.accept()
+			fc.handshake("me", "")
+			h.ready()
+			tc.end(fc)
+			if ev := h.event(); ev.Kind != link.EventDown || ev.Reason != tc.want {
+				t.Fatalf("%+v, want %v", ev, tc.want)
+			}
+			srv.accept().handshake("me", "")
+			h.ready()
+		})
+	}
+}
+
 // Clean shutdown: QUIT, EventDown with DownHostRequest, both host halves
 // closed, and Run returns nil.
 func TestShutdown(t *testing.T) {

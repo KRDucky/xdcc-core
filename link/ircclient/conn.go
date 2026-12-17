@@ -68,6 +68,7 @@ type conn struct {
 	upgrade     int
 	sawError    bool
 	errorText   string
+	eof         bool // the server closed the socket cleanly
 	motdDone    bool
 	joining     bool
 	pending     map[string]bool // folded channel names whose JOIN has no answer yet
@@ -138,7 +139,7 @@ func (cn *conn) serve(ctx context.Context) result {
 		switch {
 		case cn.hostQuit.Load() || c.libClosed.Load():
 			reason = link.DownHostRequest
-		case cn.sawError || errors.As(err, &ce) && ce.Kind == KindServerError:
+		case cn.sawError || cn.eof || errors.As(err, &ce) && ce.Kind == KindServerError:
 			reason = link.DownServerClosed
 		}
 		c.deliverDown(cn.epoch, reason)
@@ -319,6 +320,7 @@ func (cn *conn) read() error {
 				return clientErr(KindServerError, sanitize(cn.errorText), nil)
 			}
 			if errors.Is(err, io.EOF) {
+				cn.eof = true
 				return clientErr(KindConnectionLost, "closed by server", nil)
 			}
 			return clientErr(KindConnectionLost, "", err)

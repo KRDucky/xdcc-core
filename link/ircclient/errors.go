@@ -28,8 +28,10 @@ const (
 	KindPasswordMismatch
 	// KindBanned: the server refuses this client (463, 465). Fatal.
 	KindBanned
-	// KindSASLFailed: SASL authentication failed (902, 904, 905, 906,
-	// 908), or the server's SCRAM proof was wrong. Fatal.
+	// KindSASLFailed: SASL authentication failed (902, 904, 905 or 906),
+	// the server's SCRAM proof was wrong, or its challenge was malformed.
+	// Fatal. 908 (the server's mechanism list) is informational and not a
+	// failure.
 	KindSASLFailed
 	// KindSASLUnavailable: SASL is configured and the server does not
 	// offer it, or not the configured mechanism. Fatal.
@@ -40,13 +42,16 @@ const (
 	// KindPingTimeout: nothing arrived within the liveness timeout after
 	// the client's PING. Retried.
 	KindPingTimeout
-	// KindConnectionLost: the connection failed or the server closed it.
-	// Retried.
+	// KindConnectionLost: the connection failed, or the server closed it
+	// without ERROR. Retried.
 	KindConnectionLost
 	// KindServerError: the server sent ERROR and closed the link. Retried.
 	KindServerError
-	// KindProtocol: the server broke the protocol, such as an STS upgrade
-	// on a connection that is already TLS with a malformed value. Retried.
+	// KindProtocol is reserved for a server that breaks the protocol in a
+	// way the client cannot survive. This version never returns it: input
+	// that can be ignored is ignored, as the specifications require (a
+	// malformed STS value on a TLS connection, for example), and what cannot
+	// be survived has a more specific kind. Not fatal.
 	KindProtocol
 	errorKindCount
 )

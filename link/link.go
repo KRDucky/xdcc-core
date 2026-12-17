@@ -72,9 +72,11 @@ func (k EventKind) String() string {
 type DownReason uint8
 
 const (
-	// DownConnectionLost: the socket failed or timed out.
+	// DownConnectionLost: the socket failed (a reset or a write error, for
+	// example) or the connection timed out.
 	DownConnectionLost DownReason = iota
-	// DownServerClosed: the server closed the connection or sent ERROR.
+	// DownServerClosed: the server ended the connection: it sent ERROR, or
+	// closed the socket cleanly (end of file).
 	DownServerClosed
 	// DownHostRequest: the host disconnected on purpose.
 	DownHostRequest
