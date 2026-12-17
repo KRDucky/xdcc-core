@@ -389,10 +389,10 @@ The names follow the API review: initialisms in one case (`SASLSCRAMSHA256`, `ST
 
 | Decision | Reason |
 |---|---|
-| Standard library only | `ARCHITECTURE.md` §5 rejects third-party IRC libraries: `proto` already frames and parses IRC byte-exactly, bounded and fuzzed. SCRAM needs only `crypto/pbkdf2` and `crypto/hmac`. No dependency was added. |
-| Fatal errors end `Run` | A refused certificate, password, ban, nick sequence or SASL exchange would be refused again on retry. The host must change something, so `Run` returns the error instead of reconnecting forever. Network failures, ERROR, ping and registration timeouts are retried with backoff. |
+| Standard library only | `ARCHITECTURE.md` §5 rejects third-party IRC libraries: `proto` already frames and parses IRC byte-exactly, bounded and fuzzed. SCRAM needs only `crypto/pbkdf2` and `crypto/hmac`, plus, since the review, `golang.org/x/text/secure/precis` from the existing `x/text` dependency to prepare its credentials. No dependency was added. |
+| Fatal errors end `Run` | A refused certificate, password, ban, erroneous nick sequence or SASL exchange would be refused again on retry. (Revised after review: nicks refused as in use or unavailable are retried, with random fallbacks, since a hostile user or the client's own ghosts can hold them.) The host must change something, so `Run` returns the error instead of reconnecting forever. Network failures, ERROR, ping and registration timeouts are retried with backoff. |
 | SASL is required once configured | Registering without the account a host configured would silently change who downloads. Missing capability, missing mechanism, a server without CAP, and a wrong SCRAM server signature all fail closed. |
-| PLAIN only over TLS | Otherwise the password crosses the network in the clear. SCRAM and EXTERNAL do not have that problem. |
+| PLAIN only over TLS | Otherwise the password crosses the network in the clear. SCRAM and EXTERNAL do not have that problem, though SCRAM over plaintext gives an eavesdropper enough for an offline dictionary attack; the client logs a warning (refusing it would need a new opt-in field). |
 | Pinned keys, no "insecure" switch | `SECURITY.md` §9 offers pinning for self-signed networks; a switch that turns verification off would be the easy wrong choice. |
 | Unsupported `CASEMAPPING` becomes `ascii` | `ascii` folds least, so a mapping the library cannot perform (such as `rfc7613`) can make it miss a match but never attribute a message to the wrong nick. |
 | `EventReady` waits for the joins | `ARCHITECTURE.md` §6 makes channel membership the pump's job before `EventReady`. Each wait (end of MOTD, joins) is bounded by `Timeouts.Join`, so a server that never answers still gets a ready link. |
@@ -430,6 +430,7 @@ The client uses only the host half of the link (`Deliver`, `C`, `Close`). In its
 | `TestShutdown`, `TestShutdownQuitTimeout`, `TestLibraryCloses` | QUIT, `EventDown` `HostRequest`, both halves closed, Run returns nil; a server ignoring QUIT; the library shutting down first |
 | `TestFIFOBothWays`, `TestInboundWhileWritesHeld` | LT-1 and LT-5 through the client; LT-2 with writes held in a connection wrapper (socket buffers are not shrunk) |
 | `TestConfigErrors`, `TestSecretRedacted`, `TestRunOnce` | Validation; secrets never print through fmt verbs or slog |
+| Added after the review of the IRC client | `TestPingFlood` (bounded control queue, library line not starved), `TestNickRandomFallback`, `TestRandomNick`, `TestNickAllBusyRetried` (busy nicks retried, not fatal), `TestBackoffAfterEarlyDrop`, `TestHealthyUp` (backoff not reset by a drop right after 001), `TestNickRegain`, `TestNickRegainMonitor`, `TestScramPRECIS`, `TestSASLScramPlaintextWarns`, `TestPasswordWaitsForSTS`, `TestCaseMappingChange`, `TestJoinForwarded`, `TestDownReasons`, zero host halves in `TestConfigErrors` and `link.TestZeroHostHalves` |
 
 In the root package, the §3.6 link tests that need a host now run against both the test pump and the built-in client, as subtests `pump` and `builtin`: LT-4 (`TestLineSendCancelled`), LT-7 and LT-8 (`TestLinkDown`), LT-9 (`TestHostClosesLink`) and LT-10 (`TestCancelWithOutboundFull`). The rig's host is an interface with the pump's operations; the built-in client gets them through its `Dial` hook, with a connection wrapper that records writes and holds them. LT-3 and LT-6 test the channel pair itself and stay in `link`. Two more root tests use the built-in client against the simulator: `TestBuiltinDownload`, and `TestBuiltinLinkLossResume`, where the IRC connection drops while data flows, the DCC connection is then reset, and the retry waits for the next `EventReady` and resumes with one `DCC RESUME`, completing in two attempts.
 
@@ -454,8 +455,8 @@ No test dials a port number it has let go. A test that reconnects every 10 to 50
 ### Open
 
 - **Owner review of the API** above, with the rest of M10's API review.
-- **SASLprep** is not applied to SCRAM names and passwords; they are used as given, so non-ASCII credentials may not match a server that normalises.
-- **No nick regain**: after registering with an alternative, the client does not try to take its preferred nick back.
+- ~~SASLprep~~: closed after review. SCRAM credentials are prepared with PRECIS (RFC 8265), the successor of SASLprep.
+- ~~No nick regain~~: closed after review. The client retries its preferred nick every 90 s once ready, and at once through `MONITOR` when the server offers it.
 - **Fatal errors stop `Run`.** A host that wants to retry them, for example after a transient certificate problem, calls `New` and `Run` again.
 - **STS for IP-address servers** is stored like any host; the specification only says servers should not advertise a policy without SNI.
 - The shared link tests use the built-in client as a second host; the other root tests still use the pump, which keeps their run time.
