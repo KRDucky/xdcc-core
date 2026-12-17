@@ -24,8 +24,12 @@ var errQuitDone = errors.New("quit deadline passed")
 // errUpgrade ends a plaintext connection for an STS upgrade.
 var errUpgrade = errors.New("STS upgrade")
 
-// controlQueue bounds the client's own pending lines. Only a server that
-// floods PINGs can fill it, and then PONGs are dropped.
+// controlQueue bounds the client's own pending lines: the writer holds at
+// most this many, and the channel from the reader as many again. When both
+// are full, send drops the line and counts it. PONGs do not take this
+// path: only the latest PING needs an answer, so a PONG still waiting is
+// replaced by the newer one (sendPong). A server that floods PINGs
+// therefore costs the client one pending line, not one per PING.
 const controlQueue = 64
 
 // maxCaps bounds the capabilities collected from CAP LS.
@@ -39,6 +43,7 @@ type conn struct {
 	t      target
 	epoch  link.Epoch
 	ctrl   chan []byte
+	pong   chan []byte // the latest PONG, capacity 1; see sendPong
 	quit   chan []byte
 	done   chan struct{}
 	ctx    context.Context // ended by quit and by the end of the connection
@@ -85,7 +90,7 @@ type conn struct {
 func newConn(c *Client, nc net.Conn, t target, epoch link.Epoch) *conn {
 	ctx, cancel := context.WithCancel(context.Background())
 	cn := &conn{c: c, nc: nc, t: t, epoch: epoch,
-		ctrl: make(chan []byte, controlQueue), quit: make(chan []byte, 1), done: make(chan struct{}),
+		ctrl: make(chan []byte, controlQueue), pong: make(chan []byte, 1), quit: make(chan []byte, 1), done: make(chan struct{}),
 		ctx: ctx, cancel: cancel, caps: map[string]string{}, pending: map[string]bool{},
 		channels: map[string]Channel{}, rejoinAt: map[string]time.Time{}}
 	for _, ch := range c.cfg.Channels {
@@ -183,6 +188,27 @@ func (cn *conn) send(line string) {
 	}
 }
 
+// sendPong queues the answer to a PING, replacing a PONG that is still
+// waiting: servers accept an answer to their latest PING, and one answer
+// proves liveness. The replaced PONG counts as a dropped control line. Only
+// the reader calls it, so after the waiting PONG is taken out the send
+// cannot find the slot full again.
+func (cn *conn) sendPong(line string) {
+	b := []byte(line)
+	for {
+		select {
+		case cn.pong <- b:
+			return
+		default:
+		}
+		select {
+		case <-cn.pong:
+			cn.c.stats.control.Add(1)
+		default:
+		}
+	}
+}
+
 func (cn *conn) write(line []byte) bool {
 	cn.nc.SetWriteDeadline(time.Now().Add(cn.c.cfg.Timeouts.Write))
 	buf := make([]byte, 0, len(line)+2)
@@ -196,14 +222,18 @@ func (cn *conn) write(line []byte) bool {
 }
 
 // writer sends the client's lines and the library's items. QUIT goes
-// first; then the client's control lines; then library items, one held at
-// a time, in the order the library queued them. Once registered, each line
-// costs a token.
+// first; then the client's control lines (the latest PONG, then the rest in
+// order); then library items, one held at a time, in the order the library
+// queued them. Once registered, each line costs a token, and while both a
+// control line and a library item wait they take turns, so a server that
+// makes the client talk (a PING flood) cannot starve the library.
 func (cn *conn) writer() {
 	defer cn.wg.Done()
 	c := cn.c
 	b := newBucket(c.cfg.Flood.Burst, c.cfg.Flood.Interval, time.Now())
 	var ctrlQ [][]byte
+	var pongLine []byte // the latest PONG, nil if none waits
+	lastCtrl := false   // the last line written was a control line
 	var head *link.OutboundItem
 	out := c.host.outbound()
 	timer := time.NewTimer(time.Hour)
@@ -218,31 +248,36 @@ func (cn *conn) writer() {
 			continue
 		}
 		var wake <-chan time.Time
-		switch {
-		case len(ctrlQ) > 0:
+		ctrlWaiting := pongLine != nil || len(ctrlQ) > 0
+		useCtrl := ctrlWaiting && (head == nil || !lastCtrl)
+		if useCtrl || head != nil {
 			if token() {
-				if !cn.write(ctrlQ[0]) {
-					return
+				if useCtrl {
+					var l []byte
+					if pongLine != nil {
+						l, pongLine = pongLine, nil
+					} else {
+						l, ctrlQ[0] = ctrlQ[0], nil
+						ctrlQ = ctrlQ[1:]
+					}
+					if !cn.write(l) {
+						return
+					}
+					lastCtrl = true
+					continue
 				}
-				ctrlQ = ctrlQ[1:]
-				continue
-			}
-		case head != nil:
-			if token() {
 				ok := cn.write(head.Line.Bytes())
-				head = nil
+				head, lastCtrl = nil, false
 				if !ok {
 					return
 				}
 				continue
 			}
-			if head.Class == link.ClassBestEffort {
+			if !useCtrl && head.Class == link.ClassBestEffort {
 				head = nil
 				c.stats.bestEffort.Add(1)
 				continue
 			}
-		}
-		if len(ctrlQ) > 0 || head != nil {
 			timer.Reset(max(b.next(time.Now()), time.Millisecond))
 			wake = timer.C
 		}
@@ -250,11 +285,20 @@ func (cn *conn) writer() {
 		if head == nil {
 			outCh = out
 		}
+		ctrlCh := cn.ctrl
+		if len(ctrlQ) >= controlQueue {
+			ctrlCh = nil // full: send drops and counts until it drains
+		}
 		select {
 		case l := <-cn.quit:
 			cn.write(l)
 			return
-		case l := <-cn.ctrl:
+		case l := <-cn.pong:
+			if pongLine != nil {
+				c.stats.control.Add(1)
+			}
+			pongLine = l
+		case l := <-ctrlCh:
 			ctrlQ = append(ctrlQ, l)
 		case it, ok := <-outCh:
 			if !ok {
@@ -420,7 +464,7 @@ func (cn *conn) line(raw []byte) error {
 	wasReady := cn.ready
 	switch cmd {
 	case "PING":
-		cn.send(pong(&m))
+		cn.sendPong(pong(&m))
 		return nil
 	case "ERROR":
 		cn.sawError, cn.errorText = true, p(0)

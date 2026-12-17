@@ -53,8 +53,9 @@ type Stats struct {
 	// BestEffortDropped counts [link.ClassBestEffort] items dropped because
 	// flood control had no token for them.
 	BestEffortDropped uint64
-	// ControlDropped counts the client's own lines (such as PONG) dropped
-	// because its control queue was full: a server flooding PINGs.
+	// ControlDropped counts the client's own lines not sent: a PONG replaced
+	// by the answer to a later PING before it could be written, or a line
+	// dropped because the control queue was full.
 	ControlDropped uint64
 }
 

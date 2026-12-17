@@ -5,7 +5,9 @@ package ircclient
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -339,4 +341,55 @@ func TestInboundWhileWritesHeld(t *testing.T) {
 	}
 	once.Do(func() { close(release) })
 	fc.expect("PRIVMSG Bot :0")
+}
+
+// A server that floods PINGs (review finding L1): the client answers the
+// latest PING, so every PONG is either written or replaced and counted,
+// nothing queues up per PING, and a library line still goes out within a
+// few paced lines instead of after the whole backlog.
+func TestPingFlood(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.Flood = FloodControl{Burst: 2, Interval: 20 * time.Millisecond}
+	h := start(t, cfg)
+	fc := srv.accept()
+	fc.handshake("me", "")
+	ev := h.ready()
+	const n = 50000
+	var flood strings.Builder
+	for i := range n {
+		fmt.Fprintf(&flood, "PING :%d\r\n", i)
+	}
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(fc.c, flood.String())
+		wrote <- err
+	}()
+	h.sendItem(ev.Epoch, link.ClassRequest, "PRIVMSG Bot :XDCC SEND #1")
+	pongs := 0
+	for l := fc.next(); l != "PRIVMSG Bot :XDCC SEND #1"; l = fc.next() {
+		if !strings.HasPrefix(l, "PONG :") {
+			t.Fatalf("unexpected %q", l)
+		}
+		pongs++
+	}
+	// Strictly queued PONGs would put n lines, 1000 s at this pace, first.
+	if pongs > 200 {
+		t.Fatalf("%d PONGs before the library line", pongs)
+	}
+	last := fmt.Sprintf("PONG :%d", n-1)
+	for l := fc.next(); l != last; l = fc.next() {
+		if !strings.HasPrefix(l, "PONG :") {
+			t.Fatalf("unexpected %q", l)
+		}
+		pongs++
+	}
+	pongs++
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
+	}
+	// Each PING got its PONG written or replaced by a later one.
+	if s := h.c.Stats(); uint64(pongs)+s.ControlDropped != n || pongs > n/10 {
+		t.Fatalf("%d PONGs written, %+v", pongs, s)
+	}
 }

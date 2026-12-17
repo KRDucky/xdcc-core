@@ -147,8 +147,13 @@ type Backoff struct {
 // FloodControl is a token bucket over outbound lines, once registered.
 // Registration lines are not paced. The client's own control lines (PONG,
 // JOIN, QUIT) are sent before the library's, which stay in their order
-// ([link.OutboundItem]s are never reordered). A [link.ClassBestEffort] item
-// that finds the bucket empty is dropped, not delayed.
+// ([link.OutboundItem]s are never reordered); but while both wait, a
+// control line and a library line take turns, so a server that floods the
+// client with PINGs cannot hold back the library. Only the latest PING is
+// answered, and the client's own pending lines are bounded: what does not
+// fit is dropped and counted in [Stats].ControlDropped. A
+// [link.ClassBestEffort] item that finds the bucket empty is dropped, not
+// delayed.
 type FloodControl struct {
 	// Off disables pacing, for a server that has none or for tests.
 	Off bool
