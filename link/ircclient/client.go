@@ -151,7 +151,7 @@ func (c *Client) Run(ctx context.Context) error {
 			c.cfg.Logger.Error("ircclient: giving up", "error", ce)
 			return ce
 		}
-		if res.registered {
+		if res.registered && res.up >= c.healthyUp() {
 			failures = 0
 		}
 		delay := c.backoff(failures)
@@ -161,6 +161,14 @@ func (c *Client) Run(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// healthyUp is how long a connection must stay registered to reset the
+// backoff: Reconnect.Max, but at most a minute. A server that drops the
+// client right after 001 (a proxy scanner, a connect-flood limit, a kill)
+// would otherwise get a reconnect every Base, forever.
+func (c *Client) healthyUp() time.Duration {
+	return min(time.Minute, c.cfg.Reconnect.Max)
 }
 
 // backoff returns the delay after n consecutive failures.
@@ -217,6 +225,7 @@ func (c *Client) target() target {
 type result struct {
 	err        error
 	registered bool
+	up         time.Duration // how long the connection stayed registered
 	upgrade    int
 }
 

@@ -136,7 +136,10 @@ type Timeouts struct {
 
 // Backoff is the delay before reconnecting: Base after the first failure,
 // doubling to Max, each delay drawn uniformly between half and all of it.
-// A connection that registers resets it.
+// A connection that stays registered for Max, or for a minute if Max is
+// longer, resets it; one that is dropped sooner after registering counts as
+// a failure, so a server that kills the client right after the welcome is
+// not reconnected to every Base.
 type Backoff struct {
 	// Base is the first delay. Default 2 s.
 	Base time.Duration

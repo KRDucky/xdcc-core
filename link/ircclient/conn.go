@@ -58,33 +58,34 @@ type conn struct {
 	wg       sync.WaitGroup
 
 	// Reader state.
-	registered  bool
-	ready       bool
-	nickIdx     int
-	nick        string
-	cm          proto.CaseMapping
-	caps        map[string]string
-	capsDone    bool
-	sasl        saslExchange
-	saslBuf     []byte
-	saslDone    bool
-	stsDuration time.Duration
-	stsSeen     bool
-	upgrade     int
-	sawError    bool
-	errorText   string
-	eof         bool // the server closed the socket cleanly
-	motdDone    bool
-	joining     bool
-	pending     map[string]bool // folded channel names whose JOIN has no answer yet
-	channels    map[string]Channel
-	rejoinAt    map[string]time.Time
-	regBy       time.Time
-	motdBy      time.Time
-	joinBy      time.Time
-	lastRead    time.Time
-	pinged      bool
-	pingedAt    time.Time
+	registered   bool
+	registeredAt time.Time
+	ready        bool
+	nickIdx      int
+	nick         string
+	cm           proto.CaseMapping
+	caps         map[string]string
+	capsDone     bool
+	sasl         saslExchange
+	saslBuf      []byte
+	saslDone     bool
+	stsDuration  time.Duration
+	stsSeen      bool
+	upgrade      int
+	sawError     bool
+	errorText    string
+	eof          bool // the server closed the socket cleanly
+	motdDone     bool
+	joining      bool
+	pending      map[string]bool // folded channel names whose JOIN has no answer yet
+	channels     map[string]Channel
+	rejoinAt     map[string]time.Time
+	regBy        time.Time
+	motdBy       time.Time
+	joinBy       time.Time
+	lastRead     time.Time
+	pinged       bool
+	pingedAt     time.Time
 }
 
 func newConn(c *Client, nc net.Conn, t target, epoch link.Epoch) *conn {
@@ -149,7 +150,11 @@ func (cn *conn) serve(ctx context.Context) result {
 		}
 		c.deliverDown(cn.epoch, reason)
 	}
-	return result{err: err, registered: cn.registered, upgrade: cn.upgrade}
+	res := result{err: err, registered: cn.registered, upgrade: cn.upgrade}
+	if cn.registered {
+		res.up = time.Since(cn.registeredAt)
+	}
+	return res
 }
 
 // startQuit sends QUIT ahead of everything and bounds the wait for the
@@ -765,7 +770,7 @@ func (cn *conn) welcome(nick string) error {
 		// does: never continue without the configured account.
 		return clientErr(KindSASLUnavailable, "registered without SASL", nil)
 	}
-	cn.registered = true
+	cn.registered, cn.registeredAt = true, time.Now()
 	cn.paced.Store(true)
 	cn.c.stats.registrations.Add(1)
 	if nick != "" && nick != "*" {

@@ -393,3 +393,42 @@ func TestPingFlood(t *testing.T) {
 		t.Fatalf("%d PONGs written, %+v", pongs, s)
 	}
 }
+
+// A server that drops the client right after the welcome does not reset
+// the backoff (review finding L3): the delays keep doubling.
+func TestBackoffAfterEarlyDrop(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.Reconnect = Backoff{Base: 20 * time.Millisecond, Max: 5 * time.Second}
+	h := start(t, cfg)
+	var closedAt time.Time
+	for range 5 {
+		fc := srv.accept()
+		fc.handshake("me", "")
+		h.ready()
+		fc.c.Close()
+		closedAt = time.Now()
+		if ev := h.event(); ev.Kind != link.EventDown {
+			t.Fatalf("%+v", ev)
+		}
+	}
+	srv.accept()
+	// After five failures the delay is drawn from [160 ms, 320 ms]; a reset
+	// backoff would give at most 20 ms.
+	if gap := time.Since(closedAt); gap < 150*time.Millisecond {
+		t.Fatalf("reconnected %v after the fifth early drop", gap)
+	}
+}
+
+// healthyUp: how long a connection must stay registered to reset the
+// backoff is Max, at most a minute.
+func TestHealthyUp(t *testing.T) {
+	c := &Client{cfg: Config{Reconnect: Backoff{Base: time.Second, Max: 10 * time.Minute}}}
+	if c.healthyUp() != time.Minute {
+		t.Fatal(c.healthyUp())
+	}
+	c.cfg.Reconnect.Max = 30 * time.Second
+	if c.healthyUp() != 30*time.Second {
+		t.Fatal(c.healthyUp())
+	}
+}
