@@ -318,25 +318,36 @@ Targets: `FuzzIrcLine`, `FuzzCtcp`, `FuzzDccMessage`, `FuzzPolicyName`, `FuzzPol
 
 | Run | Duration |
 |---|---|
-| PR | 60 s per target |
-| Nightly | 30 min per target |
-| Pre-release | 8 h per target |
+| PR | 60 s per target (CI job `fuzz`) |
+| Nightly | 30 min per target (not yet in CI, §3.5) |
+| Pre-release | 8 h per target (by hand) |
 
 Crashes become permanent regression tests. Seed corpus comes from `PROTOCOL_SPEC.md` vectors, later from E1 and M11 captures.
 
 ### 3.5 CI
 
-| Job | Trigger |
-|---|---|
-| gofmt, vet, staticcheck, tests on Linux | PR |
-| Build with the minimum Go version in `go.mod` | PR |
-| `govulncheck`, licence check | PR and nightly |
-| Race detector on all packages | PR |
-| Fuzz, soak-lite | Nightly |
-| 5 GiB transfer, from M9 | Nightly |
-| Durability L2 | PR |
-| Durability L3 on ext4 and xfs, from M9 | Nightly or pre-release, on a privileged runner |
-| Mutation testing on critical packages | Weekly |
+The plan's CI, and what `.github/workflows/ci.yml` runs today. Pull requests
+are tested through the `pull_request` event; pushes run only on `main`; any
+branch can be run by hand (`workflow_dispatch`). There is no scheduled
+(nightly or weekly) workflow yet: the rows marked "not yet" need a runner
+budget, and L3 a privileged runner, which the owner has not decided on.
+Until then they are run by hand, as M9 did for L3 and the soak.
+
+| Job | Planned trigger | In `ci.yml` |
+|---|---|---|
+| gofmt, `go mod tidy -diff`/`verify`, vet, staticcheck, the unsafe/reflect/cgo ban, tests on Linux | PR | Yes: job `go`, every PR and push to main |
+| Race detector on all packages | PR | Yes, with `-short` (job `go`), which shrinks or skips a few long tests; the full run without the race detector precedes it |
+| API compatibility (`apidiff` against `docs/api`) | PR | Yes: job `api`; reports before v1, fails from v1 |
+| `govulncheck`, licence check | PR and nightly | PR and main only (job `dependencies`); nightly not yet |
+| Fuzz | PR 60 s per target; nightly 30 min per target | PR: job `fuzz`, 60 s per target in every package that has one, `-parallel=1`; nightly not yet |
+| Acceptance at the §4 counts | — | Job `acceptance`, on main and by hand |
+| 5 GiB transfer (with M9, 5 and 17 GiB and resume across 4 GiB) | Nightly | Job `large`, on main and by hand |
+| Research specification models (`docs/research/*.py`) | — | Job `research`, every run |
+| Build with the minimum Go version in `go.mod` | PR | Not yet: CI pins Go 1.27.5; `go.mod` says `go 1.27` |
+| Soak-lite | Nightly | Not yet; the soak (`XDCC_SOAK`) runs by hand |
+| Durability L2 | PR | Yes, as ordinary tests of `internal/store` in job `go` |
+| Durability L3 on ext4 and xfs, from M9 | Nightly or pre-release, on a privileged runner | Not yet; by hand in a disposable VM (`tools/l3replay`) |
+| Mutation testing on critical packages | Weekly | Not yet |
 
 ### 3.6 Outcome and link tests
 
