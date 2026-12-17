@@ -105,7 +105,7 @@ and the right terminal kind.
 | Half-open (host gone, no FIN or RST) | `TestSilentSenders/half-open` (new sim fault `FaultHalfOpen`) | `Stalled`, partial kept |
 | Black hole | `TestSilentSenders/black-hole` | `Stalled` |
 | Slowloris (trickling sender) | `TestTrickleSender` (new) | Without a minimum rate the stall timer never fires (shown); with `Config.MinRate`, `TooSlow` (resumable) within one window |
-| ACK never read | `TestAckNeverRead` (new sim fault `FaultNoAckRead`) | The ACK writes block on full socket buffers (measured), the read path goes on, and the transfer completes in one attempt |
+| ACK never read | `TestAckNeverRead` (new sim fault `FaultNoAckRead`) | The receiver's ACK writes are held back (the test's `ackGate` wrapper; the sim sender reads no ACKs until all data is out), the read path goes on, and the transfer completes in one attempt |
 | Offer without a size | `TestUnknownSize` (new sim fault `FaultNoSize`) | Default: `PolicyRefused`, no connection. With `AllowUnknownSize`: `EndedUnverified` (see below) |
 | Retry storm against one bot | `TestRetryBudgetPerBot` (new) | Budget 3: the first transfer makes 4 attempts, the second only 1 |
 
@@ -156,7 +156,9 @@ Implemented; `NewClient` no longer refuses it. Decisions (ARCHITECTURE.md §7.4)
 
 New faults, each with a source citation (`TestFaultCitations`):
 `FaultNoSize` (offer without the size field), `FaultNoAckRead` (iroffer-like
-sender that never reads ACKs, 1-byte receive buffer), `FaultHalfOpen` (silence
+sender that reads no ACKs until every data byte is out, then reads them so
+the close stays a FIN; the earlier 1-byte receive buffer was dropped as
+host-dependent), `FaultHalfOpen` (silence
 at an offset with the connection kept, ended only by `XDCC CANCEL`).
 
 ### Soak

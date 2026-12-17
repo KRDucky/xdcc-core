@@ -333,6 +333,11 @@ func TestPassiveWrongSource(t *testing.T) {
 
 // M8: port exhaustion. Every port of the range taken fails the attempt;
 // a free one in the range is used.
+//
+// The test never probes a port and then lets the library reuse it:
+// another test process can take a port between the two. It holds one
+// port, and offers the library a range around it; some other port of the
+// range is free, and whichever the library finds must not be the held one.
 func TestPassivePortExhaustion(t *testing.T) {
 	held, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(lo4, 0)))
 	if err != nil {
@@ -350,23 +355,24 @@ func TestPassivePortExhaustion(t *testing.T) {
 		t.Fatal("listening without a port")
 	}
 
-	if p == 65535 {
-		t.Skip("no port above the held one")
-	}
-	if free, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(lo4, p+1))); err != nil {
-		t.Skipf("port %d is taken", p+1)
-	} else {
-		free.Close()
+	const width = 4 // the held port and three others
+	ports := PortRange{p, p + width - 1}
+	if p > 65535-(width-1) {
+		ports = PortRange{p - (width - 1), p}
 	}
 	content := sim.Seeded(84, 100_000)
 	r2 := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true,
-		Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}},
-		passiveOpt(lo4, func(pp *PassivePolicy) { pp.Ports = PortRange{p, p + 1} }))
+		Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}}, noRetry, // one attempt: a retry would hide a give-up at the held port
+		passiveOpt(lo4, func(pp *PassivePolicy) { pp.Ports = ports }))
 	tr2 := r2.request(1)
 	items2 := collect(tr2)
 	r2.mustComplete(tr2, content)
-	if ls := checkListeners(t, <-items2, netip.Addr{}); len(ls) != 1 || ls[0].Peer.Port() != p+1 {
-		t.Fatalf("listening %+v, want port %d", ls, p+1)
+	ls := checkListeners(t, <-items2, netip.Addr{})
+	if len(ls) != 1 {
+		t.Fatalf("listening %+v, want one listener", ls)
+	}
+	if got := ls[0].Peer.Port(); got == p || got < ports.First || got > ports.Last {
+		t.Fatalf("listening on %d, want a free port of %d-%d other than the held %d", got, ports.First, ports.Last, p)
 	}
 }
 
