@@ -39,11 +39,12 @@ func TestRegisterPlain(t *testing.T) {
 	h := start(t, cfg)
 	fc := srv.accept()
 	fc.expect("CAP LS 302")
+	// On plaintext the password waits for the capability list.
+	fc.send("@time=2026-12-16T00:00:00Z :irc.test CAP * LS * :multi-prefix")
+	fc.send(":irc.test CAP * LS :message-tags away-notify")
 	fc.expect("PASS :server pass")
 	fc.expect("NICK me")
 	fc.expect("USER xdcc 0 * :xdcc-core")
-	fc.send("@time=2026-12-16T00:00:00Z :irc.test CAP * LS * :multi-prefix")
-	fc.send(":irc.test CAP * LS :message-tags away-notify")
 	fc.expect("CAP END")
 	fc.welcome("me")
 	fc.expect("JOIN #a")
@@ -448,6 +449,67 @@ func TestAuthenticateChunks(t *testing.T) {
 	if len(got) != 2 || got[1] == "AUTHENTICATE +" {
 		t.Fatal(got)
 	}
+}
+
+// On plaintext, the server password never goes out before the capability
+// list has shown whether the server wants an STS upgrade (review finding
+// L6); on the upgraded TLS connection it is sent at once. A server without
+// CAP gets it once it refuses CAP, and a silent one after capWait.
+func TestPasswordWaitsForSTS(t *testing.T) {
+	t.Run("upgrade", func(t *testing.T) {
+		p := newPKI(t)
+		tlsSrv := newFakeServer(t, p.serverTLS(t))
+		plain := newFakeServer(t, nil)
+		cfg := baseConfig("localhost:" + fmt.Sprint(plain.port()))
+		cfg.TLS.RootCAs = p.pool
+		cfg.Password = NewSecret("server pass")
+		h := start(t, cfg)
+		fc := plain.accept()
+		fc.expect("CAP LS 302")
+		fc.send(":irc.test CAP * LS :sts=port=%d", tlsSrv.port())
+		for _, l := range fc.closed() {
+			if strings.HasPrefix(l, "PASS") {
+				t.Fatalf("password sent on plaintext: %q", l)
+			}
+		}
+		sc := tlsSrv.accept()
+		sc.expect("CAP LS 302")
+		sc.expect("PASS :server pass")
+		sc.expect("NICK me")
+		sc.skipTo("USER ")
+		sc.send(":irc.test CAP * LS :")
+		sc.expect("CAP END")
+		sc.welcome("me")
+		h.ready()
+	})
+	t.Run("no CAP", func(t *testing.T) {
+		srv := newFakeServer(t, nil)
+		cfg := baseConfig(srv.addr())
+		cfg.Password = NewSecret("server pass")
+		h := start(t, cfg)
+		fc := srv.accept()
+		fc.expect("CAP LS 302")
+		fc.send(":irc.test 421 * CAP :Unknown command")
+		fc.expect("PASS :server pass")
+		fc.expect("NICK me")
+		fc.skipTo("USER ")
+		fc.welcome("me")
+		h.ready()
+	})
+	t.Run("silent", func(t *testing.T) {
+		srv := newFakeServer(t, nil)
+		cfg := baseConfig(srv.addr())
+		cfg.Password = NewSecret("server pass")
+		cfg.Timeouts.Registration = 400 * time.Millisecond // capWait is half
+		h := start(t, cfg)
+		fc := srv.accept()
+		fc.expect("CAP LS 302")
+		fc.expect("PASS :server pass")
+		fc.expect("NICK me")
+		fc.skipTo("USER ")
+		fc.welcome("me")
+		h.ready()
+	})
 }
 
 // Nick collisions during registration walk the configured alternatives,

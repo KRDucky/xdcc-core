@@ -25,12 +25,16 @@ type Config struct {
 	// Plaintext connects without TLS. It is an explicit opt-in: the zero
 	// value uses TLS. An STS upgrade, or a stored STS policy for the host,
 	// overrides it. On a plaintext connection SASL PLAIN is refused
-	// (KindSASLInsecure), and SCRAM-SHA-256 is allowed but exposes the
-	// password to an offline dictionary attack (see [SASLSCRAMSHA256]).
+	// (KindSASLInsecure), SCRAM-SHA-256 is allowed but exposes the password
+	// to an offline dictionary attack (see [SASLSCRAMSHA256]), and Password
+	// waits for the capability list, in case it carries an STS upgrade.
 	Plaintext bool
 	// TLS configures verification and the client certificate.
 	TLS TLSConfig
-	// Password is sent as PASS before registration, if set.
+	// Password is sent as PASS before registration, if set. On a plaintext
+	// connection it waits for the server's capability list, so that it is
+	// never sent on a connection the server asks to upgrade by STS (for a
+	// server without CAP, until it refuses CAP, or 10 s at most).
 	Password Secret
 
 	// Nick is the preferred nick. Required. Once ready under another nick,

@@ -38,6 +38,10 @@ const controlQueue = 64
 // a nick in it was refused as in use or unavailable (see nextNick).
 const randomNicks = 5
 
+// capWait bounds how long a plaintext connection with a server password
+// waits for the capability list before registering without it (see read).
+const capWait = 10 * time.Second
+
 // maxCaps bounds the capabilities collected from CAP LS.
 const maxCaps = 256
 
@@ -68,8 +72,10 @@ type conn struct {
 	registeredAt time.Time
 	ready        bool
 	nickIdx      int
-	nickBusy     bool // a nick was refused as in use or unavailable, not as erroneous
-	nickGaveUp   bool // every nick was refused; waiting for the registration timeout
+	nickBusy     bool      // a nick was refused as in use or unavailable, not as erroneous
+	nickGaveUp   bool      // every nick was refused; waiting for the registration timeout
+	regHeld      bool      // PASS, NICK and USER wait for the capability list
+	capWaitBy    time.Time // when regHeld gives up waiting
 	nick         string
 	cm           proto.CaseMapping
 	caps         map[string]string
@@ -340,11 +346,17 @@ func (cn *conn) read() error {
 	cn.lastRead = now
 	cn.nick = c.nicks[0]
 	cn.send("CAP LS 302")
-	if !c.cfg.Password.IsZero() {
-		cn.send("PASS :" + string(c.cfg.Password.v))
+	if !c.cfg.Password.IsZero() && !cn.t.secure {
+		// The capability list may carry an STS upgrade: hold the password
+		// until it has been seen, so that it never crosses a connection
+		// the server wants upgraded. CAP LS suspends registration on IRCv3
+		// servers; one without CAP answers 421 or 451, and capWait bounds
+		// a server that says nothing.
+		cn.regHeld = true
+		cn.capWaitBy = now.Add(min(capWait, c.cfg.Timeouts.Registration/2))
+	} else {
+		cn.register()
 	}
-	cn.send("NICK " + cn.nick)
-	cn.send("USER " + c.cfg.User + " 0 * :" + c.cfg.RealName)
 
 	framer := proto.NewLineFramer()
 	buf := make([]byte, 16<<10)
@@ -389,6 +401,17 @@ func (cn *conn) read() error {
 	}
 }
 
+// register sends PASS, NICK and USER.
+func (cn *conn) register() {
+	c := cn.c
+	cn.regHeld = false
+	if !c.cfg.Password.IsZero() {
+		cn.send("PASS :" + string(c.cfg.Password.v))
+	}
+	cn.send("NICK " + cn.nick)
+	cn.send("USER " + c.cfg.User + " 0 * :" + c.cfg.RealName)
+}
+
 // setDeadline sets the read deadline to the next timer.
 func (cn *conn) setDeadline() {
 	set := func() {
@@ -417,6 +440,9 @@ func (cn *conn) nextTimer() time.Time {
 			next = x
 		}
 	}
+	if cn.regHeld {
+		earlier(cn.capWaitBy)
+	}
 	if !cn.registered {
 		earlier(cn.regBy)
 	} else if !cn.motdDone {
@@ -441,6 +467,9 @@ func (cn *conn) timers() error {
 			return errQuitDone
 		}
 		return nil
+	}
+	if cn.regHeld && !now.Before(cn.capWaitBy) {
+		cn.register()
 	}
 	if !cn.registered && !now.Before(cn.regBy) {
 		if cn.nickGaveUp {
@@ -532,6 +561,10 @@ func (cn *conn) line(raw []byte) error {
 		}
 		if cmd == "437" {
 			cn.joinRefused(p(1))
+		}
+	case "421", "451": // CAP unknown, or not registered: a server without CAP
+		if cn.regHeld {
+			cn.register()
 		}
 	case "431":
 		if !cn.registered {
@@ -653,6 +686,9 @@ func (cn *conn) capability(m *proto.IRCMessage) error {
 		cn.capsDone = true
 		if v, ok := cn.caps["sts"]; ok && cn.sts(v) {
 			return errUpgrade
+		}
+		if cn.regHeld {
+			cn.register()
 		}
 		return cn.requestCaps()
 	case "NEW":
