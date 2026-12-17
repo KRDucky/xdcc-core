@@ -182,7 +182,7 @@ The original spec discourages auto-accepting offers [S3]. XDCC clients auto-acce
 
 **Passive offers may carry a meaningless address.** HexChat literally sends `199` (`dcc.c:1887`), and mIRC sends its SOCKS firewall address [V2]. Treat the address as unusable in a port-0 offer. No connection is ever made to it.
 
-**Rule.** Parse decimal IPv4, textual IPv6, and dotted IPv4. Never resolve a hostname from an offer. A value containing a colon is IPv6 [I2 `dcc_str2ip`].
+**Rule.** Parse decimal IPv4, textual IPv6, and dotted IPv4. Never resolve a hostname from an offer. A value containing a colon is IPv6 [I2 `dcc_str2ip`]. An IPv4-mapped IPv6 literal (`::ffff:a.b.c.d`) is the IPv4 address it maps: it is parsed as IPv4, so every IPv4 check below applies to it, and an IPv4-mapped address is always written as the decimal integer, which I3 and other IPv4-only clients can read (`GO_PORT.md` GD-13).
 
 ### 7.3 Filename
 
@@ -243,8 +243,8 @@ A value starts as quoted if `args` begins with `"`. The closing quote is the las
 | Passive | `BadAddress`, `BadToken`, `BadSize` |
 
 - **Address:** IPv4 as a decimal number up to `2^32 - 1`, dotted-quad IPv4, or textual IPv6. Anything else is `BadAddress`, including hostnames.
-- **`ImplausibleAddress`:** an active offer with an IPv4 address in `0.0.0.0/8`. A real active sender needs a routable address, and a port-sized number in the address position means the fields have shifted. It is a parser refusal, and `allow_private_destinations` does not bypass it.
-- **Passive address:** must be syntactically valid but is never connected to. A value in `0.0.0.0/8`, like HexChat's `199`, yields `claimed_addr = None`.
+- **`ImplausibleAddress`:** an active offer with an IPv4 address in `0.0.0.0/8`, written in any form, including `::ffff:0.x.y.z`. A real active sender needs a routable address, and a port-sized number in the address position means the fields have shifted. It is a parser refusal, and `allow_private_destinations` does not bypass it.
+- **Passive address:** must be syntactically valid but is never connected to. A value in `0.0.0.0/8`, like HexChat's `199` (or `::ffff:0.0.0.199`), yields `claimed_addr = None`.
 - **Token:** 1 to 64 bytes of printable ASCII, excluding space and `"`.
 - **Size:** 0 to `2^64 - 1`. Zero is valid (§10.1).
 
@@ -309,7 +309,7 @@ An attacker can always craft a well-formed offer, so correct parsing is not a tr
 
 A refused offer never reaches network or filesystem code.
 
-**Round trips.** `parse(encode(m)) == m` holds for every encodable message. Name and token bytes are preserved exactly. Numbers and addresses are compared as values, so `encode(parse(s)) == s` holds only for canonical text: leading zeros, dotted IPv4, and repeated spaces normalise. A passive offer with no usable address encodes as `0`. The nonzero-port-plus-token reply (§8) has its own encoder, `proto.EncodePassiveReply` (M8). It is not a `DCCMessage`, because this parser refuses that shape: only a sender reads it.
+**Round trips.** `parse(encode(m)) == m` holds for every encodable message. Name and token bytes are preserved exactly. Numbers and addresses are compared as values, so `encode(parse(s)) == s` holds only for canonical text: leading zeros, dotted IPv4, IPv4-mapped IPv6, and repeated spaces normalise. A passive offer with no usable address encodes as `0`. The nonzero-port-plus-token reply (§8) has its own encoder, `proto.EncodePassiveReply` (M8). It is not a `DCCMessage`, because this parser refuses that shape: only a sender reads it.
 
 ### 7.5 Parsing RESUME and ACCEPT
 

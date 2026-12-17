@@ -188,7 +188,9 @@ type OfferEndpoint struct {
 	// Kind says which fields apply.
 	Kind EndpointKind
 	// Addr is the claimed address. For EndpointPassive it is the zero Addr
-	// when the offer claimed an address in 0.0.0.0/8.
+	// when the offer claimed an address in 0.0.0.0/8. A parsed IPv4-mapped
+	// IPv6 literal is the IPv4 address it maps, and an encoder writes a mapped
+	// address as IPv4.
 	Addr netip.Addr
 	// Port is the claimed port, for EndpointActive. It is never 0 in a parsed
 	// offer.
@@ -513,7 +515,12 @@ func (m *DCCMessage) Encode() ([]byte, error) {
 	return body, nil
 }
 
+// pushAddress writes IPv4, including an IPv4-mapped IPv6 address, as the
+// decimal integer every client reads, and other IPv6 as text.
 func pushAddress(out []byte, addr netip.Addr) []byte {
+	if addr.Is4In6() && addr.Zone() == "" {
+		addr = addr.Unmap()
+	}
 	if addr.Is4() {
 		a := addr.As4()
 		v := uint64(a[0])<<24 | uint64(a[1])<<16 | uint64(a[2])<<8 | uint64(a[3])
@@ -522,7 +529,10 @@ func pushAddress(out []byte, addr netip.Addr) []byte {
 	return addr.AppendTo(out)
 }
 
+// inZeroNetwork reports an address in 0.0.0.0/8, written as IPv4 or as an
+// IPv4-mapped IPv6 address (::ffff:0.x.y.z).
 func inZeroNetwork(addr netip.Addr) bool {
+	addr = addr.Unmap()
 	return addr.Is4() && addr.As4()[0] == 0
 }
 
@@ -873,7 +883,9 @@ func parsePort(field []byte) (uint16, bool) {
 
 // parseAddress reads an address. A hostname is refused, and nothing is ever
 // resolved. The grammar is Rust's std::net parser, so that both
-// implementations accept the same literals.
+// implementations accept the same literals. An IPv4-mapped IPv6 literal
+// (::ffff:a.b.c.d) is returned as the IPv4 address it maps, so later checks
+// and callers see one form (GO_PORT.md GD-13).
 func parseAddress(field []byte) (netip.Addr, bool) {
 	if indexByte(field, ':') >= 0 {
 		p := addrParser{s: field}
@@ -881,7 +893,7 @@ func parseAddress(field []byte) (netip.Addr, bool) {
 		if !ok || p.pos != len(field) {
 			return netip.Addr{}, false
 		}
-		return netip.AddrFrom16(a), true
+		return netip.AddrFrom16(a).Unmap(), true
 	}
 	if indexByte(field, '.') >= 0 {
 		if len(field) > 15 {

@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"github.com/KRDucky/xdcc-core/internal/golden"
 	"net/netip"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -384,16 +386,32 @@ func (j *jMsg) build() (DCCMessage, error) {
 
 // ---------------------------------------------------------------- replay
 
+// deviation explains a difference from the Rust vectors that GO_PORT.md
+// records: it returns the GD entry, or "" if the difference is not exactly
+// that entry's.
+type deviation func(line []byte, got, want string) string
+
 // replay calls check on every line of a golden file. check returns the Go
-// rendering and the Rust one; they must be equal.
-func replay(t *testing.T, area string, check func(line []byte) (got, want string, err error)) {
+// rendering and the Rust one; they must be equal, unless one of explain
+// accounts for the difference.
+func replay(t *testing.T, area string, check func(line []byte) (got, want string, err error), explain ...deviation) {
 	name := "proto_" + area + ".jsonl"
 	n, failures := 0, 0
+	skipped := map[string]int{}
+lines:
 	for line := range golden.Lines(t, name) {
 		n++
 		got, want, err := check(line)
 		if err == nil && got == want {
 			continue
+		}
+		if err == nil {
+			for _, e := range explain {
+				if gd := e(line, got, want); gd != "" {
+					skipped[gd]++
+					continue lines
+				}
+			}
 		}
 		failures++
 		if failures <= 10 {
@@ -407,7 +425,51 @@ func replay(t *testing.T, area string, check func(line []byte) (got, want string
 	if failures > 0 {
 		t.Fatalf("%s: %d of %d vectors differ", name, failures, n)
 	}
-	t.Logf("%s: %d vectors match", name, n)
+	t.Logf("%s: %d vectors match, of which skipped as documented deviations: %v", name, n, skipped)
+}
+
+var (
+	gd13Addr = regexp.MustCompile(`"6:00000000000000000000ffff([0-9a-f]{8})"`)
+	gd13Enc  = regexp.MustCompile(`("enc":"|^")([0-9a-f]+)"`)
+	gd13Text = regexp.MustCompile(`(?i) ::ffff:([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}) `)
+)
+
+// gd13 explains GO_PORT.md GD-13: Go reads and writes an IPv4-mapped address
+// as the IPv4 address. A difference is accepted only if rewriting each mapped
+// address in Rust's output, for a line holding one (6:...ffff:a.b.c.d to 4:N, and the last
+// " ::ffff:a.b.c.d " of each encoded body, the address field, to " N ")
+// gives Go's output exactly.
+func gd13(line []byte, got, want string) string {
+	if !gd13Addr.Match(line) {
+		return ""
+	}
+	w := gd13Addr.ReplaceAllStringFunc(want, func(m string) string {
+		v, _ := strconv.ParseUint(gd13Addr.FindStringSubmatch(m)[1], 16, 32)
+		return `"4:` + strconv.FormatUint(v, 10) + `"`
+	})
+	w = gd13Enc.ReplaceAllStringFunc(w, func(m string) string {
+		sub := gd13Enc.FindStringSubmatch(m)
+		body, err := hex.DecodeString(sub[2])
+		if err != nil {
+			return m
+		}
+		all := gd13Text.FindAllSubmatchIndex(body, -1)
+		if len(all) == 0 {
+			return m
+		}
+		at := all[len(all)-1]
+		var v uint64
+		for i := 1; i <= 4; i++ {
+			octet, _ := strconv.ParseUint(string(body[at[2*i]:at[2*i+1]]), 10, 8)
+			v = v<<8 | octet
+		}
+		fixed := slices.Concat(body[:at[0]], []byte(" "+strconv.FormatUint(v, 10)+" "), body[at[1]:])
+		return sub[1] + hex.EncodeToString(fixed) + `"`
+	})
+	if w == got {
+		return "GD-13"
+	}
+	return ""
 }
 
 func TestGoldenIrc(t *testing.T) {
@@ -485,7 +547,7 @@ func TestGoldenDcc(t *testing.T) {
 			return gEncoded(&m), string(v.Out), nil
 		}
 		return "", "", fmt.Errorf("unknown op %q", v.Op)
-	})
+	}, gd13)
 }
 
 func TestGoldenNumber(t *testing.T) {

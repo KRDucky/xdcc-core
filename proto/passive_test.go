@@ -48,3 +48,35 @@ func TestEncodePassiveReply(t *testing.T) {
 		t.Error("zero name encoded")
 	}
 }
+
+// An IPv4-mapped address is written as the IPv4 decimal every client reads,
+// and judged as IPv4 (GO_PORT.md GD-13).
+func TestMappedAddressesAreEncodedAsIPv4(t *testing.T) {
+	name, _ := NewWireName([]byte("f"))
+	tok, _ := NewToken([]byte("77"))
+	got, err := EncodePassiveReply(name, netip.MustParseAddr("::ffff:1.2.3.4"), 5000, 100, tok)
+	if err != nil || string(got) != "\x01DCC SEND f 16909060 5000 100 77\x01" {
+		t.Fatalf("%q, %v", got, err)
+	}
+	var ee *DCCEncodeError
+	_, err = EncodePassiveReply(name, netip.MustParseAddr("::ffff:0.0.0.5"), 5000, 100, tok)
+	if !errors.As(err, &ee) || ee.Kind != DCCEncodeUnrepresentableAddress {
+		t.Fatalf("0.0.0.0/8 mapped: %v", err)
+	}
+	active := DCCMessage{Kind: DCCMessageSend, Offer: DCCOffer{WireName: name, Size: 1, HasSize: true,
+		Endpoint: OfferEndpoint{Kind: EndpointActive, Addr: netip.MustParseAddr("::ffff:0.0.0.5"), Port: 5000}}}
+	if _, err := active.Encode(); !errors.As(err, &ee) || ee.Kind != DCCEncodeUnrepresentableAddress {
+		t.Fatalf("active 0.0.0.0/8 mapped: %v", err)
+	}
+	active.Offer.Endpoint.Addr = netip.MustParseAddr("::ffff:8.8.8.8")
+	body, err := active.Encode()
+	if err != nil || string(body) != "\x01DCC SEND f 134744072 5000 1\x01" {
+		t.Fatalf("%q, %v", body, err)
+	}
+	// It round trips as the IPv4 address.
+	c, _ := ParseCTCP(body, NewLineContext(len(body)))
+	m, err := ParseDCC(c, ReplyTailNone)
+	if err != nil || m.Offer.Endpoint.Addr != netip.MustParseAddr("8.8.8.8") {
+		t.Fatalf("%v, %v", m.Offer.Endpoint.Addr, err)
+	}
+}
