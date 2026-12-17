@@ -67,6 +67,7 @@ const (
 	FaultHalfOpen                             // at Offset go silent: no data, no FIN, no RST, until stopped
 	FaultUnreachable                          // as FaultRefuse, but the transfer waits for a connection until cancelled
 	FaultLateAccept                           // apply RESUME at once, send its ACCEPT Delay later
+	FaultResumeNotice                         // answer RESUME with notice Text, Delay later, before any ACCEPT
 	faultCount
 )
 
@@ -116,6 +117,7 @@ var faultInfo = [faultCount]struct{ name, source string }{
 	{"half-open", "§3.3 Connection: half-open; the peer vanished without FIN or RST"},
 	{"unreachable port", "M11: a bot whose advertised port cannot be reached keeps the transfer waiting [M11_REPORT]"},
 	{"late ACCEPT", "M11: iroffer 3.34 logged Resumed at once, its paced ACCEPT came 57 s later [M11_REPORT]"},
+	{"notice answering RESUME", "PROTOCOL_SPEC §9 Sender rejection: iroffer answers a RESUME it refuses with a notice and no ACCEPT [I1]; ARCHITECTURE §7.2 ResumeRequested notices (F15)"},
 }
 
 func (k FaultKind) String() string {

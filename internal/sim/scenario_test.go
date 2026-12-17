@@ -967,3 +967,34 @@ func TestM12LateAccept(t *testing.T) {
 		})
 	}
 }
+
+// F15: a bot can answer a RESUME with a notice: a refusal and no ACCEPT,
+// or, Delay later, a line of its output that is not the ACCEPT.
+func TestResumeNotice(t *testing.T) {
+	t.Run("refusal", func(t *testing.T) {
+		srv, b := newWorld(t, BotConfig{Profile: IrofferLike, Faults: []Fault{
+			{Kind: FaultResumeNotice, Text: "** XDCC SEND denied, this pack is locked"}, {Kind: FaultIgnoreResume}}})
+		c := dialClient(t, srv, "me")
+		c.privmsg("Bot", "XDCC SEND 1")
+		o := c.expectOffer()
+		c.privmsg("Bot", fmt.Sprintf("\x01DCC RESUME file.bin %d 1000\x01", o.port))
+		waitTrace(t, b, "resume", "#1 at 1000")
+		c.expect("this pack is locked")
+		c.quiet("DCC ACCEPT", 200*time.Millisecond)
+	})
+	t.Run("delayed", func(t *testing.T) {
+		const delay = 200 * time.Millisecond
+		srv, _ := newWorld(t, BotConfig{Profile: IrofferLike, Faults: []Fault{
+			{Kind: FaultResumeNotice, Text: "** You have a DCC pending", Delay: delay}}})
+		c := dialClient(t, srv, "me")
+		c.privmsg("Bot", "XDCC SEND 1")
+		o := c.expectOffer()
+		start := time.Now()
+		c.privmsg("Bot", fmt.Sprintf("\x01DCC RESUME file.bin %d 1000\x01", o.port))
+		c.expect(fmt.Sprintf("DCC ACCEPT file.bin %d 1000", o.port))
+		c.expect("You have a DCC pending")
+		if d := time.Since(start); d < delay {
+			t.Fatalf("notice after %v, want at least %v", d, delay)
+		}
+	})
+}
