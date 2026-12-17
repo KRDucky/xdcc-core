@@ -103,7 +103,7 @@ func gMsgFields(m *DCCMessage) string {
 func gEncoded(m *DCCMessage) string {
 	body, err := m.Encode()
 	if err != nil {
-		return gErr(err.(*DCCEncodeError).Kind)
+		return gErr(err.(DCCEncodeError).Kind)
 	}
 	return gHex(body)
 }
@@ -111,7 +111,7 @@ func gEncoded(m *DCCMessage) string {
 func gDcc(c CTCP, pending ReplyTailKind) string {
 	m, err := ParseDCC(c, pending)
 	if err != nil {
-		return gErr(err.(*DCCParseError).Kind)
+		return gErr(err.(DCCParseError).Kind)
 	}
 	return "{" + gMsgFields(&m) + `,"enc":` + gEncoded(&m) + "}"
 }
@@ -127,7 +127,7 @@ func gDccAll(c CTCP) string {
 }
 
 func gOutErr(err error) string {
-	e := err.(*OutboundError)
+	e := err.(OutboundError)
 	if e.Kind == OutboundTooLong {
 		return fmt.Sprintf(`{"err":"TooLong","len":%d,"limit":%d}`, e.Len, e.Limit)
 	}
@@ -149,7 +149,7 @@ var (
 func gIrc(line []byte) string {
 	m, err := ParseIRCMessage(line)
 	if err != nil {
-		return gErr(err.(*IRCError).Kind)
+		return gErr(err.(IRCError).Kind)
 	}
 	var tags []string
 	it := m.Tags()
@@ -165,7 +165,7 @@ func gIrc(line []byte) string {
 	switch {
 	case !ok:
 	case cerr != nil:
-		inbound = gErr(cerr.(*CTCPError).Kind)
+		inbound = gErr(cerr.(CTCPError).Kind)
 	default:
 		var offer []string
 		for _, nick := range gNicks {
@@ -211,7 +211,7 @@ func gFramer(chunks [][]byte) string {
 func gCtcpParse(body []byte, n, thr int) string {
 	c, err := ParseCTCP(body, NewLineContext(n).WithThreshold(thr))
 	if err != nil {
-		return gErr(err.(*CTCPError).Kind)
+		return gErr(err.(CTCPError).Kind)
 	}
 	return gCtcp(c)
 }
@@ -219,7 +219,7 @@ func gCtcpParse(body []byte, n, thr int) string {
 func gCtcpEncode(tag, args []byte) string {
 	body, err := EncodeCTCP(tag, args)
 	if err != nil {
-		return gErr(err.(*CTCPEncodeError).Kind)
+		return gErr(err.(CTCPEncodeError).Kind)
 	}
 	return gHex(body)
 }
@@ -233,7 +233,7 @@ func gCtcpFuzz(data []byte) string {
 	enc := gCtcpEncode([]byte("X"), body)
 	name := ""
 	if w, err := NewWireName(body); err != nil {
-		name = gErr(err.(*NameError).Kind)
+		name = gErr(err.(NameError).Kind)
 	} else {
 		name = gHex(w.Bytes())
 	}
@@ -252,7 +252,7 @@ func gCtcpFuzz(data []byte) string {
 func gDccParse(body []byte, n int) string {
 	c, err := ParseCTCP(body, NewLineContext(n))
 	if err != nil {
-		return `{"ctcp_err":"` + err.(*CTCPError).Kind.String() + `"}`
+		return `{"ctcp_err":"` + err.(CTCPError).Kind.String() + `"}`
 	}
 	return gDccAll(c)
 }

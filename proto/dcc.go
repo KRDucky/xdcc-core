@@ -91,29 +91,30 @@ func (k DCCParseErrorKind) String() string {
 	return "Invalid"
 }
 
-// DCCParseError reports why a DCC message was refused. Use errors.As with a
-// *DCCParseError target. Returned errors are shared values and must not be
-// modified.
+// DCCParseError reports why a DCC message was refused. It is returned as a
+// value: match a kind with errors.Is(err, DCCParseError{Kind: k}), or read it
+// with errors.As and a DCCParseError target. It is one byte, so returning it
+// allocates nothing.
 type DCCParseError struct {
 	Kind DCCParseErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *DCCParseError) Error() string {
+func (e DCCParseError) Error() string {
 	if int(e.Kind) < len(dccParseTexts) {
 		return dccParseTexts[e.Kind]
 	}
 	return "invalid DCC message"
 }
 
-var dccParseErrors = func() (all [len(dccParseNames)]DCCParseError) {
-	for i := range all {
-		all[i].Kind = DCCParseErrorKind(i)
-	}
-	return all
-}()
+func dccParseError(k DCCParseErrorKind) error { return DCCParseError{Kind: k} }
 
-func dccParseError(k DCCParseErrorKind) error { return &dccParseErrors[k] }
+// Is reports whether target is a DCCParseError of the same Kind, so that
+// errors.Is(err, DCCParseError{Kind: k}) matches by kind.
+func (e DCCParseError) Is(target error) bool {
+	t, ok := target.(DCCParseError)
+	return ok && t.Kind == e.Kind
+}
 
 // ErrInvalidToken reports bytes that are not a valid passive token. It is the
 // Rust TokenError.
@@ -453,15 +454,16 @@ func (k DCCEncodeErrorKind) String() string {
 	}
 }
 
-// DCCEncodeError reports why a message cannot be encoded. Use errors.As with a
-// *DCCEncodeError target. Returned errors are shared values and must not be
-// modified.
+// DCCEncodeError reports why a message cannot be encoded. It is returned as a
+// value: match a kind with errors.Is(err, DCCEncodeError{Kind: k}), or read it
+// with errors.As and a DCCEncodeError target. It is one byte, so returning it
+// allocates nothing.
 type DCCEncodeError struct {
 	Kind DCCEncodeErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *DCCEncodeError) Error() string {
+func (e DCCEncodeError) Error() string {
 	switch e.Kind {
 	case DCCEncodeUnsupported:
 		return "message type cannot be encoded"
@@ -480,12 +482,16 @@ func (e *DCCEncodeError) Error() string {
 	}
 }
 
-var dccEncodeErrors = [...]DCCEncodeError{{DCCEncodeUnsupported}, {DCCEncodeLegacyNameNeedsQuotes},
-	{DCCEncodeUnrepresentableAddress}, {DCCEncodePassiveNeedsSize}, {DCCEncodeTooLong}, {DCCEncodeInvalidValue}}
+func dccEncodeError(k DCCEncodeErrorKind) error { return DCCEncodeError{Kind: k} }
 
-func dccEncodeError(k DCCEncodeErrorKind) error { return &dccEncodeErrors[k] }
+// Is reports whether target is a DCCEncodeError of the same Kind, so that
+// errors.Is(err, DCCEncodeError{Kind: k}) matches by kind.
+func (e DCCEncodeError) Is(target error) bool {
+	t, ok := target.(DCCEncodeError)
+	return ok && t.Kind == e.Kind
+}
 
-// Encode encodes the canonical CTCP body. Errors are *DCCEncodeError.
+// Encode encodes the canonical CTCP body. Errors are DCCEncodeError values.
 //
 // IPv4 is written as a decimal number, and an absent passive address as "0".
 // parse(encode(m)) equals m for every encodable message.
@@ -627,7 +633,7 @@ func encodeReply(name WireName, tail *ReplyTail, position uint64, args []byte) (
 	return args, nil
 }
 
-// ParseDCC decodes a DCC message from CTCP. Errors are *DCCParseError.
+// ParseDCC decodes a DCC message from CTCP. Errors are DCCParseError values.
 //
 // pending tells the parser which tail a RESUME or ACCEPT must have. With
 // ReplyTailNone, either is refused as DCCParseUnsolicited, because its shape
@@ -1046,7 +1052,7 @@ func ownedName(wire []byte) (WireName, error) {
 	if err == nil {
 		return name, nil
 	}
-	var ne *NameError
+	var ne NameError
 	if errors.As(err, &ne) {
 		switch ne.Kind {
 		case NameEmpty:
@@ -1129,7 +1135,7 @@ func parseReply(args []byte, c *CTCP, pending ReplyTailKind) (WireName, ReplyTai
 // EncodePassiveReply encodes the receiver's answer to a passive offer,
 // "DCC SEND <name> <addr> <port> <size> <token>" (PROTOCOL_SPEC.md §8): the
 // address and port it listens on, with the offer's name, size and token
-// echoed. Errors are *DCCEncodeError.
+// echoed. Errors are DCCEncodeError values.
 //
 // ParseDCC refuses this shape, which only a sender reads, so it is not a
 // DCCMessage and has no round trip.

@@ -98,8 +98,10 @@ func (k OutboundErrorKind) String() string {
 }
 
 // OutboundError reports why an outbound value was refused. Nothing is ever
-// truncated to fit. Use errors.As with a *OutboundError target. Errors of
-// kinds other than OutboundTooLong are shared values and must not be modified.
+// truncated to fit. It is returned as a value: match a kind with
+// errors.Is(err, OutboundError{Kind: k}), or read it, with Len and Limit, with
+// errors.As and an OutboundError target. Only an OutboundTooLong refusal
+// allocates, to box its Len and Limit.
 type OutboundError struct {
 	Kind OutboundErrorKind // why the value was refused
 	// Len is the line's length, for OutboundTooLong.
@@ -109,7 +111,7 @@ type OutboundError struct {
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *OutboundError) Error() string {
+func (e OutboundError) Error() string {
 	switch e.Kind {
 	case OutboundEmpty:
 		return "empty outbound value"
@@ -126,14 +128,37 @@ func (e *OutboundError) Error() string {
 	}
 }
 
-var outboundErrors = [...]OutboundError{{Kind: OutboundEmpty}, {Kind: OutboundForbiddenByte},
-	{Kind: OutboundTagged}, {Kind: OutboundBadNick}}
+// Is reports whether target is an OutboundError of the same Kind, so that
+// errors.Is(err, OutboundError{Kind: k}) matches by kind. Len and Limit are
+// not compared: they describe one refusal, and a caller asking whether a line
+// was too long does not know them. Use errors.As to read them.
+func (e OutboundError) Is(target error) bool {
+	t, ok := target.(OutboundError)
+	return ok && t.Kind == e.Kind
+}
 
-func outboundError(k OutboundErrorKind) error { return &outboundErrors[k] }
+// outboundError returns a refusal without Len and Limit. Each value is a
+// constant literal, which Go boxes into read-only data, so a refused value
+// allocates nothing; a 24-byte value built from a variable would be boxed on
+// the heap.
+func outboundError(k OutboundErrorKind) error {
+	switch k {
+	case OutboundEmpty:
+		return OutboundError{Kind: OutboundEmpty}
+	case OutboundForbiddenByte:
+		return OutboundError{Kind: OutboundForbiddenByte}
+	case OutboundTagged:
+		return OutboundError{Kind: OutboundTagged}
+	case OutboundBadNick:
+		return OutboundError{Kind: OutboundBadNick}
+	default:
+		return OutboundError{Kind: k}
+	}
+}
 
 // tooLong is the only refusal that allocates: its error value.
 func tooLong(n, limit int) error {
-	return &OutboundError{Kind: OutboundTooLong, Len: n, Limit: limit}
+	return OutboundError{Kind: OutboundTooLong, Len: n, Limit: limit}
 }
 
 // OutboundLine is a line safe to send, without its terminator.
@@ -147,7 +172,7 @@ type OutboundLine struct {
 }
 
 // NewOutboundLine validates a line, refusing CR, LF, NUL, tags, and anything
-// over budget. It copies line. Errors are *OutboundError.
+// over budget. It copies line. Errors are OutboundError values.
 func NewOutboundLine(line []byte, budget LineBudget) (OutboundLine, error) {
 	if err := checkLine(line, budget); err != nil {
 		return OutboundLine{}, err
@@ -227,7 +252,7 @@ type BotNick struct {
 // accepted: no list, mask, channel or STATUSMSG prefix (#, &, +, !, %, ~, @),
 // user%host or user@host form, server name, or ':'. Bytes above 0x7F are
 // allowed anywhere, since some networks allow non-ASCII nicks and a nick need
-// not be UTF-8. Errors are *OutboundError.
+// not be UTF-8. Errors are OutboundError values.
 func ParseBotNick(nick []byte) (BotNick, error) {
 	if len(nick) == 0 {
 		return BotNick{}, outboundError(OutboundEmpty)
@@ -322,7 +347,7 @@ func messageLine(bot BotNick, body []byte, budget LineBudget) (OutboundLine, err
 
 // Privmsg builds a PRIVMSG of plain text. Empty text is refused as
 // OutboundEmpty, since servers answer "PRIVMSG bot :" with ERR_NOTEXTTOSEND,
-// and a 0x01 in text is refused. Errors are *OutboundError.
+// and a 0x01 in text is refused. Errors are OutboundError values.
 func Privmsg(bot BotNick, text []byte, budget LineBudget) (OutboundLine, error) {
 	if len(text) == 0 {
 		return OutboundLine{}, outboundError(OutboundEmpty)
@@ -337,7 +362,7 @@ func Privmsg(bot BotNick, text []byte, budget LineBudget) (OutboundLine, error) 
 // DCCMessage.Encode. It is the Rust ctcp_privmsg.
 //
 // The body must be one complete delimited CTCP message. Errors are
-// *OutboundError.
+// OutboundError values.
 func CTCPPrivmsg(bot BotNick, body []byte, budget LineBudget) (OutboundLine, error) {
 	delimiters := 0
 	for _, b := range body {

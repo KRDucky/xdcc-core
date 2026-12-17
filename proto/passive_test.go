@@ -36,7 +36,7 @@ func TestEncodePassiveReply(t *testing.T) {
 	}
 	for _, c := range cases {
 		got, err := EncodePassiveReply(name, c.addr, c.port, 1024, c.tok)
-		var e *DCCEncodeError
+		var e DCCEncodeError
 		switch {
 		case c.want != "" && (err != nil || string(got) != c.want):
 			t.Errorf("%v %d: got %q, %v", c.addr, c.port, got, err)
@@ -58,7 +58,7 @@ func TestMappedAddressesAreEncodedAsIPv4(t *testing.T) {
 	if err != nil || string(got) != "\x01DCC SEND f 16909060 5000 100 77\x01" {
 		t.Fatalf("%q, %v", got, err)
 	}
-	var ee *DCCEncodeError
+	var ee DCCEncodeError
 	_, err = EncodePassiveReply(name, netip.MustParseAddr("::ffff:0.0.0.5"), 5000, 100, tok)
 	if !errors.As(err, &ee) || ee.Kind != DCCEncodeUnrepresentableAddress {
 		t.Fatalf("0.0.0.0/8 mapped: %v", err)

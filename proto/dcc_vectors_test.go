@@ -30,7 +30,7 @@ func dccBody(args []byte, kind string, closed bool) []byte {
 }
 
 func parseKind(err error) (proto.DCCParseErrorKind, bool) {
-	var e *proto.DCCParseError
+	var e proto.DCCParseError
 	if errors.As(err, &e) {
 		return e.Kind, true
 	}
@@ -536,7 +536,7 @@ func TestEncoderRefusesZeroValues(t *testing.T) {
 	}
 	for i, c := range cases {
 		_, err := c.m.Encode()
-		var e *proto.DCCEncodeError
+		var e proto.DCCEncodeError
 		if !errors.As(err, &e) || e.Kind != c.want {
 			t.Fatalf("case %d: %v", i, err)
 		}

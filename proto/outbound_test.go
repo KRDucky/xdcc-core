@@ -20,9 +20,9 @@ func bot(t *testing.T) BotNick {
 }
 
 func outKind(err error) (OutboundError, bool) {
-	var e *OutboundError
+	var e OutboundError
 	if errors.As(err, &e) {
-		return *e, true
+		return e, true
 	}
 	return OutboundError{}, false
 }
@@ -253,7 +253,7 @@ func TestZeroBotNickIsRefused(t *testing.T) {
 }
 
 func TestTooLongTextMatchesRust(t *testing.T) {
-	e := &OutboundError{Kind: OutboundTooLong, Len: 411, Limit: 410}
+	e := OutboundError{Kind: OutboundTooLong, Len: 411, Limit: 410}
 	if e.Error() != "outbound line of 411 bytes exceeds the limit of 410" {
 		t.Fatal(e.Error())
 	}

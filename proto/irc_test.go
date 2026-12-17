@@ -18,7 +18,7 @@ func mustParse(t *testing.T, line string) IRCMessage {
 }
 
 func ircKind(err error) (IRCErrorKind, bool) {
-	var e *IRCError
+	var e IRCError
 	if errors.As(err, &e) {
 		return e.Kind, true
 	}
@@ -176,7 +176,7 @@ func TestControlBytesAreRefusedAnywhere(t *testing.T) {
 }
 
 func TestIrcErrorTextMatchesRust(t *testing.T) {
-	if got := (&IRCError{Kind: IRCBadCommand}).Error(); got != "invalid command" {
+	if got := (IRCError{Kind: IRCBadCommand}).Error(); got != "invalid command" {
 		t.Fatal(got)
 	}
 }

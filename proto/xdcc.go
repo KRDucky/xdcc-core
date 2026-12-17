@@ -212,7 +212,7 @@ func (c XDCCCommand) Encode(style XDCCStyle) ([]byte, error) {
 }
 
 // ToLine builds the plain PRIVMSG for this request. Errors are
-// ErrInvalidXDCCCommand or *OutboundError.
+// ErrInvalidXDCCCommand or an OutboundError.
 func (c XDCCCommand) ToLine(bot BotNick, style XDCCStyle, budget LineBudget) (OutboundLine, error) {
 	text, err := c.Encode(style)
 	if err != nil {

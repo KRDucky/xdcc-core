@@ -11,7 +11,7 @@ import (
 var short = NewLineContext(50)
 
 func ctcpKind(err error) (CTCPErrorKind, bool) {
-	var e *CTCPError
+	var e CTCPError
 	if errors.As(err, &e) {
 		return e.Kind, true
 	}
@@ -19,7 +19,7 @@ func ctcpKind(err error) (CTCPErrorKind, bool) {
 }
 
 func ctcpEncodeKind(err error) (CTCPEncodeErrorKind, bool) {
-	var e *CTCPEncodeError
+	var e CTCPEncodeError
 	if errors.As(err, &e) {
 		return e.Kind, true
 	}

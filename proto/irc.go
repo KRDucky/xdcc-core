@@ -45,15 +45,16 @@ func (k IRCErrorKind) String() string {
 	}
 }
 
-// IRCError reports why a line is not a message. Use errors.As with a
-// *IRCError target. Returned errors are shared values and must not be
-// modified.
+// IRCError reports why a line is not a message. It is returned as a value:
+// match a kind with errors.Is(err, IRCError{Kind: k}), or read it with
+// errors.As and an IRCError target. It is one byte, so returning it allocates
+// nothing.
 type IRCError struct {
 	Kind IRCErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *IRCError) Error() string {
+func (e IRCError) Error() string {
 	switch e.Kind {
 	case IRCForbiddenByte:
 		return "line contains CR, LF, or NUL"
@@ -72,11 +73,14 @@ func (e *IRCError) Error() string {
 	}
 }
 
-// Static values, so a refused line allocates nothing.
-var ircErrors = [...]IRCError{{IRCForbiddenByte}, {IRCTagsTooLong}, {IRCMessageTooLong},
-	{IRCEmptyPrefix}, {IRCMissingCommand}, {IRCBadCommand}}
+func ircError(k IRCErrorKind) error { return IRCError{Kind: k} }
 
-func ircError(k IRCErrorKind) error { return &ircErrors[k] }
+// Is reports whether target is an IRCError of the same Kind, so that
+// errors.Is(err, IRCError{Kind: k}) matches by kind.
+func (e IRCError) Is(target error) bool {
+	t, ok := target.(IRCError)
+	return ok && t.Kind == e.Kind
+}
 
 // Tag is one IRCv3 tag, with its value still escaped as received.
 //
@@ -151,7 +155,7 @@ type IRCMessage struct {
 //
 // The tag and message budgets are independent, so spare tag space cannot
 // lengthen a message. Spaces between fields may repeat. Bytes need not be
-// UTF-8. Errors are *IRCError.
+// UTF-8. Errors are IRCError values.
 func ParseIRCMessage(line []byte) (IRCMessage, error) {
 	for _, b := range line {
 		if b == '\r' || b == '\n' || b == 0 {
