@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -318,11 +319,26 @@ func TestShutdownWithStalledSubscribers(t *testing.T) {
 func TestCancelWithOutboundFull(t *testing.T) { forEachHost(t, testCancelWithOutboundFull) }
 
 func testCancelWithOutboundFull(t *testing.T, host hostKind) {
-	r := newRigOn(t, host, sim.BotConfig{Profile: sim.IrofferLike})
+	const n = 80
+	// Every transfer holds a slot, so each sends its request line at once.
+	r := newRigOn(t, host, sim.BotConfig{Profile: sim.IrofferLike}, func(c *Config) { c.MaxConcurrentTransfers = n })
+	// Registered and draining first: otherwise the lines wait in the
+	// session for the link to come up, and never reach the outbound
+	// channel this test is about.
+	echo, _ := proto.ParseBotNick([]byte("Echo"))
+	ready, err := proto.Privmsg(echo, []byte("ready"), proto.DefaultLineBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.sendLine(context.Background(), ready, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 10*time.Second, func() bool { return slices.Contains(r.h.lines(), "PRIVMSG Echo :ready") },
+		func() string { return "the host never wrote the first line" })
 	r.h.pause()
 	defer r.h.resume()
 	var trs []*Transfer
-	for i := range 80 {
+	for i := range n {
 		bot, _ := proto.ParseBotNick([]byte(fmt.Sprintf("Nobody%d", i)))
 		tr, err := r.c.Request(context.Background(), NewPackRequest(bot, proto.PackRef{Kind: proto.PackNumber, Value: 1}))
 		if err != nil {
@@ -330,7 +346,11 @@ func testCancelWithOutboundFull(t *testing.T, host hostKind) {
 		}
 		trs = append(trs, tr)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// The case under test: the link's outbound channel is full, so the
+	// session holds the rest of the request lines.
+	out := r.c.sess.l.Outbound()
+	waitUntil(t, 10*time.Second, func() bool { return len(out) == cap(out) },
+		func() string { return fmt.Sprintf("outbound holds %d of %d lines", len(out), cap(out)) })
 	start := time.Now()
 	for _, tr := range trs {
 		tr.Cancel()
@@ -366,7 +386,19 @@ func testLineSendCancelled(t *testing.T, host hostKind) {
 		}
 		cancel()
 	}
-	time.Sleep(500 * time.Millisecond)
+	// A last line, sent without a deadline, goes out after every line
+	// queued before it (one session, one outbound channel, one writer):
+	// once the host has written it, every line that will ever be sent has
+	// been, and none can follow.
+	end, err := proto.Privmsg(bot, []byte("end"), proto.DefaultLineBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.sendLine(context.Background(), end, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 10*time.Second, func() bool { return slices.Contains(r.h.lines(), "PRIVMSG Echo :end") },
+		func() string { return fmt.Sprintf("the closing line was never sent; %d lines were", len(r.h.lines())) })
 	seen := map[string]int{}
 	for _, l := range r.h.lines() {
 		var k int
