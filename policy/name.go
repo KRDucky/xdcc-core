@@ -4,6 +4,7 @@ package policy
 
 import (
 	"bytes"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/KRDucky/xdcc-core/proto"
@@ -84,8 +85,10 @@ func (e NameRefusal) Error() string {
 
 // SafeName is a filename that is one portable path component.
 //
-// It has no separators, no control or invisible characters, no characters that
-// Windows forbids, no leading dot, space or dash, no trailing dot or space, no
+// It has no separators, no control characters, no format (Cf),
+// default-ignorable or variation-selector characters, at least one character
+// that is neither one of those nor white space, no characters that Windows
+// forbids, no leading dot, space or dash, no trailing dot or space, no
 // reserved device stem, and no reserved suffix. It is NFC and at most
 // [MaxOutput] bytes. It does not establish containment, and sanitising can make
 // two different remote names equal. See the package documentation.
@@ -99,8 +102,9 @@ type SafeName struct {
 }
 
 // SafeNameFromWire sanitises the unquoted name of a DCC offer. It uses
-// WireName.Name, so quotes are not part of the name. The zero WireName is
-// refused as NameEmpty.
+// WireName.Name, so quotes are not part of the name, and so it allocates one
+// copy of the name (at most proto.MaxMessageLen bytes) beyond what
+// SafeNameFromBytes does. The zero WireName is refused as NameEmpty.
 func SafeNameFromWire(name proto.WireName) (SafeName, error) {
 	return SafeNameFromBytes(name.Name())
 }
@@ -206,11 +210,24 @@ func decodeLossy(b []byte) []byte {
 	return append(make([]byte, 0, len(out)), out...)
 }
 
-// isRemoved reports characters that are deleted.
+// isRemoved reports characters that are deleted: controls, and every
+// character that is invisible by definition.
+//
+// That is C0, DEL and C1; U+2028 and U+2029 (line and paragraph separators);
+// every format character (general category Cf, which includes the
+// bidirectional controls, zero-width characters, U+FEFF, the interlinear
+// annotation controls, tags and the musical, shorthand and Egyptian format
+// controls); and every other Default_Ignorable_Code_Point (U+034F, Hangul
+// fillers, U+17B4-17B5, the reserved ignorable ranges such as U+2065 and
+// U+E0000-E0FFF) and variation selector. The sets come from the standard
+// library's Unicode tables (unicode.Version); the explicit list before them is
+// the original set, kept so a table change can only add removals.
 func isRemoved(r rune) bool {
 	switch {
 	case r < 0x20, r >= 0x7F && r <= 0x9F:
 		return true
+	case r < 0xAD:
+		return false
 	case r == 0xAD, r == 0x034F, r == 0x061C, r == 0x180E,
 		r >= 0x200B && r <= 0x200F,
 		r >= 0x2028 && r <= 0x202E,
@@ -220,6 +237,27 @@ func isRemoved(r rune) bool {
 		r >= 0xFFF9 && r <= 0xFFFB,
 		r >= 0xE0000 && r <= 0xE007F:
 		return true
+	}
+	return unicode.Is(unicode.Cf, r) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) ||
+		unicode.Is(unicode.Variation_Selector, r)
+}
+
+// isBlank reports characters that show nothing on their own: White_Space,
+// such as U+00A0, U+2000-200A and U+3000, and anything removed.
+func isBlank(r rune) bool {
+	return r == ' ' || (r >= 0x80 && unicode.Is(unicode.White_Space, r)) || isRemoved(r)
+}
+
+// hasVisible reports whether text holds a character that is not blank. A name
+// of spaces and invisible characters alone would render as nothing.
+func hasVisible(text []byte) bool {
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRune(text[i:])
+		i += size
+		if !isBlank(r) {
+			return true
+		}
 	}
 	return false
 }
@@ -236,61 +274,41 @@ func isReplaced(r rune) bool {
 
 // reservedStems are the stems Windows treats as devices. Superscript digits are
 // listed separately by Microsoft, so they are spelled out here.
-var reservedStems = [...]string{
-	"CON", "PRN", "AUX", "NUL",
-	"COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-	"LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-	"COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
-	"CONIN$", "CONOUT$",
+var reservedStems = [...][]byte{
+	[]byte("CON"), []byte("PRN"), []byte("AUX"), []byte("NUL"),
+	[]byte("COM0"), []byte("COM1"), []byte("COM2"), []byte("COM3"), []byte("COM4"),
+	[]byte("COM5"), []byte("COM6"), []byte("COM7"), []byte("COM8"), []byte("COM9"),
+	[]byte("LPT0"), []byte("LPT1"), []byte("LPT2"), []byte("LPT3"), []byte("LPT4"),
+	[]byte("LPT5"), []byte("LPT6"), []byte("LPT7"), []byte("LPT8"), []byte("LPT9"),
+	[]byte("COM¹"), []byte("COM²"), []byte("COM³"), []byte("LPT¹"), []byte("LPT²"), []byte("LPT³"),
+	[]byte("CONIN$"), []byte("CONOUT$"),
 }
 
-var reservedSuffixes = [...]string{".xdccpart", ".xdccmeta", ".xdccmeta.tmp"}
-
-type text interface{ ~string | ~[]byte }
-
-// equalFoldASCII compares ignoring ASCII case only. strings.EqualFold would also
-// fold Unicode, so U+0131 would match 'I'.
-func equalFoldASCII[T text](a T, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := 0; i < len(a); i++ {
-		x, y := a[i], b[i]
-		if x >= 'A' && x <= 'Z' {
-			x += 'a' - 'A'
-		}
-		if y >= 'A' && y <= 'Z' {
-			y += 'a' - 'A'
-		}
-		if x != y {
-			return false
-		}
-	}
-	return true
-}
+var reservedSuffixes = [...][]byte{[]byte(".xdccpart"), []byte(".xdccmeta"), []byte(".xdccmeta.tmp")}
 
 // hasReservedStem reports whether the text before the first dot, ignoring
-// trailing spaces, is reserved.
-func hasReservedStem[T text](name T) bool {
-	end := 0
-	for end < len(name) && name[end] != '.' {
-		end++
+// trailing spaces, is reserved. Reserved names compare ignoring ASCII case
+// only (proto.CaseMappingASCII): Unicode folding would match U+0131 to 'I'.
+func hasReservedStem(name []byte) bool {
+	end := bytes.IndexByte(name, '.')
+	if end < 0 {
+		end = len(name)
 	}
 	for end > 0 && name[end-1] == ' ' {
 		end--
 	}
 	stem := name[:end]
 	for _, reserved := range reservedStems {
-		if equalFoldASCII(stem, reserved) {
+		if proto.CaseMappingASCII.Equal(stem, reserved) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasReservedSuffix[T text](name T) bool {
+func hasReservedSuffix(name []byte) bool {
 	for _, suffix := range reservedSuffixes {
-		if len(name) >= len(suffix) && equalFoldASCII(name[len(name)-len(suffix):], suffix) {
+		if len(name) >= len(suffix) && proto.CaseMappingASCII.Equal(name[len(name)-len(suffix):], suffix) {
 			return true
 		}
 	}
@@ -342,7 +360,7 @@ func pass(buf *[nfcMax + 1]byte, input []byte, normalize bool) (out []byte, remo
 	for end > start && (out[end-1] == '.' || out[end-1] == ' ') {
 		end--
 	}
-	if start == end {
+	if start == end || !hasVisible(out[start:end]) {
 		return nil, removed, NameEmptyAfterSanitizing, false
 	}
 	// out[start-1] is free, either the spare byte or a stripped one.
@@ -357,8 +375,14 @@ func pass(buf *[nfcMax + 1]byte, input []byte, normalize bool) (out []byte, remo
 	return truncate(out), removed, 0, true
 }
 
-// truncate cuts text to MaxOutput bytes on a character boundary, keeping a
-// short extension when the text has a non-empty stem. It works in place.
+// truncate cuts text to MaxOutput bytes, keeping a short extension when the
+// text has a non-empty stem. It works in place.
+//
+// The cut falls on a character boundary that does not split what reads as one
+// character: never before a combining mark, so a base keeps its marks or goes
+// with them, and never between the two regional indicators of a flag. This is
+// a grapheme-ish rule, not full UAX #29: ZWJ and variation selectors never
+// reach it (they are removed), and Hangul jamo were composed by NFC.
 func truncate(text []byte) []byte {
 	if len(text) <= MaxOutput {
 		return text
@@ -372,9 +396,68 @@ func truncate(text []byte) []byte {
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
+	cut = clusterBoundary(text[:stemEnd], cut)
 	n := copy(text[cut:], text[stemEnd:])
 	return text[:cut+n]
 }
+
+// maxClusterMarks is the most combining marks the cut backs over. A longer run
+// is not a character anyone reads (the Stream-Safe Text Format of UAX #15 caps
+// a run at 30 non-starters), so it is cut on a character boundary instead.
+const maxClusterMarks = 30
+
+// clusterBoundary moves a cut at a character boundary of text back until it
+// splits no combining sequence and no regional-indicator pair. It never moves
+// the cut to the start of text, and it backs over at most maxClusterMarks
+// marks; in either case the character boundary stands.
+func clusterBoundary(text []byte, cut int) int {
+	if cut <= 0 || cut >= len(text) {
+		return cut
+	}
+	at := cut
+	for marks := 0; ; marks++ {
+		r, _ := utf8.DecodeRune(text[at:])
+		if !isMark(r) {
+			break
+		}
+		if marks == maxClusterMarks {
+			return cut
+		}
+		_, size := utf8.DecodeLastRune(text[:at])
+		at -= size
+		if at == 0 {
+			return cut
+		}
+	}
+	if r, _ := utf8.DecodeRune(text[at:]); isRegionalIndicator(r) {
+		// Pairs run from the start of a sequence of indicators, so the cut
+		// splits one if an odd number of them precede it.
+		before := 0
+		for i := at; i > 0; {
+			p, size := utf8.DecodeLastRune(text[:i])
+			if !isRegionalIndicator(p) {
+				break
+			}
+			before++
+			i -= size
+		}
+		if before%2 == 1 {
+			_, size := utf8.DecodeLastRune(text[:at])
+			if at-size == 0 {
+				return cut
+			}
+			at -= size
+		}
+	}
+	return at
+}
+
+// isMark reports a combining mark (general category M), which belongs to the
+// character before it.
+func isMark(r rune) bool { return r >= 0x300 && unicode.Is(unicode.M, r) }
+
+// isRegionalIndicator reports U+1F1E6-1F1FF, which pair into flags.
+func isRegionalIndicator(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
 
 // isValidSafeName is the acceptance check. It reads the result and transforms
 // nothing.
@@ -388,6 +471,9 @@ func isValidSafeName(name []byte) bool {
 		if r == '/' || r == '\\' || isRemoved(r) || isReplaced(r) {
 			return false
 		}
+	}
+	if !hasVisible(name) {
+		return false
 	}
 	first, last := name[0], name[len(name)-1]
 	if first == '.' || first == ' ' || first == '-' || last == '.' || last == ' ' {

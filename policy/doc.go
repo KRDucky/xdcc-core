@@ -100,6 +100,11 @@
 //   - Sanitisation causes collisions. "a?b" and "a*b" both become "a_b", and
 //     "CON" and "_CON" both become "_CON". A SafeName does not authorise
 //     overwriting anything.
+//   - Removal is by Unicode property, so a name that only looks blank is
+//     refused, but look-alikes stay: confusable letters from other scripts,
+//     and white space inside a name (U+3000, U+00A0), are kept. Some removed
+//     characters, U+200C and U+200D notably, are ordinary in some scripts, so
+//     removal can change or collide real names (docs/GO_PORT.md GD-11).
 //   - Percent sequences are literal. "%2F" stays text and is never decoded.
 //   - The reserved names follow Microsoft's naming documentation, plus COM0,
 //     LPT0, CONIN$ and CONOUT$ as portable caution. "COM⁴" (U+2074) is not
@@ -111,9 +116,10 @@
 //     new in Unicode 18 that Go treats as unassigned starters: U+05C8-05C9,
 //     U+1ADE-1ADF, U+1AEC-1AF0, U+10ECB-10ECF, U+10EF0-10EF9, U+1D127-1D128,
 //     U+1D250-1D252, U+1D25B-1D25C, U+1D25F and U+1D280-1D281. Next to other
-//     marks they change mark order and which compositions happen. Unlike x/text's own NFC, this package does not
-//     insert U+034F into runs of more than 30 combining marks; it applies plain
-//     Unicode NFC, as the Rust implementation did.
+//     marks they change mark order and which compositions happen.
+//   - Unlike x/text's own NFC, this package does not insert U+034F into runs
+//     of more than 30 combining marks; it applies plain Unicode NFC, as the
+//     Rust implementation did (docs/GO_PORT.md GD-9).
 //
 // # Steps
 //
@@ -125,13 +131,17 @@
 //
 //  1. normalises to NFC;
 //  2. keeps the text after the last '/' or '\';
-//  3. removes control, invisible and bidirectional-control characters;
+//  3. removes controls, line and paragraph separators, and every format
+//     (Cf), default-ignorable and variation-selector character, from the
+//     standard library's Unicode tables;
 //  4. replaces < > : " | ? * and look-alike separators with '_';
-//  5. strips leading '.', space and '-', and trailing '.' and space;
+//  5. strips leading '.', space and '-', and trailing '.' and space, and
+//     refuses a name with no character left that is not white space;
 //  6. prefixes '_' to a Windows reserved stem;
 //  7. refuses the reserved suffixes .xdccpart, .xdccmeta and .xdccmeta.tmp;
 //  8. truncates to [MaxOutput] bytes, keeping an extension of up to
-//     [MaxExtension] bytes.
+//     [MaxExtension] bytes. The cut does not split a base from its combining
+//     marks (up to 30 of them) or a regional-indicator pair.
 //
 // A result is accepted only if one more pass leaves it unchanged and a separate
 // predicate, which shares no transformation code, agrees that it is valid.

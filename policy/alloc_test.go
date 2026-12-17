@@ -105,14 +105,34 @@ func TestPolicyAllocationsStayWithinTheBound(t *testing.T) {
 	if nameBound > limit {
 		t.Fatal("bound passes the limit")
 	}
-	// The composition table is built once, on first use; build it now.
-	_, _ = policy.SafeNameFromBytes([]byte("e\u0301"))
-
+	// No warm-up: the first composing name must already obey the bound.
+	theFirstComposingNameObeysTheBound(t)
 	namesStayWithinTheBound(t)
 	refusedNamesAllocateNothingBeforeTheFirstPass(t)
 	theNetworkPolicyAllocatesNothing(t)
 	theLimiterAllocatesOnlyInItsConstructor(t)
 	limitsAllocateNothing(t)
+}
+
+// theFirstComposingNameObeysTheBound measures one run only, before anything
+// else in this test has composed a pair. The composition table used to be
+// built on first use (12 ms, about 870 KB), which a warm-up here hid; it is
+// now static data (compose_table.go), so the cold call costs what a warm one
+// does. The figure can only be noisier, never lower, than measure's.
+func theFirstComposingNameObeysTheBound(t *testing.T) {
+	input := []byte("e\u0301\u0323")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	name, err := policy.SafeNameFromBytes(input)
+	runtime.ReadMemStats(&after)
+	n := after.TotalAlloc - before.TotalAlloc
+	if err != nil || name.String() != "\u1EB9\u0301" {
+		t.Fatalf("%+q, %v", name.String(), err)
+	}
+	t.Logf("first composing name: %d bytes allocated", n)
+	if n > nameBound {
+		t.Fatalf("first composing name allocated %d bytes, bound %d", n, nameBound)
+	}
 }
 
 func namesStayWithinTheBound(t *testing.T) {

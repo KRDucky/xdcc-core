@@ -155,7 +155,9 @@ func hostileInputsStayWithinTheBound(t *testing.T) {
 	nameLen := proto.MaxMessageLen - len(head) - len(tail)
 	offer := slices.Concat(head, bytes.Repeat([]byte("n"), nameLen), tail, []byte("\r\n"))
 	manyTokens := slices.Concat(head, bytes.Repeat([]byte("a "), nameLen/2-1), []byte("a"), tail, []byte("\r\n"))
-	tags := slices.Concat([]byte("@"), bytes.Repeat([]byte("a=b;"), 2000), []byte(" "), head, []byte("f"), tail, []byte("\r\n"))
+	// The name has two bytes: Go converts a one-byte string without
+	// allocating, and decoding is detected here by its allocation.
+	tags := slices.Concat([]byte("@"), bytes.Repeat([]byte("a=b;"), 2000), []byte(" "), head, []byte("fb"), tail, []byte("\r\n"))
 	cases := []struct {
 		name    string
 		input   []byte

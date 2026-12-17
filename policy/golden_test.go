@@ -6,7 +6,8 @@ package policy_test
 //
 // tests/golden_export_policy.rs (Rust, removed in G0) ran the Rust policy API and wrote
 // testdata/golden/*.jsonl. Every line is replayed here and must give an
-// identical result, except name lines that differ only because of GD-1 below.
+// identical result, except name lines that differ only because of GD-1 or
+// GD-11 below.
 //
 // Formats (bytes are lower-case hex):
 //
@@ -56,6 +57,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/KRDucky/xdcc-core/policy"
@@ -205,7 +207,7 @@ func nameOutcome(name policy.SafeName, err error) (ok string, kind string) {
 }
 
 func TestGoldenNames(t *testing.T) {
-	var passed, skipped, skippedCut int
+	var passed, skipped, skippedCut, skipped11, skipped12 int
 	var skippedScalars = map[rune]bool{}
 	for line := range golden.Lines(t, "policy_name.jsonl") {
 		var l nameLine
@@ -276,9 +278,94 @@ func TestGoldenNames(t *testing.T) {
 			}
 			continue
 		}
+		if gd12Explains(gotOk, gotErr, wantOk, wantErr) {
+			skipped12++
+			continue
+		}
+		if gd11Applies(input, wantOk) {
+			if problem := gd11Explains(gotOk, gotErr, wantOk, wantErr); problem != "" {
+				t.Errorf("%.300s\n  GD-11: %s\n  got ok=%+q err=%q\n want ok=%+q err=%q", line, problem, gotOk, gotErr, wantOk, wantErr)
+				continue
+			}
+			skipped11++
+			continue
+		}
 		t.Errorf("%.300s\n  got ok=%+q err=%q\n want ok=%+q err=%q", line, gotOk, gotErr, wantOk, wantErr)
 	}
-	t.Logf("names: %d lines identical, %d skipped under GD-1 (%d near the length cut; scalars %U)", passed, skipped, skippedCut, keys(skippedScalars))
+	t.Logf("names: %d lines identical, %d skipped under GD-1 (%d near the length cut; scalars %U), %d under GD-11, %d under GD-12",
+		passed, skipped, skippedCut, keys(skippedScalars), skipped11, skipped12)
+}
+
+// gd11Applies reports a line that GD-11 can change: its input holds a
+// character Go removes and Rust kept, or Rust's result shows nothing visible.
+func gd11Applies(input []byte, wantOk string) bool {
+	if strings.ContainsFunc(string(input), gd11Removed) {
+		return true
+	}
+	return wantOk != "" && strings.TrimFunc(wantOk, func(r rune) bool { return unicode.Is(unicode.White_Space, r) }) == ""
+}
+
+// gd11Explains reports "" if a difference is exactly GD-11: Go's result is
+// what Go makes of Rust's result once the characters only Go removes are
+// deleted from it. So the removal, and what it exposes (a dot or space to
+// strip, a reserved stem or suffix, a composable pair, a name with nothing
+// visible), is the only difference. No allowance is made near the length cut:
+// none is needed by the vectors, so none is granted.
+func gd11Explains(gotOk, gotErr, wantOk, wantErr string) string {
+	if wantErr != "" {
+		return "Rust refused, so removing more cannot explain a difference"
+	}
+	stripped := strings.Map(func(r rune) rune {
+		if gd11Removed(r) {
+			return -1
+		}
+		return r
+	}, wantOk)
+	expectOk, expectErr := "", policy.NameEmptyAfterSanitizing.String()
+	if stripped != "" {
+		expectOk, expectErr = nameOutcome(policy.SafeNameFromBytes([]byte(stripped)))
+	}
+	if gotOk == expectOk && gotErr == expectErr {
+		return ""
+	}
+	return "not explained by the wider removal: expected ok=" + strconv.Quote(expectOk) + " err=" + expectErr
+}
+
+// gd12Explains reports whether a difference is exactly GD-12: Rust cut the
+// stem at MaxOutput on a character boundary inside a combining sequence or a
+// regional-indicator pair, and Go cut before it. So both accept, Rust's result
+// is at the length cut, and Go's is Rust's with one trailing piece of the stem
+// dropped: a base followed by at most 30 marks only, or one regional
+// indicator. The extension after the stem is the same.
+func gd12Explains(gotOk, gotErr, wantOk, wantErr string) bool {
+	if gotErr != "" || wantErr != "" || len(wantOk) <= policy.MaxOutput-8 || len(gotOk) >= len(wantOk) {
+		return false
+	}
+	p := 0
+	for p < len(gotOk) && gotOk[p] == wantOk[p] {
+		p++
+	}
+	extension := gotOk[p:]
+	if !strings.HasSuffix(wantOk, extension) || (extension != "" && extension[0] != '.') {
+		return false
+	}
+	dropped := []rune(wantOk[p : len(wantOk)-len(extension)])
+	if len(dropped) == 0 {
+		return false
+	}
+	isRI := func(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
+	if len(dropped) == 1 && isRI(dropped[0]) {
+		return true
+	}
+	if unicode.Is(unicode.M, dropped[0]) || len(dropped) > 31 {
+		return false
+	}
+	for _, r := range dropped[1:] {
+		if !unicode.Is(unicode.M, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // gd1Explains reports "" if a difference fits GD-1: both sides accept, and

@@ -3,7 +3,6 @@
 package policy
 
 import (
-	"sync"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
@@ -18,7 +17,9 @@ import (
 // make every name with a long run of marks unstable, which the Rust
 // implementation (unicode-normalization, plain NFC) accepted. So decomposition
 // data and combining classes come from x/text, and the canonical ordering and
-// composition algorithm of UAX #15 is written here.
+// composition algorithm of UAX #15 is written here. The primary composites are
+// a table generated from x/text (compose_table.go), checked by
+// TestCompositionTableMatchesXText, so no name pays to build it.
 
 const (
 	hangulSBase  = 0xAC00
@@ -77,48 +78,31 @@ func appendDecomposed(dst []rune, r rune) []rune {
 	return dst
 }
 
-var (
-	compositionOnce  sync.Once
-	compositionTable map[uint64]rune
-)
+// composition is one primary composite and the pair it composes from.
+type composition struct {
+	pair      uint64 // pairKey of the two characters
+	composite rune
+}
 
 func pairKey(a, b rune) uint64 { return uint64(a)<<21 | uint64(b) }
 
-// buildCompositions derives the primary composites from x/text's tables. A
-// composite is primary if NFC leaves it alone and it decomposes to more than
-// one character. Its pair is the NFC of all but the last character of its
-// decomposition, then that last character, and each pair is confirmed by
-// x/text's NFC before it is used.
-func buildCompositions() {
-	table := make(map[uint64]rune, 1024)
-	var buf []rune
-	for r := rune(0xC0); r <= utf8.MaxRune; r++ {
-		if (r >= 0xD800 && r <= 0xDFFF) || isHangulSyllable(r) {
-			continue
+// lookupComposition finds a pair in the generated, sorted compositions table
+// (compose_table.go) by binary search. The table is static data, so the first
+// name pays nothing that later names do not.
+func lookupComposition(key uint64) (rune, bool) {
+	lo, hi := 0, len(compositions)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if compositions[mid].pair < key {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
-		d := properties(r).Decomposition()
-		if len(d) == 0 {
-			continue
-		}
-		buf = appendDecomposed(buf[:0], r)
-		if len(buf) < 2 {
-			continue
-		}
-		self := string(r)
-		if norm.NFC.String(self) != self {
-			continue
-		}
-		last := buf[len(buf)-1]
-		first := []rune(norm.NFC.String(string(buf[:len(buf)-1])))
-		if len(first) != 1 {
-			continue
-		}
-		if norm.NFC.String(string(first[0])+string(last)) != self {
-			continue
-		}
-		table[pairKey(first[0], last)] = r
 	}
-	compositionTable = table
+	if lo < len(compositions) && compositions[lo].pair == key {
+		return compositions[lo].composite, true
+	}
+	return 0, false
 }
 
 // compose returns the primary composite of a and b, if there is one.
@@ -129,9 +113,7 @@ func compose(a, b rune) (rune, bool) {
 	if isHangulSyllable(a) && (a-hangulSBase)%hangulTCount == 0 && b > hangulTBase && b < hangulTBase+hangulTCount {
 		return a + (b - hangulTBase), true
 	}
-	compositionOnce.Do(buildCompositions)
-	r, ok := compositionTable[pairKey(a, b)]
-	return r, ok
+	return lookupComposition(pairKey(a, b))
 }
 
 // quickNFC reports text that is NFC without looking anything up: every

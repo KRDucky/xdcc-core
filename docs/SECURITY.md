@@ -162,12 +162,12 @@ Input is refused before anything is allocated if it is empty or over 512 bytes. 
 
 1. Normalise to NFC. This comes first because NFC can create ASCII: U+212A becomes `K`, and U+037E becomes `;`. Removal can also create a composable pair, which is why a later pass normalises again.
 2. Keep the text after the last `/` or `\`. A trailing separator leaves nothing, which is refused.
-3. Remove C0, DEL and C1 controls, soft hyphen, U+034F, U+061C, U+180E, U+200B to U+200F, U+2028 to U+202E, U+2060 to U+2064, U+2066 to U+2069, U+FEFF, U+FFF9 to U+FFFB, and tags U+E0000 to U+E007F.
+3. Remove C0, DEL and C1 controls, U+2028 and U+2029, every format character (general category Cf: soft hyphen, U+061C, U+180E, U+200B to U+200F, U+202A to U+202E, U+2060 to U+206F, U+FEFF, U+FFF9 to U+FFFB, tags, and the musical, shorthand and Egyptian format controls), and every other Default_Ignorable_Code_Point and variation selector (U+034F, Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, U+17B4 and U+17B5, U+180B to U+180F, U+FE00 to U+FE0F, U+E0100 to U+E01EF, and the reserved ignorable ranges up to U+E0FFF). The sets come from the Go standard library's Unicode 17 tables (`GO_PORT.md` GD-11).
 4. Replace `< > : " | ? *` with `_`, plus the look-alike separators U+2044, U+2215, U+29F8, U+FF0F, U+FF3C and U+FE68. Colon blocks NTFS alternate data streams and drive forms.
-5. Strip leading dots, spaces, and dashes. Strip trailing dots and spaces. Refuse an empty result, so `.` and `..` are refused.
+5. Strip leading dots, spaces, and dashes. Strip trailing dots and spaces. Refuse an empty result, so `.` and `..` are refused, and refuse a result with no character that is not white space (such as U+3000 or U+00A0 alone), since it would render as nothing.
 6. Prefix `_` to a reserved stem. The stem is the text before the first dot, without trailing spaces, compared ignoring ASCII case: `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹ COM² COM³`, `LPT¹ LPT² LPT³`, `CONIN$`, `CONOUT$`.
 7. Refuse names ending in `.xdccpart`, `.xdccmeta`, or `.xdccmeta.tmp`, ignoring ASCII case. The last is the temporary sidecar from `ARCHITECTURE.md` §7.9.
-8. Truncate to 200 UTF-8 bytes on a character boundary. An extension is kept if it has a non-empty stem and is at most 32 bytes, dot included. A longer one is treated as stem, so it is cut rather than preserved.
+8. Truncate to 200 UTF-8 bytes on a character boundary that splits no combining sequence of up to 30 marks and no regional-indicator (flag) pair, so a kept letter never silently loses a mark (`GO_PORT.md` GD-12). An extension is kept if it has a non-empty stem and is at most 32 bytes, dot included. A longer one is treated as stem, so it is cut rather than preserved.
 
 A result is accepted only if a further pass leaves it unchanged, and a separate predicate that shares no transformation code agrees it is valid. So sanitising an accepted name changes nothing, and truncation cannot leave a reserved name or suffix: if a pass exposes one, a later pass fixes or refuses it. If the passes do not settle, the name is refused.
 
@@ -177,7 +177,7 @@ This corrects the earlier order, which applied NFC last. That let normalisation 
 
 **Historical Windows measurements.** M2 measured device-name handling on hosted Server 2022 and Server 2025: the only non-ASCII device names were `COM` and `LPT` followed by `¹`, `²` or `³`, and variants such as `conın$` were ordinary files, so comparing stems ignoring ASCII case only was correct on those builds. `M2_REPORT.md` holds the evidence. Windows and macOS are now unsupported, and the Windows-only probe was removed from the test suite. The reserved-name rules stay unchanged, because a downloaded file can still reach Windows consumers through shares, archives, or removable media (T20).
 
-**Accepted risk.** Invisible characters outside the list, such as Hangul fillers and variation selectors, are kept. Some removals, notably U+200C and U+200D, are ordinary in some scripts, so they can change or collide real names (Q11).
+**Accepted risk.** No invisible character is kept, and a name that would render as nothing is refused, but white space inside a name and confusable letters from other scripts are kept, so two names can still look alike. Some removals, notably U+200C, U+200D and the variation selectors, are ordinary in some scripts or emoji, so they can change or collide real names (Q11).
 
 Percent sequences are not decoded, so `%2F` stays literal and cannot become a separator. KVIrc treats it as a separator. Decoding is the behaviour that creates risk, and leaving it as text is safe.
 

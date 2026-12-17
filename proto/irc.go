@@ -2,7 +2,10 @@
 
 package proto
 
-import "iter"
+import (
+	"bytes"
+	"iter"
+)
 
 // IRCErrorKind says why a line is not a message.
 type IRCErrorKind uint8
@@ -100,7 +103,7 @@ func (t *Tags) Next() (Tag, bool) {
 	for t.more {
 		rest := t.rest
 		var tag []byte
-		if at := indexByte(rest, ';'); at >= 0 {
+		if at := bytes.IndexByte(rest, ';'); at >= 0 {
 			tag, t.rest = rest[:at], rest[at+1:]
 		} else {
 			tag, t.rest, t.more = rest, nil, false
@@ -108,7 +111,7 @@ func (t *Tags) Next() (Tag, bool) {
 		if len(tag) == 0 {
 			continue
 		}
-		if at := indexByte(tag, '='); at >= 0 {
+		if at := bytes.IndexByte(tag, '='); at >= 0 {
 			return Tag{Key: tag[:at], Value: tag[at+1:], HasValue: true}, true
 		}
 		return Tag{Key: tag}, true
@@ -159,7 +162,7 @@ func ParseIRCMessage(line []byte) (IRCMessage, error) {
 	message := line
 	if len(line) > 0 && line[0] == '@' {
 		afterAt := line[1:]
-		space := indexByte(afterAt, ' ')
+		space := bytes.IndexByte(afterAt, ' ')
 		if space < 0 {
 			if len(line) > MaxTagSectionLen {
 				return IRCMessage{}, ircError(IRCTagsTooLong)
@@ -243,15 +246,6 @@ func (m *IRCMessage) Param(i int) []byte {
 // compare with a truncation threshold.
 func (m *IRCMessage) MessageLen() int { return m.messageLen }
 
-func indexByte(b []byte, c byte) int {
-	for i, x := range b {
-		if x == c {
-			return i
-		}
-	}
-	return -1
-}
-
 func skipSpaces(b []byte) []byte {
 	i := 0
 	for i < len(b) && b[i] == ' ' {
@@ -261,7 +255,7 @@ func skipSpaces(b []byte) []byte {
 }
 
 func splitWord(b []byte) ([]byte, []byte) {
-	end := indexByte(b, ' ')
+	end := bytes.IndexByte(b, ' ')
 	if end < 0 {
 		end = len(b)
 	}

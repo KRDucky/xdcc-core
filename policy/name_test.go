@@ -149,8 +149,16 @@ func TestControlsAndInvisiblesAreRemoved(t *testing.T) {
 			t.Errorf("%X: %q", c, got)
 		}
 	}
+	// Format, default-ignorable and variation-selector characters beyond the
+	// original list are removed too (GO_PORT.md GD-11).
+	for _, c := range []rune{0x115F, 0x1160, 0x17B4, 0x180B, 0x2065, 0x206A, 0x206F, 0x3164, 0xFE0F, 0xFFA0, 0xFFF8,
+		0x1BCA0, 0x1D173, 0xE0080, 0xE0100, 0xE01EF} {
+		if got := clean(t, "a"+string(c)+"b"); got != "ab" {
+			t.Errorf("%X: %q", c, got)
+		}
+	}
 	// Neighbours of the ranges stay.
-	for _, c := range []rune{0xAE, 0x34E, 0x2010, 0x200A, 0x2065, 0x206A, 0xFFF8, 0xFFFC, 0xE0080} {
+	for _, c := range []rune{0xAE, 0x34E, 0x2010, 0x200A, 0x2070, 0xFFFC, 0xE1000} {
 		want := "a" + string(c) + "b"
 		if got := clean(t, want); got != want {
 			t.Errorf("%X: %q", c, got)
@@ -366,6 +374,20 @@ func TestResultsAreValidAndSanitisingThemAgainChangesNothing(t *testing.T) {
 	}
 }
 
+func TestANameWithNothingVisibleIsRefused(t *testing.T) {
+	for _, in := range []string{"\u3164", "\u115F\u1160", "\u00A0", "\u3000", "\u2003\uFE0F", "a\u3164/\u3000 \u00A0", "\uFFA0.\u3000"} {
+		if _, err := SafeNameFromBytes([]byte(in)); err != (NameRefusal{NameEmptyAfterSanitizing}) {
+			t.Errorf("%+q: %v", in, err)
+		}
+	}
+	// White space next to a visible character is kept.
+	for _, in := range []string{"a\u3000b", "\u00A0x", "x\u2003"} {
+		if got := clean(t, in); got != in {
+			t.Errorf("%+q: %+q", in, got)
+		}
+	}
+}
+
 func TestCollisionsAreReal(t *testing.T) {
 	for _, pair := range [][2]string{{"a?b", "a*b"}, {"CON", "_CON"}, {"../x", "x"}} {
 		if clean(t, pair[0]) != clean(t, pair[1]) {
@@ -375,7 +397,7 @@ func TestCollisionsAreReal(t *testing.T) {
 }
 
 func TestTheValidityPredicateRejectsEachFailure(t *testing.T) {
-	for _, bad := range []string{"", "a/b", "a\\b", "a\x00", "a<", "a:b", ".a", " a", "-a", "a.", "a ", "CON", "con.txt", "a.xdccpart", "e\u0301", "\u200B", strings.Repeat("a", MaxOutput+1)} {
+	for _, bad := range []string{"", "a/b", "a\\b", "a\x00", "a<", "a:b", ".a", " a", "-a", "a.", "a ", "CON", "con.txt", "a.xdccpart", "e\u0301", "\u200B", "\u3164", "\u3000", "a\uFE0F", "\u00A0\u2003", strings.Repeat("a", MaxOutput+1)} {
 		if isValidSafeName([]byte(bad)) {
 			t.Errorf("%q accepted", bad)
 		}
@@ -423,5 +445,33 @@ func TestLongMarkRunsAreNotStreamSafeSegmented(t *testing.T) {
 	}
 	if !norm.NFC.IsNormalString(got[:20]) {
 		t.Fatal("prefix is not NFC")
+	}
+}
+
+func TestTruncationKeepsCombiningSequencesAndFlagsWhole(t *testing.T) {
+	a := func(n int) string { return strings.Repeat("a", n) }
+	de, fr := "\U0001F1E9\U0001F1EA", "\U0001F1EB\U0001F1F7"
+	marks := func(n int) string { return strings.Repeat("́", n) }
+	cases := []struct{ label, in, want string }{
+		// U+0302 would be cut off, turning e-acute-circumflex into e-acute.
+		{"mark at the cut", a(197) + "é̂zzzz", a(197)},
+		{"mark at the cut, extension kept", a(193) + "é̂zzzzzz.txt", a(193) + ".txt"},
+		{"flag split by the cut", a(196) + de + "z", a(196)},
+		{"second flag split", a(188) + de + fr + "z", a(188) + de},
+		{"flags end at the cut", a(184) + de + fr + "z", a(184) + de + fr},
+		{"base ends at the cut", a(198) + "é̂", a(198)},
+		// A run of more marks than anyone reads is cut on a character
+		// boundary, as before.
+		{"over-long mark run", a(100) + "b" + marks(60), a(100) + "b" + marks(49)},
+		{"nothing before the cluster", "b" + marks(120), "b" + marks(99)},
+	}
+	for _, c := range cases {
+		got := clean(t, c.in)
+		if got != c.want {
+			t.Errorf("%s: got %d bytes %+q, want %d bytes", c.label, len(got), got[max(0, len(got)-12):], len(c.want))
+		}
+		if !isValidSafeName([]byte(got)) || clean(t, got) != got {
+			t.Errorf("%s: result not stable", c.label)
+		}
 	}
 }

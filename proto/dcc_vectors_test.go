@@ -277,7 +277,15 @@ func TestValidationOrderDecidesTheReportedError(t *testing.T) {
 func TestAddressesAreParsedAsUntrustedLiterals(t *testing.T) {
 	accepted(t, "f 4294967295 5 1", std("f", "255.255.255.255", 5, 1))
 	accepted(t, "f 16777216 5 1", std("f", "1.0.0.0", 5, 1))
-	accepted(t, "f ::ffff:8.8.8.8 5 1", std("f", "::ffff:8.8.8.8", 5, 1))
+	// An IPv4-mapped literal is the IPv4 address it maps (GO_PORT.md GD-13),
+	// so it gets the same 0.0.0.0/8 checks.
+	accepted(t, "f ::ffff:8.8.8.8 5 1", std("f", "8.8.8.8", 5, 1))
+	accepted(t, "f ::FFFF:808:808 5 1", std("f", "8.8.8.8", 5, 1))
+	refused(t, "f ::ffff:0.0.19.136 5000 100", proto.DCCParseImplausibleAddress)
+	accepted(t, "f ::ffff:0.0.0.199 0 100 77", pas("f", "", 100, "77"))
+	accepted(t, "f ::ffff:1.2.3.4 0 100 77", pas("f", "1.2.3.4", 100, "77"))
+	// Other IPv6 stays IPv6, including the deprecated IPv4-compatible form.
+	accepted(t, "f ::8.8.8.8 5 1", std("f", "::8.8.8.8", 5, 1))
 	// Private and loopback claims parse. Refusing them is the policy layer's job.
 	accepted(t, "f 2130706433 5 1", std("f", "127.0.0.1", 5, 1))
 	refused(t, "f 16777215 5 1", proto.DCCParseImplausibleAddress)

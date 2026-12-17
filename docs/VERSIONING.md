@@ -144,3 +144,84 @@ data format belongs to that version.
 - A published tag is never moved or deleted. A bad release is followed by a
   new patch release, and Go's `retract` directive in `go.mod` where it must not
   be used.
+
+## Pre-v1 API cleanup (needs owner approval)
+
+Proposed on 2026-12-17 from the proto and policy review (findings F3, F8 and
+F9). None of this is done: each item changes the frozen `v0.1.0-rc.1` API
+and fails `apidiff`, so it needs the owner's approval. After `v1.0.0` each
+would need a `/v2` module, which is why it is raised now.
+
+### 1. Value error types with `Is` by kind (P6, F3)
+
+**Change.** `IRCError`, `CTCPError`, `CTCPEncodeError`, `DCCParseError`,
+`DCCEncodeError`, `NameError` and `OutboundError` get value receivers, and
+the functions return them as values, as `policy` already does with
+`NameRefusal`, `NetRefusal` and `RateConfigError`. Each gains
+`Is(target error) bool` that matches a value of the same type and kind, so
+`errors.Is(err, proto.DCCParseError{Kind: proto.DCCParseBadPort})` works
+(P6). The package-level arrays of shared error values go away.
+
+**Why.** Today a refusal returns a pointer into a package array, and
+callers are told to use `errors.As` with a `*T` target. A caller that writes
+through that pointer changes the error every later caller sees: the review
+set `Kind` on a `ForbiddenByte` error, and the next `ParseIRCMessage("x\ny")`
+reported "invalid command". One-byte value errors box without allocating,
+so the zero-allocation refusals stay (`OutboundError` with `Len` and `Limit`
+is 24 bytes; boxing it allocates, as `TooLong` does today).
+
+**Breaks.** `errors.As(err, &e)` with `var e *proto.DCCParseError` stops
+matching; the target becomes `var e proto.DCCParseError`. Method sets
+change from `*T` to `T` (compatible for calls, incompatible for apidiff).
+
+**Migration.** In this repository only `proto`'s own external tests use a
+pointer target (5 declarations in `proto/alloc_test.go` and
+`proto/dcc_vectors_test.go`); the root package, `link` and `tools` do not.
+The godoc sentences "Use errors.As with a *T target" and two signature
+comments in `docs/ARCHITECTURE.md` change. Curator does not import xdcc-core yet (its
+`docs/DESIGN.md` still names goirc), so it has nothing to migrate; it should
+integrate after this lands.
+
+### 2. `Token` methods on values (F8)
+
+**Change.** `Token.IsZero`, `Token.Bytes` and `Token.String` take `Token`,
+not `*Token`, as `WireName`, `BotNick` and `OutboundLine` do.
+
+**Why.** With pointer receivers `fmt.Printf("%v", tok)` prints the raw
+65-byte struct instead of `Token(77)`, and so does `%v` of an
+`OfferEndpoint`; and `f().Token.Bytes()` on a non-addressable value does not
+compile. A Token is 65 bytes, so a copy is cheap.
+
+**Breaks.** apidiff reports the receiver change. Every existing call still
+compiles, because a value receiver's method set is part of the pointer's;
+only code that names a method expression such as `(*proto.Token).Bytes`
+breaks. No code in this repository or in Curator does.
+
+### 3. Trim the exported surface (P8, F9)
+
+P8 was deferred until `link/ircclient` existed; it does now. These exported
+names are used by no library code outside their package (root, `link`,
+`internal`; checked by grep on 2026-12-17):
+
+| Package | Identifier | Used by | Proposal |
+|---|---|---|---|
+| proto | `EncodeCTCP` | nothing outside proto | unexport; `DCCMessage.Encode` and `EncodePassiveReply` cover every CTCP this library sends |
+| proto | `LineBudgetForSource`, `LineBudgetReserving`, `LineBudgetDefaultReserved` | nothing outside proto | unexport; `DefaultLineBudget` is the only budget used. Keep if a host should size lines to its known prefix |
+| proto | `IRCMessage.Tags`, `Tags`, `Tag`, `Tags.Next`, `Tags.All` | nothing outside proto | unexport, or keep as the one tag API a host would want; nothing in the library reads tags |
+| proto | `LineContext.WithThreshold`, `DefaultTruncationThreshold` | nothing outside proto | unexport; the threshold is fixed in practice |
+| proto | `MaxParams`, `MaxTokenLen`, `BotNickMaxLen` | nothing outside proto | unexport, or keep as documentation of limits |
+| proto | `NewOutboundLine` | `tools/interop` and tests only | move behind `internal/` or keep; hosts send through the client |
+| policy | `FilenameInputLen`, `InboundLineLen` | nothing | drop; they are second names for `policy.MaxInput` and `proto.MaxLineLen` |
+
+Most `*ErrorKind` constants are used only by tests outside `proto`, but they
+are what a host matches on (with item 1, through `errors.Is`), so they stay.
+`ParseCTCP`, `LineContext` and `LineFramer` are unused outside `proto` by the
+library too, but they are the parser's own building blocks a host would use
+without the client; the proposal keeps them.
+
+**Breaks.** Each removal is incompatible. Moving to `internal/proto` would
+also hide the identifiers from `tools/`, which would need an
+`internal` import path or its own copy.
+
+**Migration.** None in this repository beyond `tools/interop` (one use of
+`NewOutboundLine`) and tests; none in Curator.
