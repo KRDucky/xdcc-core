@@ -596,6 +596,8 @@ func (cn *conn) line(raw []byte) error {
 		cn.joined(p(1))
 	case "403", "405", "471", "473", "474", "475", "476", "477", "489":
 		cn.joinRefused(p(1))
+	case "470": // ERR_LINKCHANNEL: forwarded, as Solanum does from #a to ##a
+		cn.joinForwarded(p(1), p(2))
 	case "731": // RPL_MONOFFLINE
 		cn.monitorOffline(p(m.NumParams() - 1))
 	case "KICK":
@@ -940,6 +942,19 @@ func (cn *conn) joinRefused(name string) {
 	key := cn.fold(name)
 	if cn.pending[key] {
 		cn.c.log().Warn("ircclient: join refused", "channel", sanitize(name))
+	}
+	delete(cn.pending, key)
+	cn.maybeReady()
+}
+
+// joinForwarded handles a join the server forwarded to another channel.
+// The configured channel is answered; the client is now in the other one,
+// which it neither tracks nor rejoins, and whose lines reach the library
+// like any other.
+func (cn *conn) joinForwarded(name, to string) {
+	key := cn.fold(name)
+	if cn.pending[key] {
+		cn.c.log().Info("ircclient: join forwarded", "channel", sanitize(name), "to", sanitize(to))
 	}
 	delete(cn.pending, key)
 	cn.maybeReady()

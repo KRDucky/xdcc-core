@@ -147,6 +147,27 @@ func TestCaseMappingChange(t *testing.T) {
 	fc.expect("JOIN #Foo[1]")
 }
 
+// A join forwarded to another channel (470) counts as answered, so Ready
+// does not wait for Timeouts.Join (review finding L12).
+func TestJoinForwarded(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.Channels = []Channel{{Name: "#a"}, {Name: "#b"}}
+	h := start(t, cfg)
+	fc := srv.accept()
+	fc.handshake("me", "")
+	fc.expect("JOIN #a")
+	fc.expect("JOIN #b")
+	fc.send(":irc.test 470 me #a ##a :Forwarding to another channel")
+	fc.send(":me!u@h JOIN ##a")
+	fc.send(":me!u@h JOIN #b")
+	start := time.Now()
+	h.ready()
+	if d := time.Since(start); d > waitFor/2 {
+		t.Fatalf("ready after %v", d)
+	}
+}
+
 // Joins and the end of the MOTD are each bounded: a server that answers
 // neither still gets EventReady after Timeouts.Join each.
 func TestJoinTimeout(t *testing.T) {

@@ -63,8 +63,10 @@ type Config struct {
 	SASL SASLConfig
 
 	// Channels are joined after each registration. [link.EventReady] is
-	// delivered once each has been joined or refused, or after
-	// Timeouts.Join.
+	// delivered once each has been joined, refused or forwarded, or after
+	// Timeouts.Join. A channel the server forwards elsewhere (470, as from
+	// #a to ##a) counts as answered: the client stays where the server put
+	// it, but does not track that channel or rejoin it after a KICK.
 	Channels []Channel
 	// RejoinOnKick joins a configured channel again, Timeouts.Rejoin after
 	// a KICK of the client.
