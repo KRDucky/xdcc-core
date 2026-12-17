@@ -147,11 +147,11 @@ func NewToken(field []byte) (Token, error) {
 }
 
 // IsZero reports whether t is the invalid zero value.
-func (t *Token) IsZero() bool { return t.n == 0 }
+func (t Token) IsZero() bool { return t.n == 0 }
 
 // Bytes returns a copy of the token, for echoing verbatim, or nil for the zero
 // value. Changing the copy does not change t.
-func (t *Token) Bytes() []byte {
+func (t Token) Bytes() []byte {
 	if t.n == 0 {
 		return nil
 	}
@@ -159,7 +159,7 @@ func (t *Token) Bytes() []byte {
 }
 
 // String renders the token with non-printable bytes escaped, for logs.
-func (t *Token) String() string { return "Token(" + escapeASCII(t.bytes[:t.n]) + ")" }
+func (t Token) String() string { return "Token(" + escapeASCII(t.bytes[:t.n]) + ")" }
 
 // EndpointKind says where an offer says the data is.
 type EndpointKind uint8

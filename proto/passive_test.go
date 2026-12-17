@@ -4,6 +4,7 @@ package proto
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 )
@@ -78,5 +79,18 @@ func TestMappedAddressesAreEncodedAsIPv4(t *testing.T) {
 	m, err := ParseDCC(c, ReplyTailNone)
 	if err != nil || m.Offer.Endpoint.Addr != netip.MustParseAddr("8.8.8.8") {
 		t.Fatalf("%v, %v", m.Offer.Endpoint.Addr, err)
+	}
+}
+
+// Token's methods take a value, so %v prints the token, not its 65-byte
+// struct, and a method can be called on a value that is not addressable.
+func TestTokenMethodsTakeAValue(t *testing.T) {
+	tok, _ := NewToken([]byte("77"))
+	if got := fmt.Sprintf("%v", tok); got != "Token(77)" {
+		t.Errorf("%%v of a Token: %q", got)
+	}
+	endpoint := func() OfferEndpoint { return OfferEndpoint{Kind: EndpointPassive, Token: tok} }
+	if got := string(endpoint().Token.Bytes()); got != "77" || endpoint().Token.IsZero() {
+		t.Errorf("Bytes of a returned Token: %q", got)
 	}
 }
