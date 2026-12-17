@@ -202,9 +202,9 @@ func maximumBudgetsStayWithinTheBound(t *testing.T) {
 }
 
 func outboundErr(err error) proto.OutboundError {
-	var e *proto.OutboundError
+	var e proto.OutboundError
 	if errors.As(err, &e) {
-		return *e
+		return e
 	}
 	return proto.OutboundError{Kind: 255}
 }
@@ -250,8 +250,8 @@ func oversizedOutboundValuesAreRefusedBeforeAllocating(t *testing.T) {
 				_, nickErr = proto.ParseBotNick(plain)
 				_, nameErr = proto.NewWireName(plain)
 			})
-			var ce *proto.CTCPEncodeError
-			var ne *proto.NameError
+			var ce proto.CTCPEncodeError
+			var ne proto.NameError
 			if outboundErr(lineErr).Kind != proto.OutboundTooLong ||
 				!errors.As(tagErr, &ce) || ce.Kind != proto.CTCPEncodeTooLong ||
 				outboundErr(nickErr).Kind != proto.OutboundBadNick ||

@@ -33,13 +33,13 @@ func checkTexts[K ~uint8](t *testing.T, name string, defined int, text func(K) s
 }
 
 func TestDisplayTexts(t *testing.T) {
-	checkTexts(t, "CtcpErrorKind", 4, func(k CTCPErrorKind) string { return (&CTCPError{Kind: k}).Error() })
-	checkTexts(t, "CtcpEncodeErrorKind", 3, func(k CTCPEncodeErrorKind) string { return (&CTCPEncodeError{Kind: k}).Error() })
-	checkTexts(t, "DccParseErrorKind", 13, func(k DCCParseErrorKind) string { return (&DCCParseError{Kind: k}).Error() })
-	checkTexts(t, "DccEncodeErrorKind", 6, func(k DCCEncodeErrorKind) string { return (&DCCEncodeError{Kind: k}).Error() })
-	checkTexts(t, "IrcErrorKind", 6, func(k IRCErrorKind) string { return (&IRCError{Kind: k}).Error() })
-	checkTexts(t, "OutboundErrorKind", 5, func(k OutboundErrorKind) string { return (&OutboundError{Kind: k}).Error() })
-	checkTexts(t, "NameErrorKind", 5, func(k NameErrorKind) string { return (&NameError{Kind: k}).Error() })
+	checkTexts(t, "CtcpErrorKind", 4, func(k CTCPErrorKind) string { return (CTCPError{Kind: k}).Error() })
+	checkTexts(t, "CtcpEncodeErrorKind", 3, func(k CTCPEncodeErrorKind) string { return (CTCPEncodeError{Kind: k}).Error() })
+	checkTexts(t, "DccParseErrorKind", 13, func(k DCCParseErrorKind) string { return (DCCParseError{Kind: k}).Error() })
+	checkTexts(t, "DccEncodeErrorKind", 6, func(k DCCEncodeErrorKind) string { return (DCCEncodeError{Kind: k}).Error() })
+	checkTexts(t, "IrcErrorKind", 6, func(k IRCErrorKind) string { return (IRCError{Kind: k}).Error() })
+	checkTexts(t, "OutboundErrorKind", 5, func(k OutboundErrorKind) string { return (OutboundError{Kind: k}).Error() })
+	checkTexts(t, "NameErrorKind", 5, func(k NameErrorKind) string { return (NameError{Kind: k}).Error() })
 	checkTexts(t, "EndpointKind", 2, EndpointKind.String)
 	checkTexts(t, "ReplyTailKind", 3, ReplyTailKind.String)
 	checkTexts(t, "DccMessageKind", 4, DCCMessageKind.String)

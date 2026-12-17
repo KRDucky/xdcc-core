@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KRDucky/xdcc-core/internal/machine"
+	"github.com/KRDucky/xdcc-core/internal/rawline"
 	"github.com/KRDucky/xdcc-core/internal/sim"
 	"github.com/KRDucky/xdcc-core/internal/store"
 	"github.com/KRDucky/xdcc-core/link"
@@ -135,7 +136,7 @@ func TestBotGatesDoNotAccumulate(t *testing.T) {
 // waitSession waits until the session answers a line request with want, so
 // a link event delivered before has been processed.
 func waitSession(t *testing.T, c *Client, want error) {
-	probe, err := proto.NewOutboundLine([]byte("PING :probe"), proto.DefaultLineBudget())
+	probe, err := rawline.New[proto.OutboundLine]([]byte("PING :probe"), proto.DefaultLineBudget())
 	if err != nil {
 		t.Error(err)
 		return

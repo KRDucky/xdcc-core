@@ -8,9 +8,9 @@ import "bytes"
 
 const ctcpDelimiter = 0x01
 
-// DefaultTruncationThreshold is the line length treated as possibly cut by a
+// defaultTruncationThreshold is the line length treated as possibly cut by a
 // server, without CRLF.
-const DefaultTruncationThreshold = 480
+const defaultTruncationThreshold = 480
 
 // LineContext records how long the carrying line was.
 //
@@ -25,16 +25,16 @@ type LineContext struct {
 }
 
 // NewLineContext uses messageLen bytes outside the tag section, without CRLF,
-// and DefaultTruncationThreshold. A negative length counts as 0.
+// and a truncation threshold of 480 bytes. A negative length counts as 0.
 func NewLineContext(messageLen int) LineContext {
-	return LineContext{messageLen: max(messageLen, 0), threshold: DefaultTruncationThreshold}
+	return LineContext{messageLen: max(messageLen, 0), threshold: defaultTruncationThreshold}
 }
 
 // LineContextOf reads the length from a parsed message.
 func LineContextOf(m *IRCMessage) LineContext { return NewLineContext(m.MessageLen()) }
 
-// WithThreshold replaces the threshold. A negative threshold counts as 0.
-func (c LineContext) WithThreshold(threshold int) LineContext {
+// withThreshold replaces the threshold. A negative threshold counts as 0.
+func (c LineContext) withThreshold(threshold int) LineContext {
 	c.threshold = max(threshold, 0)
 	return c
 }
@@ -72,15 +72,16 @@ func (k CTCPErrorKind) String() string {
 	}
 }
 
-// CTCPError reports why a message body is not usable CTCP. Use errors.As with
-// a *CTCPError target. Returned errors are shared values and must not be
-// modified.
+// CTCPError reports why a message body is not usable CTCP. It is returned as a
+// value: match a kind with errors.Is(err, CTCPError{Kind: k}), or read it
+// with errors.As and a CTCPError target. It is one byte, so returning it
+// allocates nothing.
 type CTCPError struct {
 	Kind CTCPErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *CTCPError) Error() string {
+func (e CTCPError) Error() string {
 	switch e.Kind {
 	case CTCPNotCTCP:
 		return "not a CTCP message"
@@ -95,9 +96,14 @@ func (e *CTCPError) Error() string {
 	}
 }
 
-var ctcpErrors = [...]CTCPError{{CTCPNotCTCP}, {CTCPEmptyTag}, {CTCPForbiddenByte}, {CTCPTooLong}}
+func ctcpError(k CTCPErrorKind) error { return CTCPError{Kind: k} }
 
-func ctcpError(k CTCPErrorKind) error { return &ctcpErrors[k] }
+// Is reports whether target is a CTCPError of the same Kind, so that
+// errors.Is(err, CTCPError{Kind: k}) matches by kind.
+func (e CTCPError) Is(target error) bool {
+	t, ok := target.(CTCPError)
+	return ok && t.Kind == e.Kind
+}
 
 // CTCP is one CTCP message.
 //
@@ -127,7 +133,7 @@ func (c CTCP) NearLimit() bool { return c.nearLimit }
 //
 // The body ends at the next 0x01 or at the end of the message, and anything
 // after that delimiter is ignored. Low-level and CTCP-level quoting are not
-// applied. Errors are *CTCPError.
+// applied. Errors are CTCPError values.
 func ParseCTCP(body []byte, line LineContext) (CTCP, error) {
 	if len(body) == 0 || body[0] != ctcpDelimiter {
 		return CTCP{}, ctcpError(CTCPNotCTCP)
@@ -182,15 +188,16 @@ func (k CTCPEncodeErrorKind) String() string {
 	}
 }
 
-// CTCPEncodeError reports why a CTCP body cannot be built. Use errors.As with
-// a *CTCPEncodeError target. Returned errors are shared values and must not
-// be modified.
+// CTCPEncodeError reports why a CTCP body cannot be built. It is returned as
+// a value: match a kind with errors.Is(err, CTCPEncodeError{Kind: k}), or read
+// it with errors.As and a CTCPEncodeError target. It is one byte, so returning
+// it allocates nothing.
 type CTCPEncodeError struct {
 	Kind CTCPEncodeErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *CTCPEncodeError) Error() string {
+func (e CTCPEncodeError) Error() string {
 	switch e.Kind {
 	case CTCPEncodeBadTag:
 		return "invalid CTCP tag"
@@ -203,18 +210,23 @@ func (e *CTCPEncodeError) Error() string {
 	}
 }
 
-var ctcpEncodeErrors = [...]CTCPEncodeError{{CTCPEncodeBadTag}, {CTCPEncodeForbiddenByte}, {CTCPEncodeTooLong}}
+func ctcpEncodeError(k CTCPEncodeErrorKind) error { return CTCPEncodeError{Kind: k} }
 
-func ctcpEncodeError(k CTCPEncodeErrorKind) error { return &ctcpEncodeErrors[k] }
+// Is reports whether target is a CTCPEncodeError of the same Kind, so that
+// errors.Is(err, CTCPEncodeError{Kind: k}) matches by kind.
+func (e CTCPEncodeError) Is(target error) bool {
+	t, ok := target.(CTCPEncodeError)
+	return ok && t.Kind == e.Kind
+}
 
 func ctcpForbidden(b byte) bool {
 	return b == ctcpDelimiter || b == '\r' || b == '\n' || b == 0
 }
 
-// EncodeCTCP builds 0x01 tag [SPACE args] 0x01, always with the closing
+// encodeCTCP builds 0x01 tag [SPACE args] 0x01, always with the closing
 // delimiter. It returns a new slice, and allocates nothing for a refused
-// value. Errors are *CTCPEncodeError.
-func EncodeCTCP(tag, args []byte) ([]byte, error) {
+// value. Errors are CTCPEncodeError values.
+func encodeCTCP(tag, args []byte) ([]byte, error) {
 	if len(tag) == 0 || bytes.IndexByte(tag, ' ') >= 0 {
 		return nil, ctcpEncodeError(CTCPEncodeBadTag)
 	}
@@ -298,7 +310,7 @@ func (c *InboundCTCP) MayCarryDCCOffer(ownNick []byte, mapping CaseMapping) bool
 //
 // ok is false for any other command, for a message without exactly a target
 // and a body, or for plain text, including text with an embedded 0x01. When ok
-// is true, err is nil or a *CTCPError for a body that starts like CTCP but is
+// is true, err is nil or a CTCPError for a body that starts like CTCP but is
 // not usable.
 func ExtractCTCP(m *IRCMessage) (c InboundCTCP, ok bool, err error) {
 	var carrier CTCPCarrier
@@ -315,7 +327,7 @@ func ExtractCTCP(m *IRCMessage) (c InboundCTCP, ok bool, err error) {
 	}
 	parsed, perr := ParseCTCP(m.Param(1), LineContextOf(m))
 	if perr != nil {
-		if e, isCtcp := perr.(*CTCPError); isCtcp && e.Kind == CTCPNotCTCP {
+		if e, isCtcp := perr.(CTCPError); isCtcp && e.Kind == CTCPNotCTCP {
 			return InboundCTCP{}, false, nil
 		}
 		return InboundCTCP{}, true, perr

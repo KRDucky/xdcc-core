@@ -103,7 +103,7 @@ func gMsgFields(m *DCCMessage) string {
 func gEncoded(m *DCCMessage) string {
 	body, err := m.Encode()
 	if err != nil {
-		return gErr(err.(*DCCEncodeError).Kind)
+		return gErr(err.(DCCEncodeError).Kind)
 	}
 	return gHex(body)
 }
@@ -111,7 +111,7 @@ func gEncoded(m *DCCMessage) string {
 func gDcc(c CTCP, pending ReplyTailKind) string {
 	m, err := ParseDCC(c, pending)
 	if err != nil {
-		return gErr(err.(*DCCParseError).Kind)
+		return gErr(err.(DCCParseError).Kind)
 	}
 	return "{" + gMsgFields(&m) + `,"enc":` + gEncoded(&m) + "}"
 }
@@ -127,7 +127,7 @@ func gDccAll(c CTCP) string {
 }
 
 func gOutErr(err error) string {
-	e := err.(*OutboundError)
+	e := err.(OutboundError)
 	if e.Kind == OutboundTooLong {
 		return fmt.Sprintf(`{"err":"TooLong","len":%d,"limit":%d}`, e.Len, e.Limit)
 	}
@@ -149,10 +149,10 @@ var (
 func gIrc(line []byte) string {
 	m, err := ParseIRCMessage(line)
 	if err != nil {
-		return gErr(err.(*IRCError).Kind)
+		return gErr(err.(IRCError).Kind)
 	}
 	var tags []string
-	it := m.Tags()
+	it := m.tagList()
 	for tag, ok := it.Next(); ok; tag, ok = it.Next() {
 		tags = append(tags, "["+gHex(tag.Key)+","+gOptHex(tag.Value, tag.HasValue)+"]")
 	}
@@ -165,7 +165,7 @@ func gIrc(line []byte) string {
 	switch {
 	case !ok:
 	case cerr != nil:
-		inbound = gErr(cerr.(*CTCPError).Kind)
+		inbound = gErr(cerr.(CTCPError).Kind)
 	default:
 		var offer []string
 		for _, nick := range gNicks {
@@ -209,17 +209,17 @@ func gFramer(chunks [][]byte) string {
 }
 
 func gCtcpParse(body []byte, n, thr int) string {
-	c, err := ParseCTCP(body, NewLineContext(n).WithThreshold(thr))
+	c, err := ParseCTCP(body, NewLineContext(n).withThreshold(thr))
 	if err != nil {
-		return gErr(err.(*CTCPError).Kind)
+		return gErr(err.(CTCPError).Kind)
 	}
 	return gCtcp(c)
 }
 
 func gCtcpEncode(tag, args []byte) string {
-	body, err := EncodeCTCP(tag, args)
+	body, err := encodeCTCP(tag, args)
 	if err != nil {
-		return gErr(err.(*CTCPEncodeError).Kind)
+		return gErr(err.(CTCPEncodeError).Kind)
 	}
 	return gHex(body)
 }
@@ -227,13 +227,13 @@ func gCtcpEncode(tag, args []byte) string {
 // gCtcpFuzz is everything the ctcp fuzz target calls, on one input.
 func gCtcpFuzz(data []byte) string {
 	selector, body := int(data[0]), data[1:]
-	parse := gCtcpParse(body, selector*4, DefaultTruncationThreshold)
-	budget := LineBudgetReserving(selector * 3)
-	line := gLine(NewOutboundLine(body, budget))
+	parse := gCtcpParse(body, selector*4, defaultTruncationThreshold)
+	budget := lineBudgetReserving(selector * 3)
+	line := gLine(newOutboundLine(body, budget))
 	enc := gCtcpEncode([]byte("X"), body)
 	name := ""
 	if w, err := NewWireName(body); err != nil {
-		name = gErr(err.(*NameError).Kind)
+		name = gErr(err.(NameError).Kind)
 	} else {
 		name = gHex(w.Bytes())
 	}
@@ -252,7 +252,7 @@ func gCtcpFuzz(data []byte) string {
 func gDccParse(body []byte, n int) string {
 	c, err := ParseCTCP(body, NewLineContext(n))
 	if err != nil {
-		return `{"ctcp_err":"` + err.(*CTCPError).Kind.String() + `"}`
+		return `{"ctcp_err":"` + err.(CTCPError).Kind.String() + `"}`
 	}
 	return gDccAll(c)
 }
@@ -659,12 +659,12 @@ func TestGoldenOutbound(t *testing.T) {
 		}
 		budget := DefaultLineBudget()
 		if v.Res != nil {
-			budget = LineBudgetReserving(*v.Res)
+			budget = lineBudgetReserving(*v.Res)
 		}
 		var got string
 		switch v.Op {
 		case "line":
-			l, err := NewOutboundLine(v.In, budget)
+			l, err := newOutboundLine(v.In, budget)
 			if err != nil {
 				got = gOutErr(err)
 			} else {
@@ -688,7 +688,7 @@ func TestGoldenOutbound(t *testing.T) {
 				got = gLine(CTCPPrivmsg(bot, v.In, budget))
 			}
 		case "source":
-			got = strconv.Itoa(LineBudgetForSource(v.In).Limit())
+			got = strconv.Itoa(lineBudgetForSource(v.In).Limit())
 		case "budget":
 			got = strconv.Itoa(budget.Limit())
 		default:
@@ -746,7 +746,7 @@ func TestGoldenXdcc(t *testing.T) {
 		if err != nil {
 			return "", "", err
 		}
-		got := `{"text":` + gHex(text) + `,"line":` + gLine(c.ToLine(bot, style, LineBudgetReserving(v.Res))) + `}`
+		got := `{"text":` + gHex(text) + `,"line":` + gLine(c.ToLine(bot, style, lineBudgetReserving(v.Res))) + `}`
 		return got, string(v.Out), nil
 	})
 }

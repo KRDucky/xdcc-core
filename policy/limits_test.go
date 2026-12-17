@@ -6,8 +6,6 @@ import (
 	"errors"
 	"testing"
 	"time"
-
-	"github.com/KRDucky/xdcc-core/proto"
 )
 
 func TestTheRateConfigCarriesTheConfiguredValues(t *testing.T) {
@@ -31,7 +29,7 @@ func TestDefaultsAreValidAndMatchTheSecurityTable(t *testing.T) {
 	if c.MaxConcurrentTransfers != 4 || c.MaxFileSize != 64<<30 || c.ReadBuffer != 256<<10 || c.OfferWindow != time.Minute {
 		t.Fatal(c)
 	}
-	if FilenameInputLen != 512 || InboundLineLen != proto.MaxLineLen || limits.RateConfig() != DefaultRateConfig() {
+	if MaxInput != 512 || limits.RateConfig() != DefaultRateConfig() {
 		t.Fatal()
 	}
 }

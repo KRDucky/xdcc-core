@@ -36,14 +36,16 @@ func (k NameErrorKind) String() string {
 	}
 }
 
-// NameError reports a filename field that is not valid in its wire form.
-// Returned errors are shared values and must not be modified.
+// NameError reports a filename field that is not valid in its wire form. It
+// is returned as a value: match a kind with errors.Is(err, NameError{Kind: k}),
+// or read it with errors.As and a NameError target. It is one byte, so
+// returning it allocates nothing.
 type NameError struct {
 	Kind NameErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *NameError) Error() string {
+func (e NameError) Error() string {
 	switch e.Kind {
 	case NameEmpty:
 		return "empty name"
@@ -60,11 +62,14 @@ func (e *NameError) Error() string {
 	}
 }
 
-// Static values, so a refused name allocates nothing.
-var nameErrors = [...]NameError{{NameEmpty}, {NameTooLong}, {NameForbiddenByte},
-	{NameUnterminatedQuote}, {NameOuterSpace}}
+func nameError(k NameErrorKind) error { return NameError{Kind: k} }
 
-func nameError(k NameErrorKind) error { return &nameErrors[k] }
+// Is reports whether target is a NameError of the same Kind, so that
+// errors.Is(err, NameError{Kind: k}) matches by kind.
+func (e NameError) Is(target error) bool {
+	t, ok := target.(NameError)
+	return ok && t.Kind == e.Kind
+}
 
 // WireName is the exact filename field a sender used, quotes included.
 //

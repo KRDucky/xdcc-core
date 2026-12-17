@@ -20,9 +20,9 @@ func bot(t *testing.T) BotNick {
 }
 
 func outKind(err error) (OutboundError, bool) {
-	var e *OutboundError
+	var e OutboundError
 	if errors.As(err, &e) {
-		return *e, true
+		return e, true
 	}
 	return OutboundError{}, false
 }
@@ -33,45 +33,45 @@ func TestDefaultBudgetKeepsRoomForARelayedSource(t *testing.T) {
 		t.Fatal(budget.Limit())
 	}
 	source := cat(rep('n', 30), []byte("!"), rep('u', 12), []byte("@"), rep('h', 63))
-	if LineBudgetForSource(source) != budget || (LineBudget{}) != budget {
+	if lineBudgetForSource(source) != budget || (LineBudget{}) != budget {
 		t.Fatal()
 	}
 }
 
 func TestBudgetBoundaries(t *testing.T) {
-	budget := LineBudgetReserving(100)
-	if _, err := NewOutboundLine(rep('x', 410), budget); err != nil {
+	budget := lineBudgetReserving(100)
+	if _, err := newOutboundLine(rep('x', 410), budget); err != nil {
 		t.Fatal(err)
 	}
-	e, _ := outKind(errOf(NewOutboundLine(rep('x', 411), budget)))
+	e, _ := outKind(errOf(newOutboundLine(rep('x', 411), budget)))
 	if e != (OutboundError{Kind: OutboundTooLong, Len: 411, Limit: 410}) {
 		t.Fatal(e)
 	}
-	if _, err := NewOutboundLine(rep('x', 510), LineBudgetReserving(0)); err != nil {
+	if _, err := newOutboundLine(rep('x', 510), lineBudgetReserving(0)); err != nil {
 		t.Fatal(err)
 	}
-	e, _ = outKind(errOf(NewOutboundLine(rep('x', 511), LineBudgetReserving(0))))
+	e, _ = outKind(errOf(newOutboundLine(rep('x', 511), lineBudgetReserving(0))))
 	if e != (OutboundError{Kind: OutboundTooLong, Len: 511, Limit: 510}) {
 		t.Fatal(e)
 	}
 }
 
 func TestAReservationPastTheLimitLeavesNothing(t *testing.T) {
-	if LineBudgetReserving(math.MaxInt).Limit() != 0 || LineBudgetForSource(make([]byte, 600)).Limit() != 0 {
+	if lineBudgetReserving(math.MaxInt).Limit() != 0 || lineBudgetForSource(make([]byte, 600)).Limit() != 0 {
 		t.Fatal()
 	}
-	if _, err := NewOutboundLine([]byte("x"), LineBudgetReserving(510)); err == nil {
+	if _, err := newOutboundLine([]byte("x"), lineBudgetReserving(510)); err == nil {
 		t.Fatal()
 	}
-	if LineBudgetReserving(-5).Limit() != MaxMessageLen {
+	if lineBudgetReserving(-5).Limit() != MaxMessageLen {
 		t.Fatal()
 	}
 }
 
 func TestARelayedLineAtTheLimitFitsTheRealLimit(t *testing.T) {
 	source := []byte("nick!user@host.example")
-	budget := LineBudgetForSource(source)
-	line, err := NewOutboundLine(rep('x', budget.Limit()), budget)
+	budget := lineBudgetForSource(source)
+	line, err := newOutboundLine(rep('x', budget.Limit()), budget)
 	if err != nil || len(source)+2+len(line.Bytes())+2 != 512 {
 		t.Fatal(err)
 	}
@@ -79,20 +79,20 @@ func TestARelayedLineAtTheLimitFitsTheRealLimit(t *testing.T) {
 
 func TestInjectionIsRefused(t *testing.T) {
 	for _, line := range []string{"PRIVMSG a :b\r\nQUIT", "A\rB", "A\nB", "A\x00B"} {
-		if e, _ := outKind(errOf(NewOutboundLine([]byte(line), DefaultLineBudget()))); e.Kind != OutboundForbiddenByte {
+		if e, _ := outKind(errOf(newOutboundLine([]byte(line), DefaultLineBudget()))); e.Kind != OutboundForbiddenByte {
 			t.Fatalf("%q", line)
 		}
 	}
-	if e, _ := outKind(errOf(NewOutboundLine(nil, DefaultLineBudget()))); e.Kind != OutboundEmpty {
+	if e, _ := outKind(errOf(newOutboundLine(nil, DefaultLineBudget()))); e.Kind != OutboundEmpty {
 		t.Fatal(e)
 	}
-	if e, _ := outKind(errOf(NewOutboundLine([]byte("@a=1 PING"), DefaultLineBudget()))); e.Kind != OutboundTagged {
+	if e, _ := outKind(errOf(newOutboundLine([]byte("@a=1 PING"), DefaultLineBudget()))); e.Kind != OutboundTagged {
 		t.Fatal(e)
 	}
 }
 
 func TestLinesAreSentWithCrlf(t *testing.T) {
-	line, err := NewOutboundLine([]byte("PING :x"), DefaultLineBudget())
+	line, err := newOutboundLine([]byte("PING :x"), DefaultLineBudget())
 	if err != nil || string(line.Bytes()) != "PING :x" || string(line.ToWire()) != "PING :x\r\n" {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestNicksAddressExactlyOneTarget(t *testing.T) {
 	if _, err := ParseBotNick([]byte("[Bot]|xdcc-1")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParseBotNick(rep('a', BotNickMaxLen)); err != nil {
+	if _, err := ParseBotNick(rep('a', botNickMaxLen)); err != nil {
 		t.Fatal(err)
 	}
 	bad := []struct {
@@ -119,7 +119,7 @@ func TestNicksAddressExactlyOneTarget(t *testing.T) {
 			t.Fatalf("%q: %v", c.nick, e.Kind)
 		}
 	}
-	if e, _ := outKind(errOf(ParseBotNick(rep('a', BotNickMaxLen+1)))); e.Kind != OutboundBadNick {
+	if e, _ := outKind(errOf(ParseBotNick(rep('a', botNickMaxLen+1)))); e.Kind != OutboundBadNick {
 		t.Fatal(e)
 	}
 }
@@ -198,7 +198,7 @@ func TestPrivmsgRefusesEmptyText(t *testing.T) {
 	if e, _ := outKind(errOf(Privmsg(bot, nil, DefaultLineBudget()))); e.Kind != OutboundEmpty {
 		t.Fatal(e)
 	}
-	if e, _ := outKind(errOf(Privmsg(bot, []byte{}, LineBudgetReserving(1000)))); e.Kind != OutboundEmpty {
+	if e, _ := outKind(errOf(Privmsg(bot, []byte{}, lineBudgetReserving(1000)))); e.Kind != OutboundEmpty {
 		t.Fatal(e)
 	}
 }
@@ -228,7 +228,7 @@ func TestPrivmsgRefusesControlBytesInText(t *testing.T) {
 }
 
 func TestCtcpBodyMustBeOneDelimitedMessage(t *testing.T) {
-	good, _ := EncodeCTCP([]byte("X"), []byte("y"))
+	good, _ := encodeCTCP([]byte("X"), []byte("y"))
 	line, err := CTCPPrivmsg(bot(t), good, DefaultLineBudget())
 	if err != nil || string(line.Bytes()) != "PRIVMSG Bot :\x01X y\x01" {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestZeroBotNickIsRefused(t *testing.T) {
 }
 
 func TestTooLongTextMatchesRust(t *testing.T) {
-	e := &OutboundError{Kind: OutboundTooLong, Len: 411, Limit: 410}
+	e := OutboundError{Kind: OutboundTooLong, Len: 411, Limit: 410}
 	if e.Error() != "outbound line of 411 bytes exceeds the limit of 410" {
 		t.Fatal(e.Error())
 	}

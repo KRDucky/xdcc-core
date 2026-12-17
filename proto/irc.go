@@ -45,15 +45,16 @@ func (k IRCErrorKind) String() string {
 	}
 }
 
-// IRCError reports why a line is not a message. Use errors.As with a
-// *IRCError target. Returned errors are shared values and must not be
-// modified.
+// IRCError reports why a line is not a message. It is returned as a value:
+// match a kind with errors.Is(err, IRCError{Kind: k}), or read it with
+// errors.As and an IRCError target. It is one byte, so returning it allocates
+// nothing.
 type IRCError struct {
 	Kind IRCErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *IRCError) Error() string {
+func (e IRCError) Error() string {
 	switch e.Kind {
 	case IRCForbiddenByte:
 		return "line contains CR, LF, or NUL"
@@ -72,17 +73,20 @@ func (e *IRCError) Error() string {
 	}
 }
 
-// Static values, so a refused line allocates nothing.
-var ircErrors = [...]IRCError{{IRCForbiddenByte}, {IRCTagsTooLong}, {IRCMessageTooLong},
-	{IRCEmptyPrefix}, {IRCMissingCommand}, {IRCBadCommand}}
+func ircError(k IRCErrorKind) error { return IRCError{Kind: k} }
 
-func ircError(k IRCErrorKind) error { return &ircErrors[k] }
+// Is reports whether target is an IRCError of the same Kind, so that
+// errors.Is(err, IRCError{Kind: k}) matches by kind.
+func (e IRCError) Is(target error) bool {
+	t, ok := target.(IRCError)
+	return ok && t.Kind == e.Kind
+}
 
-// Tag is one IRCv3 tag, with its value still escaped as received.
+// ircTag is one IRCv3 tag, with its value still escaped as received.
 //
 // Key and Value are subslices of the parsed line. The caller must not modify
 // the line while the tag is in use.
-type Tag struct {
+type ircTag struct {
 	// Key is the key, including any '+' or vendor prefix.
 	Key []byte
 	// Value is the raw value. It is meaningful only if HasValue is set.
@@ -91,15 +95,15 @@ type Tag struct {
 	HasValue bool
 }
 
-// Tags iterates tags lazily, so a long tag section is never collected.
-type Tags struct {
+// ircTags iterates tags lazily, so a long tag section is never collected.
+type ircTags struct {
 	rest []byte
 	more bool
 }
 
 // Next returns the next tag, or false when there are no more. Empty tags,
 // as in "a;;b", are skipped.
-func (t *Tags) Next() (Tag, bool) {
+func (t *ircTags) Next() (ircTag, bool) {
 	for t.more {
 		rest := t.rest
 		var tag []byte
@@ -112,16 +116,16 @@ func (t *Tags) Next() (Tag, bool) {
 			continue
 		}
 		if at := bytes.IndexByte(tag, '='); at >= 0 {
-			return Tag{Key: tag[:at], Value: tag[at+1:], HasValue: true}, true
+			return ircTag{Key: tag[:at], Value: tag[at+1:], HasValue: true}, true
 		}
-		return Tag{Key: tag}, true
+		return ircTag{Key: tag}, true
 	}
-	return Tag{}, false
+	return ircTag{}, false
 }
 
 // All returns an iterator over the remaining tags.
-func (t Tags) All() iter.Seq[Tag] {
-	return func(yield func(Tag) bool) {
+func (t ircTags) All() iter.Seq[ircTag] {
+	return func(yield func(ircTag) bool) {
 		for {
 			tag, ok := t.Next()
 			if !ok || !yield(tag) {
@@ -142,7 +146,7 @@ type IRCMessage struct {
 	source     []byte
 	hasSource  bool
 	command    []byte
-	params     [MaxParams][]byte
+	params     [maxParams][]byte
 	paramCount int
 	messageLen int
 }
@@ -151,7 +155,7 @@ type IRCMessage struct {
 //
 // The tag and message budgets are independent, so spare tag space cannot
 // lengthen a message. Spaces between fields may repeat. Bytes need not be
-// UTF-8. Errors are *IRCError.
+// UTF-8. Errors are IRCError values.
 func ParseIRCMessage(line []byte) (IRCMessage, error) {
 	for _, b := range line {
 		if b == '\r' || b == '\n' || b == 0 {
@@ -200,9 +204,9 @@ func ParseIRCMessage(line []byte) (IRCMessage, error) {
 	return m, nil
 }
 
-// Tags returns the tags, in order. Values stay escaped, because no codec here
+// tagList returns the tags, in order. Values stay escaped, because no codec here
 // reads them.
-func (m *IRCMessage) Tags() Tags { return Tags{rest: m.tags, more: m.hasTags} }
+func (m *IRCMessage) tagList() ircTags { return ircTags{rest: m.tags, more: m.hasTags} }
 
 // Source returns the full source, such as "nick!user@host", if present.
 func (m *IRCMessage) Source() ([]byte, bool) { return m.source, m.hasSource }
@@ -228,7 +232,7 @@ func (m *IRCMessage) Command() []byte { return m.command }
 // the result does; NumParams and Param avoid that.
 func (m *IRCMessage) Params() [][]byte { return m.params[:m.paramCount] }
 
-// NumParams returns the number of parameters, at most MaxParams.
+// NumParams returns the number of parameters, at most 15.
 func (m *IRCMessage) NumParams() int { return m.paramCount }
 
 // Param returns parameter i, or nil if there is no such parameter.
@@ -289,9 +293,9 @@ func (m *IRCMessage) splitParams(rest []byte) {
 			m.paramCount = count + 1
 			return
 		}
-		if count == MaxParams-1 {
+		if count == maxParams-1 {
 			m.params[count] = rest
-			m.paramCount = MaxParams
+			m.paramCount = maxParams
 			return
 		}
 		param, after := splitWord(rest)

@@ -66,7 +66,7 @@ func TestRequestsBecomePlainPrivmsgs(t *testing.T) {
 }
 
 func TestATinyBudgetFailsExplicitly(t *testing.T) {
-	_, err := XDCCCommand{Kind: XDCCList}.ToLine(bot(t), XDCCStyle{}, LineBudgetReserving(500))
+	_, err := XDCCCommand{Kind: XDCCList}.ToLine(bot(t), XDCCStyle{}, lineBudgetReserving(500))
 	if e, _ := outKind(err); e.Kind != OutboundTooLong {
 		t.Fatal(err)
 	}

@@ -16,8 +16,8 @@ import (
 // values are validated afterwards. A field that fails refuses the whole message,
 // so a malformed standard offer can never become a legacy one.
 
-// MaxTokenLen is the longest passive token.
-const MaxTokenLen = 64
+// maxTokenLen is the longest passive token.
+const maxTokenLen = 64
 
 // maxTail is the most fields any tail has.
 const maxTail = 4
@@ -91,29 +91,30 @@ func (k DCCParseErrorKind) String() string {
 	return "Invalid"
 }
 
-// DCCParseError reports why a DCC message was refused. Use errors.As with a
-// *DCCParseError target. Returned errors are shared values and must not be
-// modified.
+// DCCParseError reports why a DCC message was refused. It is returned as a
+// value: match a kind with errors.Is(err, DCCParseError{Kind: k}), or read it
+// with errors.As and a DCCParseError target. It is one byte, so returning it
+// allocates nothing.
 type DCCParseError struct {
 	Kind DCCParseErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *DCCParseError) Error() string {
+func (e DCCParseError) Error() string {
 	if int(e.Kind) < len(dccParseTexts) {
 		return dccParseTexts[e.Kind]
 	}
 	return "invalid DCC message"
 }
 
-var dccParseErrors = func() (all [len(dccParseNames)]DCCParseError) {
-	for i := range all {
-		all[i].Kind = DCCParseErrorKind(i)
-	}
-	return all
-}()
+func dccParseError(k DCCParseErrorKind) error { return DCCParseError{Kind: k} }
 
-func dccParseError(k DCCParseErrorKind) error { return &dccParseErrors[k] }
+// Is reports whether target is a DCCParseError of the same Kind, so that
+// errors.Is(err, DCCParseError{Kind: k}) matches by kind.
+func (e DCCParseError) Is(target error) bool {
+	t, ok := target.(DCCParseError)
+	return ok && t.Kind == e.Kind
+}
 
 // ErrInvalidToken reports bytes that are not a valid passive token. It is the
 // Rust TokenError.
@@ -124,14 +125,14 @@ var ErrInvalidToken = errors.New("invalid passive token")
 // Only NewToken makes a valid Token. The zero value is invalid: IsZero reports
 // it, and encoders refuse it. Tokens compare with ==.
 type Token struct {
-	bytes [MaxTokenLen]byte
+	bytes [maxTokenLen]byte
 	n     uint8
 }
 
 // NewToken accepts 1 to 64 bytes of printable ASCII, excluding space and '"'.
 // It copies field and does not allocate.
 func NewToken(field []byte) (Token, error) {
-	if len(field) == 0 || len(field) > MaxTokenLen {
+	if len(field) == 0 || len(field) > maxTokenLen {
 		return Token{}, ErrInvalidToken
 	}
 	for _, b := range field {
@@ -146,11 +147,11 @@ func NewToken(field []byte) (Token, error) {
 }
 
 // IsZero reports whether t is the invalid zero value.
-func (t *Token) IsZero() bool { return t.n == 0 }
+func (t Token) IsZero() bool { return t.n == 0 }
 
 // Bytes returns a copy of the token, for echoing verbatim, or nil for the zero
 // value. Changing the copy does not change t.
-func (t *Token) Bytes() []byte {
+func (t Token) Bytes() []byte {
 	if t.n == 0 {
 		return nil
 	}
@@ -158,7 +159,7 @@ func (t *Token) Bytes() []byte {
 }
 
 // String renders the token with non-printable bytes escaped, for logs.
-func (t *Token) String() string { return "Token(" + escapeASCII(t.bytes[:t.n]) + ")" }
+func (t Token) String() string { return "Token(" + escapeASCII(t.bytes[:t.n]) + ")" }
 
 // EndpointKind says where an offer says the data is.
 type EndpointKind uint8
@@ -453,15 +454,16 @@ func (k DCCEncodeErrorKind) String() string {
 	}
 }
 
-// DCCEncodeError reports why a message cannot be encoded. Use errors.As with a
-// *DCCEncodeError target. Returned errors are shared values and must not be
-// modified.
+// DCCEncodeError reports why a message cannot be encoded. It is returned as a
+// value: match a kind with errors.Is(err, DCCEncodeError{Kind: k}), or read it
+// with errors.As and a DCCEncodeError target. It is one byte, so returning it
+// allocates nothing.
 type DCCEncodeError struct {
 	Kind DCCEncodeErrorKind // why the value was refused
 }
 
 // Error returns the message text, identical to the Rust Display text.
-func (e *DCCEncodeError) Error() string {
+func (e DCCEncodeError) Error() string {
 	switch e.Kind {
 	case DCCEncodeUnsupported:
 		return "message type cannot be encoded"
@@ -480,12 +482,16 @@ func (e *DCCEncodeError) Error() string {
 	}
 }
 
-var dccEncodeErrors = [...]DCCEncodeError{{DCCEncodeUnsupported}, {DCCEncodeLegacyNameNeedsQuotes},
-	{DCCEncodeUnrepresentableAddress}, {DCCEncodePassiveNeedsSize}, {DCCEncodeTooLong}, {DCCEncodeInvalidValue}}
+func dccEncodeError(k DCCEncodeErrorKind) error { return DCCEncodeError{Kind: k} }
 
-func dccEncodeError(k DCCEncodeErrorKind) error { return &dccEncodeErrors[k] }
+// Is reports whether target is a DCCEncodeError of the same Kind, so that
+// errors.Is(err, DCCEncodeError{Kind: k}) matches by kind.
+func (e DCCEncodeError) Is(target error) bool {
+	t, ok := target.(DCCEncodeError)
+	return ok && t.Kind == e.Kind
+}
 
-// Encode encodes the canonical CTCP body. Errors are *DCCEncodeError.
+// Encode encodes the canonical CTCP body. Errors are DCCEncodeError values.
 //
 // IPv4 is written as a decimal number, and an absent passive address as "0".
 // parse(encode(m)) equals m for every encodable message.
@@ -509,7 +515,7 @@ func (m *DCCMessage) Encode() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, cerr := EncodeCTCP([]byte("DCC"), args)
+	body, cerr := encodeCTCP([]byte("DCC"), args)
 	if cerr != nil {
 		return nil, dccEncodeError(DCCEncodeTooLong)
 	}
@@ -627,7 +633,7 @@ func encodeReply(name WireName, tail *ReplyTail, position uint64, args []byte) (
 	return args, nil
 }
 
-// ParseDCC decodes a DCC message from CTCP. Errors are *DCCParseError.
+// ParseDCC decodes a DCC message from CTCP. Errors are DCCParseError values.
 //
 // pending tells the parser which tail a RESUME or ACCEPT must have. With
 // ReplyTailNone, either is refused as DCCParseUnsolicited, because its shape
@@ -1046,7 +1052,7 @@ func ownedName(wire []byte) (WireName, error) {
 	if err == nil {
 		return name, nil
 	}
-	var ne *NameError
+	var ne NameError
 	if errors.As(err, &ne) {
 		switch ne.Kind {
 		case NameEmpty:
@@ -1129,7 +1135,7 @@ func parseReply(args []byte, c *CTCP, pending ReplyTailKind) (WireName, ReplyTai
 // EncodePassiveReply encodes the receiver's answer to a passive offer,
 // "DCC SEND <name> <addr> <port> <size> <token>" (PROTOCOL_SPEC.md §8): the
 // address and port it listens on, with the offer's name, size and token
-// echoed. Errors are *DCCEncodeError.
+// echoed. Errors are DCCEncodeError values.
 //
 // ParseDCC refuses this shape, which only a sender reads, so it is not a
 // DCCMessage and has no round trip.
@@ -1151,7 +1157,7 @@ func EncodePassiveReply(name WireName, addr netip.Addr, port uint16, size uint64
 	args = strconv.AppendUint(args, size, 10)
 	args = append(args, ' ')
 	args = append(args, token.bytes[:token.n]...)
-	body, err := EncodeCTCP([]byte("DCC"), args)
+	body, err := encodeCTCP([]byte("DCC"), args)
 	if err != nil {
 		return nil, dccEncodeError(DCCEncodeTooLong)
 	}

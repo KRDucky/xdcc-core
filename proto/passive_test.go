@@ -4,6 +4,7 @@ package proto
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 )
@@ -36,7 +37,7 @@ func TestEncodePassiveReply(t *testing.T) {
 	}
 	for _, c := range cases {
 		got, err := EncodePassiveReply(name, c.addr, c.port, 1024, c.tok)
-		var e *DCCEncodeError
+		var e DCCEncodeError
 		switch {
 		case c.want != "" && (err != nil || string(got) != c.want):
 			t.Errorf("%v %d: got %q, %v", c.addr, c.port, got, err)
@@ -58,7 +59,7 @@ func TestMappedAddressesAreEncodedAsIPv4(t *testing.T) {
 	if err != nil || string(got) != "\x01DCC SEND f 16909060 5000 100 77\x01" {
 		t.Fatalf("%q, %v", got, err)
 	}
-	var ee *DCCEncodeError
+	var ee DCCEncodeError
 	_, err = EncodePassiveReply(name, netip.MustParseAddr("::ffff:0.0.0.5"), 5000, 100, tok)
 	if !errors.As(err, &ee) || ee.Kind != DCCEncodeUnrepresentableAddress {
 		t.Fatalf("0.0.0.0/8 mapped: %v", err)
@@ -78,5 +79,18 @@ func TestMappedAddressesAreEncodedAsIPv4(t *testing.T) {
 	m, err := ParseDCC(c, ReplyTailNone)
 	if err != nil || m.Offer.Endpoint.Addr != netip.MustParseAddr("8.8.8.8") {
 		t.Fatalf("%v, %v", m.Offer.Endpoint.Addr, err)
+	}
+}
+
+// Token's methods take a value, so %v prints the token, not its 65-byte
+// struct, and a method can be called on a value that is not addressable.
+func TestTokenMethodsTakeAValue(t *testing.T) {
+	tok, _ := NewToken([]byte("77"))
+	if got := fmt.Sprintf("%v", tok); got != "Token(77)" {
+		t.Errorf("%%v of a Token: %q", got)
+	}
+	endpoint := func() OfferEndpoint { return OfferEndpoint{Kind: EndpointPassive, Token: tok} }
+	if got := string(endpoint().Token.Bytes()); got != "77" || endpoint().Token.IsZero() {
+		t.Errorf("Bytes of a returned Token: %q", got)
 	}
 }

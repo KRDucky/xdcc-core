@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KRDucky/xdcc-core/internal/rawline"
 	"github.com/KRDucky/xdcc-core/proto"
 )
 
@@ -217,7 +218,7 @@ func TestRelayRequestRewrite(t *testing.T) {
 			t.Errorf("isRequest(%q) = %v", line, got)
 		}
 	}
-	l, err := proto.NewOutboundLine([]byte("PRIVMSG m11bot :XDCC SEND #1"), proto.DefaultLineBudget())
+	l, err := rawline.New[proto.OutboundLine]([]byte("PRIVMSG m11bot :XDCC SEND #1"), proto.DefaultLineBudget())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KRDucky/xdcc-core/internal/linkside"
+	"github.com/KRDucky/xdcc-core/internal/rawline"
 	"github.com/KRDucky/xdcc-core/proto"
 )
 
@@ -24,7 +25,7 @@ func line(t *testing.T, s string) InboundLine {
 
 func outLine(t *testing.T, s string) proto.OutboundLine {
 	t.Helper()
-	l, err := proto.NewOutboundLine([]byte(s), proto.DefaultLineBudget())
+	l, err := rawline.New[proto.OutboundLine]([]byte(s), proto.DefaultLineBudget())
 	if err != nil {
 		t.Fatal(err)
 	}

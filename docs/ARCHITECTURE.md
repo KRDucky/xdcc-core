@@ -87,6 +87,7 @@ xdcc-core/
 │   ├── machine/          Negotiation and transfer state machines (M3)
 │   ├── store/            Partial files, sidecars, finalisation, recovery (M5)
 │   ├── linkside/         The library side of a link.Link, out of hosts' reach (M6)
+│   ├── rawline/          Raw outbound lines for this module's tests and tools (rc.2)
 │   ├── sim/              Fake IRC server and scriptable bot (M4)
 │   └── golden/           Golden-vector replay for tests (G0)
 ├── tools/
@@ -735,7 +736,7 @@ Rules:
 
 1. A parse failure never affects a transfer or a session.
 2. No panics on any input (GO_PORT.md §3). Fuzz targets fail on a panic. Every goroutine the library starts recovers at its top, as in "Tasks", because an unrecovered panic would end the host's process.
-3. Each error type has a `Kind` field, read with `errors.As`, so hosts need not match strings.
+3. Each error type has a `Kind` field, read with `errors.As`, so hosts need not match strings. `proto`'s error types are values, and `errors.Is(err, proto.XxxError{Kind: k})` matches a kind.
 4. OS errors are wrapped with context, operation and role, and stay reachable through `Unwrap`, so `errors.Is(err, syscall.ENOSPC)` works.
 
 ## 7. State machines
@@ -1353,7 +1354,7 @@ type PackRef struct {
 }
 
 // ParseBotNick accepts one target: no space, ASCII control, list, mask, or channel.
-func ParseBotNick(nick []byte) (BotNick, error) // errors are *OutboundError
+func ParseBotNick(nick []byte) (BotNick, error) // errors are OutboundError values
 ```
 
 A zero `PackRequest`, or one built from a zero `BotNick`, is refused by `Request`.
@@ -1369,8 +1370,8 @@ Implemented in M1, and ported to Go in G0 (GO_PORT.md), in package `proto`. It i
 Byte slices in parsed values are subslices of the input, so the caller must not modify the input while a value is in use (GO_PORT.md §3).
 
 ```go
-func ParseCTCP(body []byte, line LineContext) (CTCP, error)      // errors are *CTCPError
-func ParseDCC(c CTCP, pending ReplyTailKind) (DCCMessage, error) // errors are *DCCParseError
+func ParseCTCP(body []byte, line LineContext) (CTCP, error)      // errors are CTCPError values
+func ParseDCC(c CTCP, pending ReplyTailKind) (DCCMessage, error) // errors are DCCParseError values
 
 func NewLineContext(messageLen int) LineContext // bytes outside the tags, without CRLF
 func LineContextOf(m *IRCMessage) LineContext
@@ -1386,6 +1387,10 @@ const (
 type DCCParseError struct {
 	Kind DCCParseErrorKind
 }
+
+// Returned as a value. errors.Is(err, DCCParseError{Kind: k}) matches by kind
+// (VERSIONING.md, pre-v1 API cleanup); so do proto's other error types.
+func (e DCCParseError) Is(target error) bool
 
 type DCCParseErrorKind uint8
 
@@ -1432,7 +1437,7 @@ type OfferEndpoint struct {
 	Token Token        // EndpointPassive
 }
 
-func NewWireName(wire []byte) (WireName, error) // errors are *NameError
+func NewWireName(wire []byte) (WireName, error) // errors are NameError values
 func (w WireName) Bytes() []byte                // exact field, quotes included
 func (w WireName) IsQuoted() bool
 func (w WireName) Name() []byte // without quotes
@@ -1444,10 +1449,10 @@ The rest of the M1 surface:
 | Item | Purpose |
 |---|---|
 | `NewLineFramer`, `LineFramer.{Push, Pending, IsDiscarding, Reset}` | Bounded incremental framing. `Push` returns one `Step` with `Consumed` and an optional `Frame`. Used through the pointer `NewLineFramer` returns, and never copied, which keeps its one buffer fixed. |
-| `ParseIRCMessage` | Allocation-free message parsing, with lazy `Tags()` |
+| `ParseIRCMessage` | Allocation-free message parsing. Tags are parsed lazily but not exported (v0.1.0-rc.2): nothing reads them. |
 | `ExtractCTCP`, `InboundCTCP.MayCarryDCCOffer` | CTCP with its carrier and target, for `PROTOCOL_SPEC.md` §4 rule 5 |
-| `EncodeCTCP`, `DCCMessage.Encode` | Canonical bodies |
-| `OutboundLine`, `LineBudget`, `Privmsg`, `CTCPPrivmsg` | Validated lines with an explicit relay budget. A refused value allocates nothing. |
+| `DCCMessage.Encode`, `EncodePassiveReply` | Canonical bodies |
+| `OutboundLine`, `LineBudget`, `Privmsg`, `CTCPPrivmsg` | Validated lines with an explicit relay budget. A refused value allocates nothing. Only the builders make a line; this module's tests and tools build raw lines through `internal/rawline`. |
 | `XDCCCommand`, `XDCCStyle`, `PackRef` | Request builders |
 | `CaseMapping` | `ascii`, `rfc1459`, `rfc1459-strict` |
 
