@@ -207,7 +207,7 @@ func nameOutcome(name policy.SafeName, err error) (ok string, kind string) {
 }
 
 func TestGoldenNames(t *testing.T) {
-	var passed, skipped, skippedCut, skipped11 int
+	var passed, skipped, skippedCut, skipped11, skipped12 int
 	var skippedScalars = map[rune]bool{}
 	for line := range golden.Lines(t, "policy_name.jsonl") {
 		var l nameLine
@@ -278,6 +278,10 @@ func TestGoldenNames(t *testing.T) {
 			}
 			continue
 		}
+		if gd12Explains(gotOk, gotErr, wantOk, wantErr) {
+			skipped12++
+			continue
+		}
 		if gd11Applies(input, wantOk) {
 			if problem := gd11Explains(gotOk, gotErr, wantOk, wantErr); problem != "" {
 				t.Errorf("%.300s\n  GD-11: %s\n  got ok=%+q err=%q\n want ok=%+q err=%q", line, problem, gotOk, gotErr, wantOk, wantErr)
@@ -288,8 +292,8 @@ func TestGoldenNames(t *testing.T) {
 		}
 		t.Errorf("%.300s\n  got ok=%+q err=%q\n want ok=%+q err=%q", line, gotOk, gotErr, wantOk, wantErr)
 	}
-	t.Logf("names: %d lines identical, %d skipped under GD-1 (%d near the length cut; scalars %U), %d under GD-11",
-		passed, skipped, skippedCut, keys(skippedScalars), skipped11)
+	t.Logf("names: %d lines identical, %d skipped under GD-1 (%d near the length cut; scalars %U), %d under GD-11, %d under GD-12",
+		passed, skipped, skippedCut, keys(skippedScalars), skipped11, skipped12)
 }
 
 // gd11Applies reports a line that GD-11 can change: its input holds a
@@ -325,6 +329,43 @@ func gd11Explains(gotOk, gotErr, wantOk, wantErr string) string {
 		return ""
 	}
 	return "not explained by the wider removal: expected ok=" + strconv.Quote(expectOk) + " err=" + expectErr
+}
+
+// gd12Explains reports whether a difference is exactly GD-12: Rust cut the
+// stem at MaxOutput on a character boundary inside a combining sequence or a
+// regional-indicator pair, and Go cut before it. So both accept, Rust's result
+// is at the length cut, and Go's is Rust's with one trailing piece of the stem
+// dropped: a base followed by at most 30 marks only, or one regional
+// indicator. The extension after the stem is the same.
+func gd12Explains(gotOk, gotErr, wantOk, wantErr string) bool {
+	if gotErr != "" || wantErr != "" || len(wantOk) <= policy.MaxOutput-8 || len(gotOk) >= len(wantOk) {
+		return false
+	}
+	p := 0
+	for p < len(gotOk) && gotOk[p] == wantOk[p] {
+		p++
+	}
+	extension := gotOk[p:]
+	if !strings.HasSuffix(wantOk, extension) || (extension != "" && extension[0] != '.') {
+		return false
+	}
+	dropped := []rune(wantOk[p : len(wantOk)-len(extension)])
+	if len(dropped) == 0 {
+		return false
+	}
+	isRI := func(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
+	if len(dropped) == 1 && isRI(dropped[0]) {
+		return true
+	}
+	if unicode.Is(unicode.M, dropped[0]) || len(dropped) > 31 {
+		return false
+	}
+	for _, r := range dropped[1:] {
+		if !unicode.Is(unicode.M, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // gd1Explains reports "" if a difference fits GD-1: both sides accept, and

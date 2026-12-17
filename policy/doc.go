@@ -139,7 +139,8 @@
 //  6. prefixes '_' to a Windows reserved stem;
 //  7. refuses the reserved suffixes .xdccpart, .xdccmeta and .xdccmeta.tmp;
 //  8. truncates to [MaxOutput] bytes, keeping an extension of up to
-//     [MaxExtension] bytes.
+//     [MaxExtension] bytes. The cut does not split a base from its combining
+//     marks (up to 30 of them) or a regional-indicator pair.
 //
 // A result is accepted only if one more pass leaves it unchanged and a separate
 // predicate, which shares no transformation code, agrees that it is valid.

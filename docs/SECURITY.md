@@ -167,7 +167,7 @@ Input is refused before anything is allocated if it is empty or over 512 bytes. 
 5. Strip leading dots, spaces, and dashes. Strip trailing dots and spaces. Refuse an empty result, so `.` and `..` are refused, and refuse a result with no character that is not white space (such as U+3000 or U+00A0 alone), since it would render as nothing.
 6. Prefix `_` to a reserved stem. The stem is the text before the first dot, without trailing spaces, compared ignoring ASCII case: `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹ COM² COM³`, `LPT¹ LPT² LPT³`, `CONIN$`, `CONOUT$`.
 7. Refuse names ending in `.xdccpart`, `.xdccmeta`, or `.xdccmeta.tmp`, ignoring ASCII case. The last is the temporary sidecar from `ARCHITECTURE.md` §7.9.
-8. Truncate to 200 UTF-8 bytes on a character boundary. An extension is kept if it has a non-empty stem and is at most 32 bytes, dot included. A longer one is treated as stem, so it is cut rather than preserved.
+8. Truncate to 200 UTF-8 bytes on a character boundary that splits no combining sequence of up to 30 marks and no regional-indicator (flag) pair, so a kept letter never silently loses a mark (`GO_PORT.md` GD-12). An extension is kept if it has a non-empty stem and is at most 32 bytes, dot included. A longer one is treated as stem, so it is cut rather than preserved.
 
 A result is accepted only if a further pass leaves it unchanged, and a separate predicate that shares no transformation code agrees it is valid. So sanitising an accepted name changes nothing, and truncation cannot leave a reserved name or suffix: if a pass exposes one, a later pass fixes or refuses it. If the passes do not settle, the name is refused.
 

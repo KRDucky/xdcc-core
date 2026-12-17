@@ -447,3 +447,31 @@ func TestLongMarkRunsAreNotStreamSafeSegmented(t *testing.T) {
 		t.Fatal("prefix is not NFC")
 	}
 }
+
+func TestTruncationKeepsCombiningSequencesAndFlagsWhole(t *testing.T) {
+	a := func(n int) string { return strings.Repeat("a", n) }
+	de, fr := "\U0001F1E9\U0001F1EA", "\U0001F1EB\U0001F1F7"
+	marks := func(n int) string { return strings.Repeat("́", n) }
+	cases := []struct{ label, in, want string }{
+		// U+0302 would be cut off, turning e-acute-circumflex into e-acute.
+		{"mark at the cut", a(197) + "é̂zzzz", a(197)},
+		{"mark at the cut, extension kept", a(193) + "é̂zzzzzz.txt", a(193) + ".txt"},
+		{"flag split by the cut", a(196) + de + "z", a(196)},
+		{"second flag split", a(188) + de + fr + "z", a(188) + de},
+		{"flags end at the cut", a(184) + de + fr + "z", a(184) + de + fr},
+		{"base ends at the cut", a(198) + "é̂", a(198)},
+		// A run of more marks than anyone reads is cut on a character
+		// boundary, as before.
+		{"over-long mark run", a(100) + "b" + marks(60), a(100) + "b" + marks(49)},
+		{"nothing before the cluster", "b" + marks(120), "b" + marks(99)},
+	}
+	for _, c := range cases {
+		got := clean(t, c.in)
+		if got != c.want {
+			t.Errorf("%s: got %d bytes %+q, want %d bytes", c.label, len(got), got[max(0, len(got)-12):], len(c.want))
+		}
+		if !isValidSafeName([]byte(got)) || clean(t, got) != got {
+			t.Errorf("%s: result not stable", c.label)
+		}
+	}
+}

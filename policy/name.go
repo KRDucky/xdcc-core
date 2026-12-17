@@ -394,8 +394,14 @@ func pass(buf *[nfcMax + 1]byte, input []byte, normalize bool) (out []byte, remo
 	return truncate(out), removed, 0, true
 }
 
-// truncate cuts text to MaxOutput bytes on a character boundary, keeping a
-// short extension when the text has a non-empty stem. It works in place.
+// truncate cuts text to MaxOutput bytes, keeping a short extension when the
+// text has a non-empty stem. It works in place.
+//
+// The cut falls on a character boundary that does not split what reads as one
+// character: never before a combining mark, so a base keeps its marks or goes
+// with them, and never between the two regional indicators of a flag. This is
+// a grapheme-ish rule, not full UAX #29: ZWJ and variation selectors never
+// reach it (they are removed), and Hangul jamo were composed by NFC.
 func truncate(text []byte) []byte {
 	if len(text) <= MaxOutput {
 		return text
@@ -409,9 +415,68 @@ func truncate(text []byte) []byte {
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
+	cut = clusterBoundary(text[:stemEnd], cut)
 	n := copy(text[cut:], text[stemEnd:])
 	return text[:cut+n]
 }
+
+// maxClusterMarks is the most combining marks the cut backs over. A longer run
+// is not a character anyone reads (the Stream-Safe Text Format of UAX #15 caps
+// a run at 30 non-starters), so it is cut on a character boundary instead.
+const maxClusterMarks = 30
+
+// clusterBoundary moves a cut at a character boundary of text back until it
+// splits no combining sequence and no regional-indicator pair. It never moves
+// the cut to the start of text, and it backs over at most maxClusterMarks
+// marks; in either case the character boundary stands.
+func clusterBoundary(text []byte, cut int) int {
+	if cut <= 0 || cut >= len(text) {
+		return cut
+	}
+	at := cut
+	for marks := 0; ; marks++ {
+		r, _ := utf8.DecodeRune(text[at:])
+		if !isMark(r) {
+			break
+		}
+		if marks == maxClusterMarks {
+			return cut
+		}
+		_, size := utf8.DecodeLastRune(text[:at])
+		at -= size
+		if at == 0 {
+			return cut
+		}
+	}
+	if r, _ := utf8.DecodeRune(text[at:]); isRegionalIndicator(r) {
+		// Pairs run from the start of a sequence of indicators, so the cut
+		// splits one if an odd number of them precede it.
+		before := 0
+		for i := at; i > 0; {
+			p, size := utf8.DecodeLastRune(text[:i])
+			if !isRegionalIndicator(p) {
+				break
+			}
+			before++
+			i -= size
+		}
+		if before%2 == 1 {
+			_, size := utf8.DecodeLastRune(text[:at])
+			if at-size == 0 {
+				return cut
+			}
+			at -= size
+		}
+	}
+	return at
+}
+
+// isMark reports a combining mark (general category M), which belongs to the
+// character before it.
+func isMark(r rune) bool { return r >= 0x300 && unicode.Is(unicode.M, r) }
+
+// isRegionalIndicator reports U+1F1E6-1F1FF, which pair into flags.
+func isRegionalIndicator(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
 
 // isValidSafeName is the acceptance check. It reads the result and transforms
 // nothing.
