@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KRDucky/xdcc-core/internal/linkside"
+	"github.com/KRDucky/xdcc-core/internal/rawline"
 	"github.com/KRDucky/xdcc-core/link"
 	"github.com/KRDucky/xdcc-core/proto"
 )
@@ -200,7 +201,7 @@ func (r *relay) toCTCP(l proto.OutboundLine) proto.OutboundLine {
 	}
 	out := append(append(append([]byte(nil), b[:i+2]...), 1), b[i+2:]...)
 	out = append(out, 1)
-	nl, err := proto.NewOutboundLine(out, proto.DefaultLineBudget())
+	nl, err := rawline.New[proto.OutboundLine](out, proto.DefaultLineBudget())
 	if err != nil {
 		return l
 	}
@@ -209,7 +210,7 @@ func (r *relay) toCTCP(l proto.OutboundLine) proto.OutboundLine {
 
 // send injects a raw line into the current connection.
 func (r *relay) send(line string) error {
-	l, err := proto.NewOutboundLine([]byte(line), proto.DefaultLineBudget())
+	l, err := rawline.New[proto.OutboundLine]([]byte(line), proto.DefaultLineBudget())
 	if err != nil {
 		return err
 	}

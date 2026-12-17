@@ -7,7 +7,11 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/KRDucky/xdcc-core/internal/rawline"
 )
+
+func init() { rawline.Register(newOutboundLine) }
 
 // Validated outbound lines, with an explicit length budget.
 
@@ -163,17 +167,20 @@ func tooLong(n, limit int) error {
 
 // OutboundLine is a line safe to send, without its terminator.
 //
-// Only NewOutboundLine and the builders make a valid line. The zero value is
-// invalid and IsZero reports it. A line is immutable: it keeps its bytes in a
-// string, and every accessor returns a copy, so no caller can change what a
-// validated line sends.
+// Only the builders (Privmsg, CTCPPrivmsg, XDCCCommand.ToLine) make a valid
+// line. The zero value is invalid and IsZero reports it. A line is immutable:
+// it keeps its bytes in a string, and every accessor returns a copy, so no
+// caller can change what a validated line sends.
 type OutboundLine struct {
 	line string
 }
 
-// NewOutboundLine validates a line, refusing CR, LF, NUL, tags, and anything
-// over budget. It copies line. Errors are OutboundError values.
-func NewOutboundLine(line []byte, budget LineBudget) (OutboundLine, error) {
+// newOutboundLine validates a line, refusing CR, LF, NUL, tags, and anything
+// over budget. It copies line. Errors are OutboundError values. It is not
+// exported: a host sends through the client, which builds its lines with
+// Privmsg, CTCPPrivmsg and XDCCCommand.ToLine. This module's tests and tools
+// reach it through internal/rawline.
+func newOutboundLine(line []byte, budget LineBudget) (OutboundLine, error) {
 	if err := checkLine(line, budget); err != nil {
 		return OutboundLine{}, err
 	}

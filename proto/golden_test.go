@@ -229,7 +229,7 @@ func gCtcpFuzz(data []byte) string {
 	selector, body := int(data[0]), data[1:]
 	parse := gCtcpParse(body, selector*4, DefaultTruncationThreshold)
 	budget := LineBudgetReserving(selector * 3)
-	line := gLine(NewOutboundLine(body, budget))
+	line := gLine(newOutboundLine(body, budget))
 	enc := gCtcpEncode([]byte("X"), body)
 	name := ""
 	if w, err := NewWireName(body); err != nil {
@@ -664,7 +664,7 @@ func TestGoldenOutbound(t *testing.T) {
 		var got string
 		switch v.Op {
 		case "line":
-			l, err := NewOutboundLine(v.In, budget)
+			l, err := newOutboundLine(v.In, budget)
 			if err != nil {
 				got = gOutErr(err)
 			} else {

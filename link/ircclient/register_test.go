@@ -20,12 +20,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/KRDucky/xdcc-core/internal/rawline"
 	"github.com/KRDucky/xdcc-core/link"
 	"github.com/KRDucky/xdcc-core/proto"
 )
 
 func newLine(s string) (proto.OutboundLine, error) {
-	return proto.NewOutboundLine([]byte(s), proto.DefaultLineBudget())
+	return rawline.New[proto.OutboundLine]([]byte(s), proto.DefaultLineBudget())
 }
 
 // Plain registration: CAP LS, PASS, NICK, USER, the welcome, the joins,

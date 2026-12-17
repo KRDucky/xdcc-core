@@ -40,17 +40,17 @@ func TestDefaultBudgetKeepsRoomForARelayedSource(t *testing.T) {
 
 func TestBudgetBoundaries(t *testing.T) {
 	budget := LineBudgetReserving(100)
-	if _, err := NewOutboundLine(rep('x', 410), budget); err != nil {
+	if _, err := newOutboundLine(rep('x', 410), budget); err != nil {
 		t.Fatal(err)
 	}
-	e, _ := outKind(errOf(NewOutboundLine(rep('x', 411), budget)))
+	e, _ := outKind(errOf(newOutboundLine(rep('x', 411), budget)))
 	if e != (OutboundError{Kind: OutboundTooLong, Len: 411, Limit: 410}) {
 		t.Fatal(e)
 	}
-	if _, err := NewOutboundLine(rep('x', 510), LineBudgetReserving(0)); err != nil {
+	if _, err := newOutboundLine(rep('x', 510), LineBudgetReserving(0)); err != nil {
 		t.Fatal(err)
 	}
-	e, _ = outKind(errOf(NewOutboundLine(rep('x', 511), LineBudgetReserving(0))))
+	e, _ = outKind(errOf(newOutboundLine(rep('x', 511), LineBudgetReserving(0))))
 	if e != (OutboundError{Kind: OutboundTooLong, Len: 511, Limit: 510}) {
 		t.Fatal(e)
 	}
@@ -60,7 +60,7 @@ func TestAReservationPastTheLimitLeavesNothing(t *testing.T) {
 	if LineBudgetReserving(math.MaxInt).Limit() != 0 || LineBudgetForSource(make([]byte, 600)).Limit() != 0 {
 		t.Fatal()
 	}
-	if _, err := NewOutboundLine([]byte("x"), LineBudgetReserving(510)); err == nil {
+	if _, err := newOutboundLine([]byte("x"), LineBudgetReserving(510)); err == nil {
 		t.Fatal()
 	}
 	if LineBudgetReserving(-5).Limit() != MaxMessageLen {
@@ -71,7 +71,7 @@ func TestAReservationPastTheLimitLeavesNothing(t *testing.T) {
 func TestARelayedLineAtTheLimitFitsTheRealLimit(t *testing.T) {
 	source := []byte("nick!user@host.example")
 	budget := LineBudgetForSource(source)
-	line, err := NewOutboundLine(rep('x', budget.Limit()), budget)
+	line, err := newOutboundLine(rep('x', budget.Limit()), budget)
 	if err != nil || len(source)+2+len(line.Bytes())+2 != 512 {
 		t.Fatal(err)
 	}
@@ -79,20 +79,20 @@ func TestARelayedLineAtTheLimitFitsTheRealLimit(t *testing.T) {
 
 func TestInjectionIsRefused(t *testing.T) {
 	for _, line := range []string{"PRIVMSG a :b\r\nQUIT", "A\rB", "A\nB", "A\x00B"} {
-		if e, _ := outKind(errOf(NewOutboundLine([]byte(line), DefaultLineBudget()))); e.Kind != OutboundForbiddenByte {
+		if e, _ := outKind(errOf(newOutboundLine([]byte(line), DefaultLineBudget()))); e.Kind != OutboundForbiddenByte {
 			t.Fatalf("%q", line)
 		}
 	}
-	if e, _ := outKind(errOf(NewOutboundLine(nil, DefaultLineBudget()))); e.Kind != OutboundEmpty {
+	if e, _ := outKind(errOf(newOutboundLine(nil, DefaultLineBudget()))); e.Kind != OutboundEmpty {
 		t.Fatal(e)
 	}
-	if e, _ := outKind(errOf(NewOutboundLine([]byte("@a=1 PING"), DefaultLineBudget()))); e.Kind != OutboundTagged {
+	if e, _ := outKind(errOf(newOutboundLine([]byte("@a=1 PING"), DefaultLineBudget()))); e.Kind != OutboundTagged {
 		t.Fatal(e)
 	}
 }
 
 func TestLinesAreSentWithCrlf(t *testing.T) {
-	line, err := NewOutboundLine([]byte("PING :x"), DefaultLineBudget())
+	line, err := newOutboundLine([]byte("PING :x"), DefaultLineBudget())
 	if err != nil || string(line.Bytes()) != "PING :x" || string(line.ToWire()) != "PING :x\r\n" {
 		t.Fatal(err)
 	}
