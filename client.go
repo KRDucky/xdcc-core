@@ -155,6 +155,7 @@ func (c *Client) Request(ctx context.Context, req PackRequest) (*Transfer, error
 	t.ctx, t.stop = context.WithCancel(context.Background())
 	t.sh.Handoff = c.handoff
 	t.sh.Committed = t.onCommit
+	t.sh.Claimed = t.onClaim
 	t.status.set(Status{State: StateWaiting})
 	c.active[t.id] = t
 	gate := c.acquireGate(req.bot)
@@ -399,7 +400,9 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 		case <-dctx.Done():
 		}
 	}
-	c.recon.shutdown(deadline)
+	// The same deadline, and the same early end for a ctx cancelled
+	// without one (R20).
+	busyRecovery := c.recon.shutdown(dctx.Done())
 	close(c.hard) // §6 step 5: stop waiting on storage
 	if h := c.cfg.afterHard; h != nil {
 		h()
@@ -409,8 +412,11 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 	<-c.sess.exited
 
 	var rep ShutdownReport
+	if busyRecovery != "" {
+		rep.RecoveryBusy = append(rep.RecoveryBusy, PartialID(busyRecovery))
+	}
 	for _, t := range draining {
-		if t.workerBusy.Load() { // the task stopped waiting; the job runs on
+		if t.storageBusy() { // the task stopped waiting; the job runs on
 			rep.StorageBusy = append(rep.StorageBusy, t.id)
 		}
 	}
@@ -424,13 +430,13 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 			// or not the task is still running: a task the deadline
 			// stopped may have ended without committing.
 			t.commit(machine.Outcome{Kind: machine.TerminalCancelled})
-			if t.workerBusy.Load() {
+			if t.storageBusy() {
 				rep.StorageBusy = append(rep.StorageBusy, t.id)
 			}
 			rep.Finished++
 			continue
 		}
-		act, o := machine.AtShutdownDeadline(t.sh.Ledger.Load(), !t.workerBusy.Load())
+		act, o := machine.AtShutdownDeadline(t.sh.Ledger.Load(), !t.storageBusy())
 		if act == machine.ShutdownCommitCompleted && t.sh.Gate.Load() == machine.GateClaimed {
 			if t.commit(o) {
 				rep.Finished++
@@ -447,7 +453,40 @@ func (c *Client) Shutdown(ctx context.Context, mode ShutdownMode) (ShutdownRepor
 			t.hub.finishUnresolved()
 		}
 	}
+	// The directory descriptor closes once the last worker or record still
+	// running lets go of it (R9). Partials fails from now on.
+	c.store.Close()
 	return rep, nil
+}
+
+// noteRecovery puts the result of a recovery pass that ran outside startup,
+// a request's or a recovery job's, into the recovery report: it replaces
+// the partial's entry, or is added (§7.10).
+func (c *Client) noteRecovery(e store.RecoveryEntry) { c.replaceRecovery(e.Name, e, true) }
+
+// replaceRecovery replaces name's entry in the report with e, or drops it
+// when !ok: the partial was settled meanwhile.
+func (c *Client) replaceRecovery(name string, e store.RecoveryEntry, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rep := &c.recovery
+	replaced := false
+	// A new array: callers of RecoveryReport read the old one without
+	// the client's lock.
+	kept := make([]store.RecoveryEntry, 0, len(rep.Entries)+1)
+	for _, x := range rep.Entries {
+		switch {
+		case x.Name != name:
+			kept = append(kept, x)
+		case ok && !replaced:
+			kept = append(kept, e)
+			replaced = true
+		}
+	}
+	if ok && !replaced {
+		kept = append(kept, e)
+	}
+	rep.Entries = kept
 }
 
 // reserveWorker counts a storage worker about to begin. It refuses once the

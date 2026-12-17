@@ -39,6 +39,8 @@ type State struct {
 	queueUntil     time.Duration // when the attempt's queue wait ends, once queued
 	queueSet       bool
 	requestedAt    time.Duration // when the request reached the link
+	offerFrom      time.Duration // when the current offer wait began
+	offerDue       time.Duration // when the offer timer fires
 	offerLag       time.Duration // request to first offer, unless queued: the bot's reply lag
 	resumeAt       time.Duration // when RESUME was sent
 	acceptDue      time.Duration // when the accept timer fires
@@ -55,7 +57,8 @@ type State struct {
 func NewState(attempt uint32) State { return State{attempt: attempt} }
 
 // NextAttempt returns the Preflight state of the next attempt after a failure
-// whose class allows a retry, carrying the durable position forward. It
+// whose class allows a retry. It carries nothing forward: the durable
+// position comes back through the next InPreflight, read from the sidecar. It
 // returns false for any other state.
 func NextAttempt(s State) (State, bool) {
 	if s.kind != StateFailed || s.outcome.Retry == RetryNever {

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"sort"
 	"strings"
@@ -50,7 +49,13 @@ type RecoveryEntry struct {
 	Published      bool // the file is at N
 	CleanupPending bool // names or the sidecar remain to be removed
 	Err            error
+
+	sc Sidecar // the finalizing sidecar recovery read, for Request.owns
 }
+
+// errRecoveryStopped ends a recovery job at a stop check (§6, "Reconciler
+// jobs"): the state left is one recovery handles, as after a crash there.
+var errRecoveryStopped = errors.New("store: recovery stopped at shutdown")
 
 // RecoveryReport lists what a recovery pass did.
 type RecoveryReport struct {
@@ -78,7 +83,7 @@ func (s *Store) Recover() RecoveryReport {
 		if !present || (err == nil && sc.Phase != PhaseFinalizing) {
 			continue
 		}
-		if e, ok := s.recoverOne(b); ok {
+		if e, ok := s.recoverOne(b, nil); ok {
 			rep.Entries = append(rep.Entries, e)
 		}
 	}
@@ -109,8 +114,10 @@ func (s *Store) sidecars() ([]string, error) {
 // recoverOne applies the §7.10 table to one finalizing sidecar. It reports
 // false, with no entry, when the sidecar is gone or no longer finalizing by
 // the time it is read here: another request or pass settled it after the
-// caller looked, and there is nothing to recover.
-func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
+// caller looked, and there is nothing to recover. stop, if not nil, is the
+// stop check of a recovery job: once it reports true no further step
+// begins (§6, "Reconciler jobs").
+func (s *Store) recoverOne(base string, stop func() bool) (e RecoveryEntry, ok bool) {
 	e.Name = base
 	partial := base + suffixPartial
 	sc, present, err := s.fs.readSidecar(base + suffixSidecar)
@@ -121,11 +128,17 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 	case errors.Is(err, errSidecarCorrupt):
 		e.Held = HeldCorruptSidecar
 		return e, true
+	case errors.Is(err, errSidecarForeign):
+		e.Held = HeldForeignOwner
+		return e, true
 	case err != nil:
 		e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, err // an I/O error reading it is row 6
 		return e, true
 	case !present || sc.Phase != PhaseFinalizing:
 		return RecoveryEntry{}, false
+	}
+	e.sc = sc
+	switch {
 	case sc.FinalName == nil || !validFinalName(base, *sc.FinalName):
 		e.Held = HeldCorruptSidecar
 		return e, true
@@ -145,6 +158,7 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 	}
 	var lockErr error
 	var lockedInfo fileInfo // the locked file, when lockErr is nil and P was looked up
+	var locked *os.File     // its descriptor: row 1 checks and publishes through it
 	if !p.failed() {
 		// O_NONBLOCK: a FIFO planted at the name must not block the open.
 		f, err := s.fs.open(stepCount, lockName, os.O_RDONLY|unix.O_NONBLOCK, 0)
@@ -162,6 +176,7 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 				return e, true
 			}
 			defer f.Close()
+			locked = f
 			if lockedInfo, err = fstat(f); err != nil {
 				e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, err
 				return e, true
@@ -186,11 +201,19 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 	}
 	// locked reports whether this pass holds the lock, so it may act. Without
 	// it the entry is row 6 with the open error, and nothing is changed.
-	locked := func() bool {
+	holds := func() bool {
 		if lockErr == nil {
 			return true
 		}
 		e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, lockErr
+		return false
+	}
+	// stopped is the stop check before each step that changes a name.
+	stopped := func() bool {
+		if stop != nil && stop() {
+			e.Err = errRecoveryStopped
+			return true
+		}
 		return false
 	}
 
@@ -206,28 +229,32 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 	case p.present && !pMatches:
 		e.Row, e.Held = RowUnknown, HeldPublicationUnknown // P was replaced
 	case p.present && n.absent:
-		if locked() {
+		if holds() {
 			e.Row = RowRepublish
-			s.republish(&e, sc, id, haveID, p.info)
+			s.republish(&e, sc, id, haveID, p.info, locked, stopped)
 		}
 	case p.absent && n.present && !haveID:
 		e.Row, e.Held = RowUnknown, HeldPublicationUnknown // a null file_id is a failed lookup
 	case p.absent && nSameAsID:
-		if locked() {
+		if holds() {
 			e.Row = RowPublished
-			s.finishPublished(&e, n.info, sc)
+			s.finishPublished(&e, n.info, sc, stopped)
 		}
 	case p.present && nSameAsP:
-		if locked() {
+		if holds() {
 			e.Row = RowTwoNames
 			e.Published = true
+			if stopped() {
+				e.CleanupPending = true
+				break
+			}
 			// N may not be durable yet: F3 before F4, as in row 1, so a
 			// power loss cannot keep the unlink and lose the link.
 			if _, err := s.fs.syncDir(StepF3); err != nil {
 				e.CleanupPending, e.Err = true, err
 				break
 			}
-			s.removePartialName(&e, partial)
+			s.removePartialName(&e, partial, stopped)
 		}
 	case n.present:
 		e.Row, e.Held = RowConflict, HeldFinalConflict
@@ -237,23 +264,62 @@ func (s *Store) recoverOne(base string) (e RecoveryEntry, ok bool) {
 	return e, true
 }
 
-// republish is row 1: check length and digest, then repeat from F2.
-func (s *Store) republish(e *RecoveryEntry, sc Sidecar, id identity, haveID bool, pinfo fileInfo) {
+// republish is row 1: check the file, its length and digest, give it the
+// final mode again (F0), then repeat from F2. Every check reads the locked
+// descriptor f, which is the file at P: nothing is opened by name again.
+func (s *Store) republish(e *RecoveryEntry, sc Sidecar, id identity, haveID bool, pinfo fileInfo, f *os.File, stopped func() bool) {
 	partial := e.Name + suffixPartial
-	if uint64(pinfo.size) != sc.Size {
+	if f == nil {
+		e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, errors.New("partial not locked")
+		return
+	}
+	if li, err := fstat(f); err != nil || !li.sameFile(pinfo) {
+		// P changed between the lock and the lookup: another pass may act.
+		e.Row, e.Held, e.Err = RowUnknown, HeldBusy, err
+		return
+	}
+	switch {
+	case !pinfo.regular():
+		e.Held = HeldNotRegular
+		return
+	case pinfo.uid != s.uid:
+		e.Held = HeldForeignOwner
+		return
+	case uint64(pinfo.size) < sc.Size:
 		e.Held, e.Err = HeldShorterThanCheckpoint, fmt.Errorf("partial length %d, want %d", pinfo.size, sc.Size)
+		return
+	case uint64(pinfo.size) > sc.Size:
+		e.Held, e.Err = HeldLongerThanSize, fmt.Errorf("partial length %d, want %d", pinfo.size, sc.Size)
 		return
 	}
 	if sc.SHA256 != nil {
-		ok, err := s.digestMatches(partial, *sc.SHA256)
+		ok, err := s.digestMatches(f, sc.Size, *sc.SHA256, stopped)
 		if err != nil {
-			e.Row, e.Held, e.Err = RowUnknown, HeldPublicationUnknown, err
+			if !errors.Is(err, errRecoveryStopped) {
+				e.Row, e.Held = RowUnknown, HeldPublicationUnknown
+			}
+			e.Err = err
 			return
 		}
 		if !ok {
 			e.Held, e.Err = HeldCorruptSidecar, errors.New("partial does not match its recorded SHA-256")
 			return
 		}
+	}
+	// F0 again: a failed F1 or a conclusive F2 failure gave the partial its
+	// private mode back, and a file published with it would be unreadable to
+	// the group (SECURITY.md §6). On failure recovery stops at row 1.
+	if err := s.fs.fp.do(StepF0, func() error {
+		if err := f.Chmod(s.mode); err != nil {
+			return err
+		}
+		return ignoringEINTR(func() error { return unix.Fsync(int(f.Fd())) })
+	}); err != nil {
+		e.Err = err
+		return
+	}
+	if stopped() {
+		return
 	}
 	if !haveID {
 		id = s.idOf(pinfo)
@@ -276,13 +342,17 @@ func (s *Store) republish(e *RecoveryEntry, sc Sidecar, id identity, haveID bool
 	case ProbeSame:
 		e.Published = true
 		if linked || (err != nil && s.stillHolds(partial, id)) {
+			if stopped() {
+				e.CleanupPending = true
+				return
+			}
 			// Two names: F3 makes N durable before F4 removes P, so a
 			// power loss cannot keep the unlink and lose the link.
 			if _, err := s.fs.syncDir(StepF3); err != nil {
 				e.CleanupPending, e.Err = true, err
 				return
 			}
-			s.removePartialName(e, partial)
+			s.removePartialName(e, partial, stopped)
 			return
 		}
 		n := s.fs.stat(StepLookupFinal, e.Final)
@@ -295,7 +365,7 @@ func (s *Store) republish(e *RecoveryEntry, sc Sidecar, id identity, haveID bool
 			}
 			return
 		}
-		s.finishPublished(e, n.info, sc)
+		s.finishPublished(e, n.info, sc, stopped)
 	case ProbeAbsent:
 		e.Err = err // stop: the sidecar is kept, the next recovery sees row 1
 	case ProbeDifferent:
@@ -306,23 +376,31 @@ func (s *Store) republish(e *RecoveryEntry, sc Sidecar, id identity, haveID bool
 }
 
 // finishPublished is row 2: check N is regular with length Z, then F3 and F5.
-func (s *Store) finishPublished(e *RecoveryEntry, n fileInfo, sc Sidecar) {
+func (s *Store) finishPublished(e *RecoveryEntry, n fileInfo, sc Sidecar, stopped func() bool) {
 	e.Published = true
 	if !n.regular() || uint64(n.size) != sc.Size {
 		e.CleanupPending = true
 		e.Err = errors.New("published file is not a regular file of the recorded size")
 		return
 	}
+	if stopped() {
+		e.CleanupPending = true
+		return
+	}
 	if _, err := s.fs.syncDir(StepF3); err != nil {
 		e.CleanupPending, e.Err = true, err
 		return
 	}
-	s.removeSidecar(e)
+	s.removeSidecar(e, stopped)
 }
 
 // removePartialName is F4 then F5, removing only the P name. Its callers
 // have made N durable with F3 first.
-func (s *Store) removePartialName(e *RecoveryEntry, partial string) {
+func (s *Store) removePartialName(e *RecoveryEntry, partial string, stopped func() bool) {
+	if stopped() {
+		e.CleanupPending = true
+		return
+	}
 	if err := s.fs.unlink(StepF4Unlink, partial); err != nil && !isNotExist(err) {
 		e.CleanupPending, e.Err = true, err
 		return
@@ -331,10 +409,14 @@ func (s *Store) removePartialName(e *RecoveryEntry, partial string) {
 		e.CleanupPending, e.Err = true, err
 		return
 	}
-	s.removeSidecar(e)
+	s.removeSidecar(e, stopped)
 }
 
-func (s *Store) removeSidecar(e *RecoveryEntry) {
+func (s *Store) removeSidecar(e *RecoveryEntry, stopped func() bool) {
+	if stopped() {
+		e.CleanupPending = true
+		return
+	}
 	if err := s.fs.unlink(StepF5Unlink, e.Name+suffixSidecar); err != nil && !isNotExist(err) {
 		e.CleanupPending, e.Err = true, err
 		return
@@ -344,14 +426,26 @@ func (s *Store) removeSidecar(e *RecoveryEntry) {
 	}
 }
 
-func (s *Store) digestMatches(name, want string) (bool, error) {
-	f, err := s.fs.open(StepRead, name, os.O_RDONLY, 0)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
+// digestMatches hashes the first size bytes of the locked partial f, with a
+// stop check between reads.
+func (s *Store) digestMatches(f *os.File, size uint64, want string, stopped func() bool) (bool, error) {
 	h := sha256.New()
-	if err := s.fs.fp.do(StepRead, func() error { _, err := io.Copy(h, f); return err }); err != nil {
+	buf := make([]byte, 1<<20)
+	err := s.fs.fp.do(StepRead, func() error {
+		for off := uint64(0); off < size; {
+			if stopped() {
+				return errRecoveryStopped
+			}
+			n := min(uint64(len(buf)), size-off)
+			if _, err := f.ReadAt(buf[:n], int64(off)); err != nil {
+				return err
+			}
+			h.Write(buf[:n])
+			off += n
+		}
+		return nil
+	})
+	if err != nil {
 		return false, err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)) == want, nil
@@ -414,6 +508,9 @@ func (s *Store) describe(base string) Partial {
 	case errors.Is(err, errSidecarCorrupt):
 		p.Held = HeldCorruptSidecar
 		return p
+	case errors.Is(err, errSidecarForeign):
+		p.Held = HeldForeignOwner
+		return p
 	case err != nil:
 		// A failed read proves nothing about the sidecar: as in recoverOne
 		// (row 6) and a failed lookup of the partial below.
@@ -443,14 +540,20 @@ func (s *Store) describe(base string) Partial {
 	return p
 }
 
-// Inspect reports the state of name's partial before a transfer begins, for
-// the preflight check. A finalizing sidecar is recovered first, as Begin
-// would. It reports false when neither partial nor sidecar exists.
+// Inspect reports the state of name's partial. It only reads: a finalizing
+// sidecar is reported as held, publication unknown, and left to recovery
+// (Preflight, a worker's JobInspect, runs it). It reports false when neither
+// partial nor sidecar exists.
 func (s *Store) Inspect(name policy.SafeName) (Partial, bool) {
 	base := string(name.Bytes())
-	if sc, present, err := s.fs.readSidecar(base + suffixSidecar); err == nil && present && sc.Phase == PhaseFinalizing {
-		s.recoverOne(base)
+	if err := s.ref("inspect"); err != nil {
+		return Partial{Name: base, Held: HeldPublicationUnknown}, true
 	}
+	defer s.unref()
+	return s.inspect(base)
+}
+
+func (s *Store) inspect(base string) (Partial, bool) {
 	if !s.exists(base+suffixSidecar) && !s.exists(base+suffixPartial) {
 		return Partial{Name: base}, false
 	}
@@ -463,5 +566,13 @@ func (s *Store) exists(name string) bool { return !s.fs.stat(stepCount, name).ab
 // reconciler recovery job does (ARCHITECTURE.md §6, "Reconciler jobs"). Its
 // lock is taken without blocking: a busy partial is reported and unchanged.
 // It reports false when there is nothing left to recover: the sidecar is
-// gone, or no longer finalizing.
-func (s *Store) RecoverName(name string) (RecoveryEntry, bool) { return s.recoverOne(name) }
+// gone, or no longer finalizing. stop is the job's stop check: once it
+// reports true, no further step begins, and the entry's Err says the job
+// stopped.
+func (s *Store) RecoverName(name string, stop func() bool) (RecoveryEntry, bool) {
+	if err := s.ref("recover"); err != nil {
+		return RecoveryEntry{Name: name, Row: RowUnknown, Held: HeldPublicationUnknown, Err: err}, true
+	}
+	defer s.unref()
+	return s.recoverOne(name, stop)
+}

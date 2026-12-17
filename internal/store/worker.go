@@ -23,8 +23,13 @@ type Shared struct {
 	Outcome machine.OutcomeCell
 	// Committed, if set, is called once by whichever goroutine commits the
 	// outcome, right after the commit, with the published name for a
-	// completion. It must not block.
-	Committed func(o machine.Outcome, final string)
+	// completion and the error that caused a failure, if one is known. It
+	// must not block.
+	Committed func(o machine.Outcome, final string, cause error)
+	// Claimed, if set, is called by the worker right after it claims the
+	// gate, before F1, so the transfer can show that publication has begun.
+	// It must not block.
+	Claimed func()
 	// Handoff receives the record when publication is unknown and the worker
 	// exits without an outcome. Nil means no reconciler: the record is closed
 	// and startup recovery owns the partial.
@@ -47,11 +52,28 @@ const (
 	JobCheckpoint
 	JobVerify
 	JobFinalize
+	// JobDiscard deletes the open partial and its sidecar after a cancel
+	// with discard. With no partial open it deletes Request's partial by
+	// name, only if its sidecar records that transfer (discardName).
 	JobDiscard
+	// JobInspect is a request's preflight look at Request.Name: the
+	// new-request recovery pass for a finalizing sidecar (§7.10), then the
+	// partial's state. It needs no open partial.
+	JobInspect
+	// JobOpen opens or creates the partial for Request (Begin as a job),
+	// after the new-request recovery pass.
+	JobOpen
+	// JobRestart deletes Request.Name's partial and sidecar (Store.Restart),
+	// for a transfer that starts from zero. It needs no open partial.
+	JobRestart
+	// JobRelease gives up the open partial: the exit checkpoint, then the
+	// lock. The worker stays, with no partial, for a later JobOpen.
+	JobRelease
 	jobKindCount
 )
 
-var jobNames = [jobKindCount]string{"chunk", "checkpoint", "verify", "finalize", "discard"}
+var jobNames = [jobKindCount]string{"chunk", "checkpoint", "verify", "finalize", "discard",
+	"inspect", "open", "restart", "release"}
 
 func (k JobKind) String() string {
 	if k < jobKindCount {
@@ -90,7 +112,11 @@ type Job struct {
 	Integrity machine.IntegrityLevel
 	SHA256    *[32]byte // JobFinalize: recorded in the sidecar, checked by recovery
 	MD5       *[16]byte
-	Reply     chan<- Result
+	Request   Request // JobOpen, JobInspect, JobRestart, and JobDiscard with no partial open
+	// Describe: JobInspect only reads, and runs no recovery. A finalizing
+	// sidecar is reported held, publication unknown.
+	Describe bool
+	Reply    chan<- Result
 }
 
 // Result is a job's result.
@@ -107,8 +133,22 @@ type Result struct {
 	CRC32  uint32
 	Length uint64 // fstat length of the open partial (§7.5 check 8)
 	// JobFinalize
-	Claimed bool   // false: the gate was closed first and nothing was done, or the job panicked (read the ledger)
-	Path    string // the published name
+	// Claimed: the job claimed the gate. False when the gate was closed
+	// first (GateLost), when F0 failed or the job refused its arguments
+	// before claiming (Err says why), or when the job panicked (read the
+	// ledger).
+	Claimed  bool
+	GateLost bool   // the gate was closed first: nothing was done
+	Path     string // the published name; JobInspect and JobOpen: the name recovery published
+	// JobInspect: the partial's state, and whether there is one.
+	// JobDiscard with no partial open: whether there was one to delete.
+	Partial Partial
+	Exists  bool
+	// JobInspect and JobOpen: the new-request recovery pass, when one ran,
+	// and whether it published the file of the job's Request (Request.owns),
+	// under Path, Length bytes. JobOpen then opens nothing.
+	Recovery  *RecoveryEntry
+	Published bool
 	// Panicked: the job panicked. Err says so, and the worker's Exit,
 	// with Panicked set, follows at once: an owner decides the outcome
 	// from the Exit and the ledger, not from this result.
@@ -145,13 +185,26 @@ type Worker struct {
 	exit   Exit
 }
 
+// Start starts a transfer's storage worker, with no partial open: its first
+// jobs look at the partial (JobInspect), restart it (JobRestart) or open it
+// (JobOpen), so no file operation runs on the transfer task (ARCHITECTURE.md
+// §6, "Storage worker and publication"). The worker holds a reference on the
+// store until it exits, and another while it holds a partial's descriptor,
+// which a Record it hands off takes over.
+func (s *Store) Start(sh *Shared) (*Worker, error) {
+	if err := s.ref("start"); err != nil {
+		return nil, err
+	}
+	if sh == nil {
+		sh = &Shared{}
+	}
+	w := &Worker{s: s, sh: sh, dirSync: true, jobs: make(chan Job, JobQueue), exited: make(chan Exit, 1)}
+	w.start()
+	return w, nil
+}
+
 // JobQueue is the depth of a worker's job channel.
 const JobQueue = 16
-
-func newWorker(s *Store, req Request, sh *Shared, part *os.File, info fileInfo, sc Sidecar, acc machine.Accounting) *Worker {
-	return &Worker{s: s, req: req, sh: sh, part: part, id: s.idOf(info), sc: sc, acc: acc,
-		dirSync: true, jobs: make(chan Job, JobQueue), exited: make(chan Exit, 1)}
-}
 
 func (w *Worker) start() { go w.run() }
 
@@ -175,6 +228,13 @@ func (w *Worker) Do(j Job) Result {
 
 func (w *Worker) run() {
 	sent := false
+	// report drops Start's reference, then reports the exit: a caller that
+	// saw Exited may rely on the directory being closed if the store was.
+	report := func() {
+		w.s.unref()
+		w.exited <- w.exit
+		sent = true
+	}
 	defer func() {
 		if r := recover(); r != nil { // a panic outside a job: the exit checkpoint
 			w.exit.Panicked = true
@@ -186,7 +246,7 @@ func (w *Worker) run() {
 			w.release()
 		}
 		if !sent {
-			w.exited <- w.exit
+			report()
 		}
 	}()
 	for j := range w.jobs {
@@ -204,16 +264,43 @@ func (w *Worker) run() {
 				w.handOff(w.final, true)
 			}
 			w.release()
-			w.exited <- w.exit
-			sent = true
+			report()
 		}
 	}
-	// A checkpoint would recreate a discarded sidecar, and after a panic
-	// nothing the worker holds is trusted enough to record.
-	if !w.crashed && !w.discarded && !w.panicked {
+	w.close()
+}
+
+// close is the exit checkpoint, then the release of the partial. A
+// checkpoint would recreate a discarded sidecar, and after a panic nothing
+// the worker holds is trusted enough to record. With no partial open, or
+// after a handoff, there is nothing to record.
+func (w *Worker) close() {
+	if !w.crashed && !w.discarded && !w.panicked && w.part != nil {
 		w.checkpoint(machine.TriggerFailure)
 	}
 	w.release()
+}
+
+// inspect is JobInspect: the new-request recovery pass for a finalizing
+// sidecar, then the partial's state (§7.10, "Where recovery runs").
+func (w *Worker) inspect(j Job) Result {
+	r := w.result(JobInspect, nil)
+	if j.Request.Name.IsZero() {
+		r.Err = &Error{Kind: KindInvalid, Op: "inspect", Err: errors.New("zero name")}
+		return r
+	}
+	base := j.Request.base()
+	if !j.Describe {
+		if e, ours := w.s.recoverFor(base, j.Request); e != nil {
+			r.Recovery = e
+			if ours {
+				r.Published, r.Path, r.Length = true, e.Final, e.sc.Size
+				return r
+			}
+		}
+	}
+	r.Partial, r.Exists = w.s.inspect(base)
+	return r
 }
 
 // errPanicked is the cause of the error a panicking job returns, and of every
@@ -240,9 +327,12 @@ func (w *Worker) release() {
 	if w.part != nil {
 		w.part.Close() // closing the descriptor releases the flock
 		w.part = nil
-		w.s.unref() // the worker's reference goes with its descriptor
+		w.s.unref() // open's reference goes with its descriptor
 	}
 }
+
+// errNoPartial refuses a job that needs an open partial when none is.
+var errNoPartial = errors.New("no partial is open")
 
 func (w *Worker) result(k JobKind, err error) Result {
 	return Result{Kind: k, Err: err, Accounting: w.acc, Durable: w.acc.D, DirSync: w.dirSync}
@@ -261,6 +351,43 @@ func (w *Worker) do(j Job) Result {
 		return w.result(j.Kind, &Error{Kind: KindClosed, Op: j.Kind.String(), Err: errDiscarded})
 	}
 	var r Result
+	switch j.Kind {
+	case JobInspect:
+		return w.inspect(j)
+	case JobOpen:
+		r = w.open(j)
+		if errors.Is(r.Err, errCrash) {
+			w.crashed, w.exit.Crashed = true, true
+		}
+		return r
+	case JobRestart:
+		r = w.result(j.Kind, nil)
+		if w.part != nil {
+			r.Err = &Error{Kind: KindInvalid, Op: "restart", Err: errors.New("a partial is open")}
+		} else {
+			r.Err = w.s.Restart(j.Request.Name)
+		}
+		return r
+	case JobRelease:
+		w.close()
+		w.req, w.sc, w.acc, w.poisoned, w.ended, w.discarded = Request{}, Sidecar{}, machine.Accounting{}, false, false, false
+		return w.result(j.Kind, nil)
+	case JobDiscard:
+		if w.part == nil {
+			r = w.result(j.Kind, nil)
+			if w.sh.Gate.Load() != machine.GateClosedDiscard {
+				r.Err = &Error{Kind: KindInvalid, Op: "discard", Err: errors.New("gate is not closed for discard")}
+			} else {
+				r.Exists, r.Err = w.s.discardName(j.Request)
+			}
+			return r
+		}
+	}
+	if w.part == nil && !w.ended {
+		// Nothing is open: no data job can run. A job after a handoff is
+		// answered below, as before (the attempt has ended).
+		return w.result(j.Kind, &Error{Kind: KindClosed, Op: j.Kind.String(), Err: errNoPartial})
+	}
 	switch j.Kind {
 	case JobChunk:
 		if w.ended {
@@ -478,10 +605,11 @@ func (w *Worker) finalize(j Job) Result {
 		r.Err = &Error{Kind: KindInvalid, Op: "finalize", Err: errUnsizedFinalize}
 		return r
 	}
-	// F0: final permissions, then fsync. Still cancellable.
+	// F0: final permissions, then fsync. Still cancellable. Only a failed
+	// sync poisons the worker; a refused chmod is an I/O error.
 	err := w.s.fs.fp.do(StepF0, func() error {
 		if err := w.part.Chmod(w.s.mode); err != nil {
-			return err
+			return &Error{Kind: KindIO, Op: "F0", Err: err}
 		}
 		return ignoringEINTR(func() error { return unix.Fsync(int(w.part.Fd())) })
 	})
@@ -489,12 +617,18 @@ func (w *Worker) finalize(j Job) Result {
 		if !errors.Is(err, errCrash) {
 			w.restorePrivate()
 		}
-		r.Err = w.syncFailed("F0", err)
+		var se *Error
+		if errors.As(err, &se) {
+			r.Err = se
+		} else {
+			r.Err = w.syncFailed("F0", err)
+		}
 		return r
 	}
 	// G: claim the gate. Losing to Cancel means publishing nothing, and the
 	// partial that stays behind gets its private mode back from F0.
 	if _, ok := w.sh.Gate.Claim(); !ok {
+		r.GateLost = true
 		if err := w.restorePrivate(); err != nil {
 			r.Err = ioError("F0", err)
 		}
@@ -502,6 +636,9 @@ func (w *Worker) finalize(j Job) Result {
 	}
 	r.Claimed = true
 	w.sh.Ledger.Advance(machine.LedgerClaimed)
+	if w.sh.Claimed != nil {
+		w.sh.Claimed()
+	}
 	// fail ends a claimed finalisation that did not publish: F1 failed, or F2
 	// is conclusively not published (Absent, or Different with no rename
 	// left). The partial stays at P, so it gets its private mode back from
@@ -510,7 +647,7 @@ func (w *Worker) finalize(j Job) Result {
 		w.restorePrivate()
 		r.Err = err
 		w.sh.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
-			Retry: machine.Classify(kind), IntentPersisted: intent}, "")
+			Retry: machine.Classify(kind), IntentPersisted: intent}, "", err)
 		return r
 	}
 	for attempt := 0; ; attempt++ {
@@ -520,7 +657,11 @@ func (w *Worker) finalize(j Job) Result {
 				return r
 			}
 			intent := w.sc.Phase == PhaseFinalizing
-			return fail(machine.KindDurabilityFailed, intent, err)
+			kind := machine.KindDurabilityFailed
+			if KindOf(err) == KindInternal {
+				kind = machine.KindInternal // a plan error is a bug, not a disk problem
+			}
+			return fail(kind, intent, err)
 		}
 		w.sh.Ledger.Advance(machine.LedgerIntentDurable)
 		w.sh.Ledger.Advance(machine.LedgerPublishInFlight)
@@ -700,7 +841,7 @@ func (w *Worker) cleanup(r Result, j Job, final string, linked bool) Result {
 	} else {
 		w.sh.Ledger.Advance(machine.LedgerCleaned)
 	}
-	w.sh.commit(out, final) // F6
+	w.sh.commit(out, final, nil) // F6
 	return r
 }
 
@@ -762,23 +903,15 @@ func (rec *Record) AfterPanic() bool { return rec.afterPanic }
 // settled; a settled record has released its lock.
 func (rec *Record) Probe(afterPanic bool) (ProbeResult, bool) {
 	res := rec.s.probe(rec.final, rec.base+suffixPartial, rec.id)
-	switch res {
-	case ProbeSame:
-		rec.sh.Ledger.Advance(machine.LedgerPublished)
-		rec.sh.commit(machine.Outcome{Kind: machine.TerminalCompleted,
-			Publication: machine.PublicationNameUnconfirmed, CleanupPending: true}, rec.final)
-	case ProbeAbsent:
-		kind := machine.KindStorage
-		if afterPanic {
-			kind = machine.KindInternal
-		}
-		rec.sh.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: kind,
-			Retry: machine.Classify(kind), IntentPersisted: true}, "")
-	case ProbeDifferent:
-		rec.sh.commit(machine.Outcome{Kind: machine.TerminalFailed, Failure: machine.KindFinalExists,
-			Retry: machine.Classify(machine.KindFinalExists), IntentPersisted: true}, "")
-	default:
+	o, ok := machine.ProbeCommit(res.machine(), afterPanic)
+	if !ok {
 		return res, false
+	}
+	if o.Kind == machine.TerminalCompleted {
+		rec.sh.Ledger.Advance(machine.LedgerPublished)
+		rec.sh.commit(o, rec.final, nil)
+	} else {
+		rec.sh.commit(o, "", nil)
 	}
 	rec.Close()
 	return res, true
@@ -795,12 +928,12 @@ func (rec *Record) Close() {
 }
 
 // commit commits o and, if it won, calls Committed.
-func (sh *Shared) commit(o machine.Outcome, final string) bool {
+func (sh *Shared) commit(o machine.Outcome, final string, cause error) bool {
 	if !sh.Outcome.Commit(o) {
 		return false
 	}
 	if sh.Committed != nil {
-		sh.Committed(o, final)
+		sh.Committed(o, final, cause)
 	}
 	return true
 }

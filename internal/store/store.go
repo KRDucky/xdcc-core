@@ -5,6 +5,7 @@ package store
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,9 +95,10 @@ func open(path string, opts Options, fp *failpoints) (*Store, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	uid := uint32(os.Geteuid())
 	return &Store{
-		fs: &dirFS{dir: dir, fp: fp}, dev: info.dev, mode: opts.Mode.Perm() &^ 0o111,
-		now: opts.Now, uid: uint32(os.Geteuid()), path: path,
+		fs: &dirFS{dir: dir, fp: fp, uid: uid}, dev: info.dev, mode: opts.Mode.Perm() &^ 0o111,
+		now: opts.Now, uid: uid, path: path,
 	}, nil
 }
 
@@ -158,6 +160,10 @@ type Request struct {
 	Size    uint64
 	Unsized bool
 	Overlap uint64 // O, bytes re-read and compared on resume
+	// SHA256 is the digest the host expects, if any. Only owns reads it: a
+	// recovered publication is this request's only if the sidecar recorded
+	// the same digest, which recovery checked before publishing.
+	SHA256 *[32]byte
 }
 
 func (r Request) base() string { return string(r.Name.Bytes()) }
@@ -229,6 +235,20 @@ const (
 )
 
 var probeNames = [probeCount]string{"same", "absent", "different", "indeterminate"}
+
+// machine converts the result to the machine's ProbeResult, whose values
+// are in another order: by name, never by number.
+func (p ProbeResult) machine() machine.ProbeResult {
+	switch p {
+	case ProbeSame:
+		return machine.ProbeSame
+	case ProbeAbsent:
+		return machine.ProbeAbsent
+	case ProbeDifferent:
+		return machine.ProbeDifferent
+	}
+	return machine.ProbeIndeterminate
+}
 
 func (p ProbeResult) String() string {
 	if p < probeCount {
@@ -324,77 +344,172 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-// Begin opens or creates the partial for req and starts its worker. A new
-// request runs finalisation recovery for this partial first (§7.10). The
-// returned accounting is the attempt's starting point (§7.6).
+// Begin starts a worker and opens or creates the partial for req as its
+// first job (JobOpen), waiting for it. The returned accounting is the
+// attempt's starting point (§7.6). A request whose finalizing partial
+// recovery publishes gets no worker and an error of KindPublished.
 //
-// The worker holds a reference on the store until it releases its
-// descriptor, or hands it to a Record, which then holds it until Close.
+// The engine sends JobOpen itself, without waiting; Begin is for callers that
+// want the old synchronous form.
 func (s *Store) Begin(req Request, sh *Shared) (*Worker, machine.Accounting, error) {
-	if err := s.ref("begin"); err != nil {
+	w, err := s.Start(sh)
+	if err != nil {
 		return nil, machine.Accounting{}, err
 	}
-	w, acc, err := s.begin(req, sh)
-	if w == nil {
-		s.unref()
+	r := w.Do(Job{Kind: JobOpen, Request: req})
+	if r.Err == nil && r.Published {
+		r.Err = &Error{Kind: KindPublished, Op: "begin", Err: errors.New("recovery published " + r.Path)}
 	}
-	return w, acc, err
+	if r.Err != nil {
+		close(w.jobs)
+		<-w.exited
+		return nil, machine.Accounting{}, r.Err
+	}
+	return w, r.Accounting, nil
 }
 
-func (s *Store) begin(req Request, sh *Shared) (*Worker, machine.Accounting, error) {
-	if req.Name.IsZero() {
-		return nil, machine.Accounting{}, &Error{Kind: KindInvalid, Op: "begin", Err: errors.New("zero name")}
+// owns reports whether sc records r's transfer: the same network, bot and
+// pack and, when r has them, the same wire name, size and digest. A request
+// known only by name (no wire name yet, before the offer) is matched on the
+// rest. A recovery that publishes a partial its request owns has published
+// that request's file (§7.10, "Where recovery runs").
+func (r Request) owns(sc Sidecar) bool {
+	if sc.Network != r.Network || sc.Bot != r.Bot || sc.Pack != r.Pack {
+		return false
 	}
-	if sh == nil {
-		sh = &Shared{}
+	if r.WireName != nil && (sc.WireNameB64 != base64.StdEncoding.EncodeToString(r.WireName) ||
+		sc.Unsized != r.Unsized || sc.Size != r.sidecarSize()) {
+		return false
+	}
+	if r.SHA256 != nil && (sc.SHA256 == nil || *sc.SHA256 != fmt.Sprintf("%x", *r.SHA256)) {
+		return false
+	}
+	return true
+}
+
+// recoverFor runs the new-request recovery pass (§7.10) for base if its
+// sidecar is finalizing, on the calling worker. It reports the entry when
+// recovery ran, and whether it published the file req owns.
+func (s *Store) recoverFor(base string, req Request) (*RecoveryEntry, bool) {
+	sc, present, err := s.fs.readSidecar(base + suffixSidecar)
+	if err != nil || !present || sc.Phase != PhaseFinalizing {
+		return nil, false
+	}
+	e, ok := s.recoverOne(base, nil)
+	if !ok {
+		return nil, false // settled meanwhile
+	}
+	return &e, e.Published && req.owns(e.sc)
+}
+
+// open is JobOpen: the new-request recovery pass for a finalizing sidecar,
+// then open or create the partial (§7.9, §7.10). The sidecar that decides
+// is read while the partial's lock is held, so a finalisation recorded by
+// another request before the lock is seen.
+func (w *Worker) open(j Job) Result {
+	r := w.result(JobOpen, nil)
+	req := j.Request
+	switch {
+	case w.part != nil || w.discarded:
+		r.Err = &Error{Kind: KindInvalid, Op: "open", Err: errors.New("a partial is already open")}
+		return r
+	case req.Name.IsZero():
+		r.Err = &Error{Kind: KindInvalid, Op: "open", Err: errors.New("zero name")}
+		return r
 	}
 	base := req.base()
-	sc, scPresent, scErr := s.fs.readSidecar(base + suffixSidecar)
-	if scErr == nil && scPresent && sc.Phase == PhaseFinalizing {
-		entry, _ := s.recoverOne(base) // nothing to recover leaves an empty entry
-		if entry.Held != HeldNone {
-			return nil, machine.Accounting{}, held("begin", entry.Held)
-		}
-		if entry.Err != nil {
-			return nil, machine.Accounting{}, ioError("begin", entry.Err)
-		}
-		// Recovery published or kept the partial; reread what is left.
-		sc, scPresent, scErr = s.fs.readSidecar(base + suffixSidecar)
-		if scErr == nil && scPresent && sc.Phase == PhaseFinalizing {
-			return nil, machine.Accounting{}, held("begin", HeldPublicationUnknown)
+	if e, ours := w.s.recoverFor(base, req); e != nil {
+		r.Recovery = e
+		switch {
+		case ours:
+			r.Published, r.Path, r.Length = true, e.Final, e.sc.Size
+			return r
+		case e.Published:
+			// Another transfer's file: this request goes on, and its own
+			// publication meets the name as a conflict.
+		case e.Held != HeldNone:
+			r.Err = held("open", e.Held)
+			return r
+		case e.Err != nil:
+			r.Err = ioError("open", e.Err)
+			return r
 		}
 	}
+	if err := w.s.ref("open"); err != nil {
+		r.Err = err
+		return r
+	}
+	acc, err := w.openPartial(req)
+	if err != nil {
+		w.s.unref()
+		r.Err = err
+		return r
+	}
+	w.ended = false
+	r.Accounting = acc
+	return r
+}
 
-	part, err := s.fs.open(StepOpen, base+suffixPartial, os.O_RDWR, 0)
+// openPartial resumes the partial at base, or creates it. On success the
+// worker holds it, with the reference open took.
+func (w *Worker) openPartial(req Request) (machine.Accounting, error) {
+	base := req.base()
+	part, err := w.s.fs.open(StepOpen, base+suffixPartial, os.O_RDWR, 0)
 	switch {
 	case err == nil:
-		return s.resume(req, sh, part, sc, scPresent, scErr)
+		return w.resume(req, part)
 	case errors.Is(err, errCrash):
-		return nil, machine.Accounting{}, &Error{Kind: KindIO, Op: "begin", Err: errCrash}
+		return machine.Accounting{}, &Error{Kind: KindIO, Op: "begin", Err: errCrash}
 	case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR):
-		return nil, machine.Accounting{}, held("begin", HeldNotRegular) // a symlink, or a path that leaves the directory
+		return machine.Accounting{}, held("begin", HeldNotRegular) // a symlink, or a path that leaves the directory
 	case errors.Is(err, unix.EISDIR):
-		return nil, machine.Accounting{}, held("begin", HeldNotRegular)
+		return machine.Accounting{}, held("begin", HeldNotRegular)
 	case !isNotExist(err):
-		return nil, machine.Accounting{}, ioError("begin", err)
+		return machine.Accounting{}, ioError("begin", err)
 	}
-	if scErr != nil || scPresent {
-		// A sidecar without its partial: synced data is gone.
-		return nil, machine.Accounting{}, held("begin", HeldPartialMissing)
+	// No partial. A sidecar without one is held: its synced data is gone.
+	// The create below is exclusive, so a request that creates the partial
+	// meanwhile makes this one busy.
+	switch _, scPresent, scErr := w.s.fs.readSidecar(base + suffixSidecar); {
+	case errors.Is(scErr, errCrash):
+		return machine.Accounting{}, &Error{Kind: KindIO, Op: "begin", Err: errCrash}
+	case scErr != nil || scPresent:
+		return machine.Accounting{}, held("begin", HeldPartialMissing)
 	}
-	return s.create(req, sh)
+	return w.create(req)
+}
+
+// heldOfSidecar is the held reason for a sidecar that could not be read, or
+// def for an I/O error.
+func heldOfSidecar(err error, def HeldReason) HeldReason {
+	switch {
+	case errors.Is(err, errSidecarVersion):
+		return HeldUnknownVersion
+	case errors.Is(err, errSidecarCorrupt):
+		return HeldCorruptSidecar
+	case errors.Is(err, errSidecarForeign):
+		return HeldForeignOwner
+	}
+	return def
+}
+
+// adopt makes the worker the owner of an open, locked partial.
+func (w *Worker) adopt(req Request, part *os.File, info fileInfo, sc Sidecar, acc machine.Accounting) {
+	w.req, w.part, w.id, w.sc, w.acc = req, part, w.s.idOf(info), sc, acc
+	w.poisoned, w.dirSync = false, true
 }
 
 // create makes a new partial: exclusive create, then the first sidecar with
 // durable_offset 0 through CP3 to CP6, before any data (§7.9 "Creation").
-func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, error) {
+func (w *Worker) create(req Request) (machine.Accounting, error) {
+	s := w.s
 	base := req.base()
 	part, err := s.fs.open(StepCreate, base+suffixPartial, os.O_RDWR|os.O_CREATE|os.O_EXCL, partialMode)
 	if err != nil {
 		if errors.Is(err, unix.EEXIST) {
-			return nil, machine.Accounting{}, held("create", HeldBusy) // another request created it first
+			return machine.Accounting{}, held("create", HeldBusy) // another request created it first
 		}
-		return nil, machine.Accounting{}, ioError("create", err)
+		return machine.Accounting{}, ioError("create", err)
 	}
 	info, err := fstat(part)
 	if err != nil {
@@ -402,7 +517,7 @@ func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, er
 		// still hold this file, so it is left; removing it could delete a
 		// file this call did not create.
 		part.Close()
-		return nil, machine.Accounting{}, ioError("create", err)
+		return machine.Accounting{}, ioError("create", err)
 	}
 	if err := s.fs.lock(part); err != nil {
 		// Nothing is written yet, so only the new partial is removed: kept,
@@ -414,11 +529,11 @@ func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, er
 			s.fs.syncDir(stepCount)
 		}
 		part.Close()
-		return nil, machine.Accounting{}, ioError("create", err)
+		return machine.Accounting{}, ioError("create", err)
 	}
 	acc, _ := machine.NewAccounting(req.Size, 0, 0, req.Overlap)
 	now := s.timestamp()
-	w := newWorker(s, req, sh, part, info, Sidecar{
+	w.adopt(req, part, info, Sidecar{
 		Version: sidecarVersion, Phase: PhaseReceiving, Network: req.Network, Bot: req.Bot,
 		Pack: req.Pack, WireNameB64: base64.StdEncoding.EncodeToString(req.WireName),
 		Size: req.sidecarSize(), Unsized: req.Unsized, Created: now, Updated: now,
@@ -427,11 +542,18 @@ func (s *Store) create(req Request, sh *Shared) (*Worker, machine.Accounting, er
 		if !errors.Is(err, errCrash) { // a killed process cleans nothing up
 			s.abandonCreate(base, info)
 		}
-		part.Close() // not w.release(): the worker never started, and Begin drops the reference
-		return nil, machine.Accounting{}, ioError("create", err)
+		w.disown()
+		return machine.Accounting{}, ioError("create", err)
 	}
-	w.start()
-	return w, acc, nil
+	return acc, nil
+}
+
+// disown closes a partial the worker adopted and must not keep, without a
+// checkpoint and without dropping open's reference, which open's caller does.
+func (w *Worker) disown() {
+	w.part.Close()
+	w.part = nil
+	w.req, w.sc, w.acc, w.poisoned = Request{}, Sidecar{}, machine.Accounting{}, false
 }
 
 // abandonCreate removes what a create left when its first sidecar failed:
@@ -457,10 +579,15 @@ func (s *Store) removeCreated(base string, info fileInfo) {
 	}
 }
 
-func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPresent bool, scErr error) (*Worker, machine.Accounting, error) {
-	fail := func(err error) (*Worker, machine.Accounting, error) {
+// resume adopts an existing partial. The sidecar is read only once the
+// partial's lock is held: read before it, a finalisation another request
+// recorded meanwhile would be missed, and this worker's first checkpoint
+// would overwrite its intent and lower the recorded durable offset.
+func (w *Worker) resume(req Request, part *os.File) (machine.Accounting, error) {
+	s := w.s
+	fail := func(err error) (machine.Accounting, error) {
 		part.Close()
-		return nil, machine.Accounting{}, err
+		return machine.Accounting{}, err
 	}
 	info, err := fstat(part)
 	if err != nil {
@@ -481,15 +608,18 @@ func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPre
 	if info.nlink != 1 {
 		return fail(held("begin", HeldUnexpectedLinks))
 	}
+	sc, scPresent, scErr := s.fs.readSidecar(req.base() + suffixSidecar)
 	switch {
-	case errors.Is(scErr, errSidecarVersion):
-		return fail(held("begin", HeldUnknownVersion))
-	case errors.Is(scErr, errSidecarCorrupt):
-		return fail(held("begin", HeldCorruptSidecar))
+	case scErr != nil && heldOfSidecar(scErr, HeldNone) != HeldNone:
+		return fail(held("begin", heldOfSidecar(scErr, HeldNone)))
 	case scErr != nil:
 		return fail(ioError("begin", scErr))
 	case !scPresent:
 		return fail(held("begin", HeldOrphan))
+	case sc.Phase == PhaseFinalizing:
+		// Recorded after this request's recovery pass looked: only
+		// recovery may settle it.
+		return fail(held("begin", HeldPublicationUnknown))
 	case !req.matches(sc):
 		return fail(held("begin", HeldIdentityMismatch))
 	}
@@ -504,20 +634,19 @@ func (s *Store) resume(req Request, sh *Shared, part *os.File, sc Sidecar, scPre
 	if err := s.fs.unlink(stepCount, req.base()+suffixTemp); err != nil && !isNotExist(err) {
 		return fail(ioError("begin", err))
 	}
-	w := newWorker(s, req, sh, part, info, sc, acc)
-	w.start()
-	return w, acc, nil
+	w.adopt(req, part, info, sc, acc)
+	return acc, nil
 }
 
 // Restart deletes the partial and sidecar under name so a transfer can start
 // from zero (the host's DecideRestartFromZero, ARCHITECTURE.md §8.5). It
 // refuses, changing nothing, while publication is unknown, for a sidecar of
-// an unknown version or one it cannot read, for a busy partial, and for
-// anything that is not a regular file we own with one link. It reads the
-// sidecar while it holds the partial's lock, so a finalisation recorded
-// before the lock is seen, and deletes the partial only if the name still
-// holds the file it locked. With no partial it claims the name first, as a
-// create does (restartMissing).
+// an unknown version, another user's, or one it cannot read, for a busy
+// partial, and for anything that is not a regular file we own with one link.
+// It reads the sidecar while it holds the partial's lock, so a finalisation
+// recorded before the lock is seen, and deletes the partial only if the name
+// still holds the file it locked. With no partial it claims the name first,
+// as a create does (restartMissing).
 //
 // The last check and the unlink are two calls by name: Linux has no unlink
 // by descriptor. A local actor that renames another file onto the name
@@ -527,33 +656,82 @@ func (s *Store) Restart(name policy.SafeName) error {
 	if name.IsZero() {
 		return &Error{Kind: KindInvalid, Op: "restart", Err: errors.New("zero name")}
 	}
-	base := string(name.Bytes())
-	// checkSidecar refuses while publication may be unknown: a finalizing
-	// sidecar, an unknown version, or one that cannot be read. A corrupt
-	// sidecar records nothing and may be restarted (§8.5).
-	checkSidecar := func() error {
-		sc, scPresent, scErr := s.fs.readSidecar(base + suffixSidecar)
-		switch {
-		case errors.Is(scErr, errSidecarVersion):
-			return held("restart", HeldUnknownVersion)
-		case errors.Is(scErr, errSidecarCorrupt):
+	if err := s.ref("restart"); err != nil {
+		return err
+	}
+	defer s.unref()
+	// A corrupt sidecar records nothing and may be restarted (§8.5).
+	return s.remove(string(name.Bytes()), "restart", func(sc Sidecar, present bool, err error) error {
+		if errors.Is(err, errSidecarCorrupt) {
 			return nil
-		case scErr != nil:
-			return ioError("restart", scErr)
-		case scPresent && sc.Phase == PhaseFinalizing:
-			return held("restart", HeldPublicationUnknown)
+		}
+		return checkRemovable(sc, present, err, "restart")
+	})
+}
+
+// checkRemovable refuses while publication may be unknown: a finalizing
+// sidecar, an unknown version, another user's, or one that cannot be read.
+func checkRemovable(sc Sidecar, present bool, err error, op string) error {
+	switch {
+	case err != nil && heldOfSidecar(err, HeldNone) != HeldNone:
+		return held(op, heldOfSidecar(err, HeldNone))
+	case err != nil:
+		return ioError(op, err)
+	case present && sc.Phase == PhaseFinalizing:
+		return held(op, HeldPublicationUnknown)
+	}
+	return nil
+}
+
+// discardName deletes the partial and sidecar of a cancelled transfer that
+// holds no worker on them, as CancelAndDiscard asks between attempts. It is
+// Restart's locked, identity-checked deletion, and it deletes only a partial
+// whose sidecar records req's transfer and is not finalizing: it never
+// publishes, and never deletes another transfer's partial or one held for
+// the host. With neither file there is nothing to do.
+func (s *Store) discardName(req Request) (bool, error) {
+	if req.Name.IsZero() {
+		return false, &Error{Kind: KindInvalid, Op: "discard", Err: errors.New("zero name")}
+	}
+	if err := s.ref("discard"); err != nil {
+		return false, err
+	}
+	defer s.unref()
+	base := req.base()
+	if s.fs.stat(stepCount, base+suffixPartial).absent && s.fs.stat(stepCount, base+suffixSidecar).absent {
+		return false, nil
+	}
+	return true, s.remove(base, "discard", func(sc Sidecar, present bool, err error) error {
+		if err := checkRemovable(sc, present, err, "discard"); err != nil {
+			return err
+		}
+		switch {
+		case !present:
+			return held("discard", HeldOrphan) // nothing says whose partial it is
+		case !req.owns(sc):
+			return held("discard", HeldIdentityMismatch)
 		}
 		return nil
+	})
+}
+
+// remove deletes base's partial and sidecar if check, given the sidecar read
+// under the partial's lock, allows it. It is Restart's body; op names the
+// caller in errors.
+func (s *Store) remove(base, op string, check func(Sidecar, bool, error) error) error {
+	checkSidecar := func() error {
+		sc, scPresent, scErr := s.fs.readSidecar(base + suffixSidecar)
+		return check(sc, scPresent, scErr)
 	}
 	removeSidecar := func() error {
 		// The sidecar, and a temporary one a crash left between CP3 and CP5.
 		for _, n := range []string{base + suffixSidecar, base + suffixTemp} {
 			if err := s.fs.unlink(stepCount, n); err != nil && !isNotExist(err) {
-				return ioError("restart", err)
+				return ioError(op, err)
 			}
 		}
 		if _, err := s.fs.syncDir(stepCount); err != nil {
-			return ioError("restart", err)
+			return ioError(op, err)
 		}
 		return nil
 	}
@@ -561,40 +739,40 @@ func (s *Store) Restart(name policy.SafeName) error {
 	switch {
 	case err == nil:
 	case isNotExist(err):
-		return s.restartMissing(base, checkSidecar)
+		return s.restartMissing(base, op, checkSidecar)
 	case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EISDIR):
-		return held("restart", HeldNotRegular)
+		return held(op, HeldNotRegular)
 	default:
-		return ioError("restart", err)
+		return ioError(op, err)
 	}
 	defer part.Close()
 	info, err := fstat(part)
 	if err != nil {
-		return ioError("restart", err)
+		return ioError(op, err)
 	}
 	switch {
 	case !info.regular():
-		return held("restart", HeldNotRegular)
+		return held(op, HeldNotRegular)
 	case info.uid != s.uid:
-		return held("restart", HeldForeignOwner)
+		return held(op, HeldForeignOwner)
 	}
 	if err := s.fs.lock(part); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return held("restart", HeldBusy)
+			return held(op, HeldBusy)
 		}
-		return ioError("restart", err)
+		return ioError(op, err)
 	}
 	if info.nlink != 1 {
-		return held("restart", HeldUnexpectedLinks)
+		return held(op, HeldUnexpectedLinks)
 	}
 	if err := checkSidecar(); err != nil {
 		return err
 	}
 	if l := s.fs.stat(stepCount, base+suffixPartial); !l.present || !s.idOf(info).is(l.info) {
-		return held("restart", HeldBusy) // the name changed under us
+		return held(op, HeldBusy) // the name changed under us
 	}
 	if err := s.fs.unlink(stepCount, base+suffixPartial); err != nil && !isNotExist(err) {
-		return ioError("restart", err)
+		return ioError(op, err)
 	}
 	return removeSidecar()
 }
@@ -607,29 +785,29 @@ func (s *Store) Restart(name policy.SafeName) error {
 // the name taken and is held busy. The claim is removed last, so a crash
 // leaves at worst an empty partial with or without the sidecar: held as
 // Orphan, or as a resume from zero, as a crash during creation would.
-func (s *Store) restartMissing(base string, checkSidecar func() error) error {
+func (s *Store) restartMissing(base, op string, checkSidecar func() error) error {
 	claim, err := s.fs.open(StepCreate, base+suffixPartial, os.O_RDWR|os.O_CREATE|os.O_EXCL, partialMode)
 	switch {
 	case errors.Is(err, unix.EEXIST):
-		return held("restart", HeldBusy) // a partial was created meanwhile
+		return held(op, HeldBusy) // a partial was created meanwhile
 	case err != nil:
-		return ioError("restart", err)
+		return ioError(op, err)
 	}
 	defer claim.Close()
 	info, err := fstat(claim)
 	if err != nil {
-		return ioError("restart", err) // without its identity the claim cannot be removed safely
+		return ioError(op, err) // without its identity the claim cannot be removed safely
 	}
 	if err := s.fs.lock(claim); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			// A request that found the empty partial holds it now; with
 			// the sidecar's offset 0 it may resume it. It is no longer ours.
-			return held("restart", HeldBusy)
+			return held(op, HeldBusy)
 		}
 		if !errors.Is(err, errCrash) {
 			s.removeCreated(base, info)
 		}
-		return ioError("restart", err)
+		return ioError(op, err)
 	}
 	if err := checkSidecar(); err != nil {
 		s.removeCreated(base, info)
@@ -639,16 +817,16 @@ func (s *Store) restartMissing(base string, checkSidecar func() error) error {
 	for _, n := range []string{base + suffixSidecar, base + suffixTemp} {
 		if err := s.fs.unlink(stepCount, n); err != nil && !isNotExist(err) {
 			s.removeCreated(base, info)
-			return ioError("restart", err)
+			return ioError(op, err)
 		}
 	}
 	if l := s.fs.stat(stepCount, base+suffixPartial); l.present && l.info.sameFile(info) {
 		if err := s.fs.unlink(stepCount, base+suffixPartial); err != nil && !isNotExist(err) {
-			return ioError("restart", err)
+			return ioError(op, err)
 		}
 	}
 	if _, err := s.fs.syncDir(stepCount); err != nil {
-		return ioError("restart", err)
+		return ioError(op, err)
 	}
 	return nil
 }

@@ -21,8 +21,12 @@
 // # Concurrency
 //
 // Client and Transfer are safe for concurrent use. Everything the library
-// starts runs in its own goroutines, recovers panics, and never waits on the
-// host: event streams are optional, and Wait alone is enough. A context
+// starts runs in its own goroutines and never waits on the host: event
+// streams are optional, and Wait alone is enough. A panic in library or host
+// code running in them, such as a Config.Dial function or a net.Conn it
+// returns, is recovered and fails the transfer with KindInternal; helper
+// goroutines that only forward a value have no recover (ARCHITECTURE.md §6,
+// "Panics"). A context
 // passed to a method bounds that call only; a transfer outlives the context
 // given to Request.
 //

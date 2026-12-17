@@ -43,9 +43,17 @@ const (
 
 // mail is one item for a transfer. Byte slices point into an InboundLine,
 // which nothing modifies after delivery.
+//
+// gen and idle say which request the mail belongs to, as the session saw
+// it when it delivered the mail: the transfer's request generation (sent
+// with expectOffer), and whether the route was between requests. The
+// mailbox is the transfer's, not the attempt's, so an attempt uses them to
+// tell mail for its own request from mail left by an earlier one or by the
+// retry wait (R1).
 type mail struct {
 	kind   mailKind
-	epoch  link.Epoch
+	gen    uint64
+	idle   bool
 	offer  proto.DCCOffer
 	accept proto.DCCAccept
 	text   []byte
@@ -95,6 +103,7 @@ type sessionReq struct {
 	expect expectKind
 	tail   proto.ReplyTail
 	pos    uint64 // expectAccept: the RESUME's position
+	gen    uint64 // expectOffer: the transfer's request generation
 }
 
 // routePhase is where a route is in its current request, as the session
@@ -114,6 +123,7 @@ type route struct {
 	t     *transfer
 	bots  [][]byte // the requested bot first, then accepted nicks
 	phase routePhase
+	gen   uint64          // the transfer's generation of the current request
 	order uint64          // when the current request was made: lower is older
 	name  []byte          // wire name of the last offer delivered, nil before one
 	tail  proto.ReplyTail // the pending RESUME's tail; Kind None when none
@@ -142,6 +152,11 @@ func (rt *route) retire() {
 	}
 	rt.earlier = append(rt.earlier, sentResume{rt.tail, rt.pos})
 	rt.tail, rt.pos = proto.ReplyTail{}, 0
+}
+
+// mail returns mail of kind stamped with the route's current request.
+func (rt *route) mail(kind mailKind) mail {
+	return mail{kind: kind, gen: rt.gen, idle: rt.phase == phaseIdle}
 }
 
 // lateAccept reports whether a CTCP is an ACCEPT that answers one of the
@@ -321,19 +336,20 @@ func (s *session) goDown(permanent bool) {
 	s.ready = false
 	s.dropped.Add(uint64(len(s.out)))
 	s.out = nil
+	// A held request fails as the link does: for good when it closed.
+	errHeld, kind := errLinkDown, mailLinkDown
+	if permanent {
+		s.closed = true
+		errHeld, kind = errLinkClosed, mailLinkClosed
+	}
 	for _, r := range s.held {
 		if r.take() {
-			r.reply <- errLinkDown
+			r.reply <- errHeld
 		}
 	}
 	s.held = nil
-	kind := mailLinkDown
-	if permanent {
-		s.closed = true
-		kind = mailLinkClosed
-	}
-	for t := range s.routes {
-		t.deliver(mail{kind: kind, epoch: s.epoch})
+	for t, rt := range s.routes {
+		t.deliver(rt.mail(kind))
 	}
 }
 
@@ -363,7 +379,7 @@ func (s *session) request(r sessionReq) {
 		case expectOffer:
 			rt.retire()
 			s.order++
-			rt.phase, rt.order = phaseAwaiting, s.order
+			rt.phase, rt.order, rt.gen = phaseAwaiting, s.order, r.gen
 		case expectAccept:
 			rt.retire()
 			rt.tail, rt.pos = r.tail, r.pos
@@ -469,13 +485,20 @@ func (s *session) line(l link.InboundLine) {
 			// failing the attempt. The first offer for each request
 			// always passes and spends nothing, so retries and later
 			// requests never wait for a flood's budget to refill.
-			if rt.phase == phaseOffered && s.rate != nil && !s.rate.Check(sender, time.Since(s.start)).IsAllowed() {
+			// Offers to a route between requests answer none, and are
+			// limited the same way.
+			if rt.phase != phaseAwaiting && s.rate != nil && !s.rate.Check(sender, time.Since(s.start)).IsAllowed() {
 				s.limited.Add(1)
 				s.ignored.Add(1)
 				return
 			}
-			rt.phase, rt.name = phaseOffered, append(rt.name[:0], m.Offer.WireName.Bytes()...)
-			rt.t.deliver(mail{kind: mailOffer, epoch: s.epoch, offer: m.Offer})
+			ml := rt.mail(mailOffer)
+			ml.offer = m.Offer
+			if !ml.idle {
+				rt.phase = phaseOffered
+			}
+			rt.name = append(rt.name[:0], m.Offer.WireName.Bytes()...)
+			rt.t.deliver(ml)
 			return
 		}
 		var acc proto.DCCAccept
@@ -496,12 +519,16 @@ func (s *session) line(l link.InboundLine) {
 		if m, err := proto.ParseDCC(c.CTCP, rt.tail.Kind); err == nil {
 			acc = m.Accept
 		}
-		rt.t.deliver(mail{kind: mailAccept, epoch: s.epoch, accept: acc})
+		ml := rt.mail(mailAccept)
+		ml.accept = acc
+		rt.t.deliver(ml)
 		return
 	}
 	if equalFoldASCII(cmd, "NOTICE") && msg.NumParams() == 2 && s.cm.Equal(msg.Param(0), s.own) {
 		if rt := s.pick(sender, func(rt *route) (bool, uint8) { return true, uint8(rt.phase) }); rt != nil {
-			rt.t.deliver(mail{kind: mailNotice, epoch: s.epoch, text: msg.Param(1)})
+			ml := rt.mail(mailNotice)
+			ml.text = msg.Param(1)
+			rt.t.deliver(ml)
 			return
 		}
 	}
@@ -576,6 +603,13 @@ func (s *session) nickChange(old, now []byte) {
 		for i, b := range rt.bots {
 			if s.cm.Equal(b, old) {
 				rt.bots[i] = append([]byte(nil), now...)
+				if i == 0 {
+					// Lines to the bot follow it too (R10). A nick
+					// that cannot address a line keeps the last one.
+					if nick, err := proto.ParseBotNick(rt.bots[0]); err == nil {
+						rt.t.botNick.Store(&nick)
+					}
+				}
 			}
 		}
 	}

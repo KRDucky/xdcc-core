@@ -279,12 +279,31 @@ func TestRecoveryRows(t *testing.T) {
 	t.Run("new request runs recovery", func(t *testing.T) {
 		e := newEnv(t)
 		finalizing(t, e, data)
+		// Recovery published the file of this very request (F2): Begin
+		// says so, and opens nothing, so the request is not downloaded
+		// again under the name it now holds.
 		_, _, err := e.s.Begin(e.req("c.bin", uint64(len(data))), &Shared{})
-		// Recovery published the file, so the new request starts a fresh
-		// partial for the same name.
+		if KindOf(err) != KindPublished {
+			t.Fatalf("err %v, want published by recovery", err)
+		}
+		mustEqual(t, e.read("c.bin"), data)
+		if e.exists("c.bin.xdccpart") {
+			t.Fatal("a fresh partial was created")
+		}
+	})
+	t.Run("new request for another pack runs recovery", func(t *testing.T) {
+		e := newEnv(t)
+		finalizing(t, e, data)
+		req := e.req("c.bin", uint64(len(data)))
+		req.Pack++
+		// Another transfer's file: this request opens a fresh partial,
+		// and its own publication meets the name as a conflict.
+		w, _, err := e.s.Begin(req, &Shared{})
 		if err != nil {
 			t.Fatal(err)
 		}
+		close(w.Jobs())
+		<-w.Exited()
 		mustEqual(t, e.read("c.bin"), data)
 	})
 }

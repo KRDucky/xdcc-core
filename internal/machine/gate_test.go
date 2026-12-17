@@ -176,31 +176,14 @@ func TestSupervisorTables(t *testing.T) {
 	}
 }
 
-func TestProbe(t *testing.T) {
-	for n := range lookupCount {
-		for p := range lookupCount {
-			got := Probe(n, p)
-			want := ProbeIndeterminate
-			switch {
-			case n == LookupSame:
-				want = ProbeSame
-			case n == LookupAbsent && p == LookupSame:
-				want = ProbeAbsent
-			case n == LookupDifferent && p == LookupSame:
-				want = ProbeDifferent
-			}
-			if got != want {
-				t.Errorf("final %v partial %v: %v", n, p, got)
-			}
-		}
-	}
+func TestProbeCommit(t *testing.T) {
 	if _, ok := ProbeCommit(ProbeIndeterminate, false); ok {
 		t.Error("INV-20: Indeterminate commits")
 	}
 	if o, _ := ProbeCommit(ProbeAbsent, true); o.Failure != KindInternal || !o.IntentPersisted {
 		t.Errorf("absent after panic: %+v", o)
 	}
-	if o, _ := ProbeCommit(ProbeDifferent, false); o.Failure != KindFinalExists {
+	if o, _ := ProbeCommit(ProbeDifferent, false); o.Failure != KindFinalExists || !o.IntentPersisted {
 		t.Errorf("different: %+v", o)
 	}
 }
@@ -292,7 +275,6 @@ func TestNames(t *testing.T) {
 	check("worker exit", int(workerExitCount), func(i int) string { return WorkerExitAction(i).String() })
 	check("shutdown", int(shutdownCount), func(i int) string { return ShutdownAction(i).String() })
 	check("probe", int(probeCount), func(i int) string { return ProbeResult(i).String() })
-	check("lookup", int(lookupCount), func(i int) string { return Lookup(i).String() })
 	check("state", int(stateCount), func(i int) string { return StateKind(i).String() })
 	check("hint", int(hintCount), func(i int) string { return NoticeHint(i).String() })
 	check("timer", int(timerCount), func(i int) string { return TimerKind(i).String() })

@@ -11,6 +11,7 @@ import (
 	"github.com/KRDucky/xdcc-core/internal/machine"
 	"github.com/KRDucky/xdcc-core/internal/store"
 	"github.com/KRDucky/xdcc-core/policy"
+	"github.com/KRDucky/xdcc-core/proto"
 )
 
 // Transfer is a handle to one requested pack. It is safe for concurrent
@@ -48,14 +49,38 @@ type Transfer struct {
 	decide        chan struct{} // capacity 1: wakes the task after DecideResume
 	decision      ResumeDecision
 	hasDecision   bool
-	resumeChecked bool         // the first look for an existing partial is done
-	failPartial   *PartialInfo // the partial a failure leaves, for TransferError
+	resumeChecked bool          // the first look for an existing partial is done
+	failPartial   *PartialInfo  // the partial a failure leaves, for TransferError
+	lastReq       store.Request // the store request of the last offer taken
+
+	reqGen uint64 // generation of the last request sent; the task's alone
 
 	taskDone   chan struct{} // closed when the transfer task returns
-	workerBusy atomic.Bool   // a storage job is running
+	workerBusy atomic.Bool   // the task waits for its storage worker to exit
+	storageOps atomic.Int32  // storage jobs the task submitted and has not seen answered
 	handedOff  atomic.Bool   // a reconciliation record holds the slot
 	slotHeld   atomic.Bool
+	// closing is set before the task closes the gate to commit a failure,
+	// so a Cancel that finds the gate closed by it answers AlreadyFinished.
+	closing atomic.Bool
+	// botNick is the bot's current nick: the session follows its NICK
+	// changes, and outbound lines go to it (nil: the requested nick).
+	botNick atomic.Pointer[proto.BotNick]
+	// preexisting: the transfer resumed a partial that existed before it,
+	// which it never deletes without a decision (ResumePolicy).
+	preexisting atomic.Bool
 }
+
+// bot returns the nick lines to the bot go to.
+func (t *Transfer) bot() proto.BotNick {
+	if p := t.botNick.Load(); p != nil {
+		return *p
+	}
+	return t.req.bot
+}
+
+// storageBusy reports whether a storage job of this transfer may still run.
+func (t *Transfer) storageBusy() bool { return t.workerBusy.Load() || t.storageOps.Load() > 0 }
 
 type transfer = Transfer
 
@@ -133,17 +158,43 @@ func (t *Transfer) Cancel() CancelDisposition { return t.cancel(false) }
 func (t *Transfer) CancelAndDiscard() CancelDisposition { return t.cancel(true) }
 
 func (t *Transfer) cancel(discard bool) CancelDisposition {
-	_, committed := t.sh.Outcome.Load()
-	d := t.sh.Gate.Cancel(discard, committed)
-	if d == machine.CancelAccepted {
-		t.stop()
+	if _, committed := t.sh.Outcome.Load(); committed {
+		return CancelAlreadyFinished
 	}
-	return CancelDisposition(d)
+	v, changed := t.sh.Gate.Close(discard)
+	switch {
+	case changed:
+		t.stop()
+		return CancelAccepted
+	case v == machine.GateClaimed:
+		return CancelTooLate
+	case t.closing.Load():
+		// The task closed the gate to commit a failure (§6, "Who may
+		// commit"): the transfer has finished, or is about to.
+		return CancelAlreadyFinished
+	}
+	t.stop() // an earlier cancel closed it: idempotent
+	return CancelAccepted
+}
+
+// closeForFailure closes the gate before the task commits a failure that is
+// not a publication's, as §6 "Who may commit" requires. It reports false
+// when a cancel closed it first: the transfer is then Cancelled, not Failed.
+func (t *Transfer) closeForFailure() bool {
+	t.closing.Store(true)
+	v, changed := t.sh.Gate.Close(false)
+	if !changed && v.IsClosed() {
+		t.closing.Store(false)
+		return false
+	}
+	return true
 }
 
 // onCommit runs once, in whichever goroutine committed the outcome: the
 // transfer task, the storage worker, the reconciler or the supervisor.
-func (t *Transfer) onCommit(o machine.Outcome, final string) {
+// cause is the error behind a failure, when one is known (§6, "Error
+// propagation", rule 4).
+func (t *Transfer) onCommit(o machine.Outcome, final string, cause error) {
 	t.mu.Lock()
 	name, size, attempts, disc := t.name, t.size, t.attempts, t.discarded
 	t.mu.Unlock()
@@ -156,7 +207,7 @@ func (t *Transfer) onCommit(o machine.Outcome, final string) {
 		ts.Completed = Completed{Path: final, Size: size, Integrity: IntegrityLevel(o.Integrity),
 			Publication: Publication(o.Publication), CleanupPending: o.CleanupPending, Attempts: attempts}
 	case machine.TerminalFailed:
-		e := &TransferError{Kind: ErrorKind(o.Failure), Retry: RetryClass(o.Retry), IntentPersisted: o.IntentPersisted}
+		e := &TransferError{Kind: ErrorKind(o.Failure), Retry: RetryClass(o.Retry), IntentPersisted: o.IntentPersisted, err: cause}
 		t.mu.Lock()
 		e.Partial = t.failPartial
 		t.mu.Unlock()
@@ -180,12 +231,15 @@ func (t *Transfer) onCommit(o machine.Outcome, final string) {
 	t.c.finished(t)
 }
 
-// setFailure attaches detail to a failure before it is committed.
-func (t *Transfer) commit(o machine.Outcome) bool {
+// commit commits o, with no cause.
+func (t *Transfer) commit(o machine.Outcome) bool { return t.commitCause(o, nil) }
+
+// commitCause commits o with the error that caused a failure.
+func (t *Transfer) commitCause(o machine.Outcome, cause error) bool {
 	if !t.sh.Outcome.Commit(o) {
 		return false
 	}
-	t.onCommit(o, "")
+	t.onCommit(o, "", cause)
 	return true
 }
 
@@ -197,6 +251,14 @@ func (t *Transfer) setFailurePartial(p store.Partial) {
 	info := partialInfo(p)
 	t.mu.Lock()
 	t.failPartial = &info
+	t.mu.Unlock()
+}
+
+// clearFailurePartial forgets the partial an earlier failure left: the
+// last attempt's is the one reported.
+func (t *Transfer) clearFailurePartial() {
+	t.mu.Lock()
+	t.failPartial = nil
 	t.mu.Unlock()
 }
 
@@ -218,4 +280,15 @@ func (t *Transfer) setUnresolved(owner ResolutionOwner, cause UnresolvedCause) {
 	if owner == OwnerNextStartup {
 		t.hub.finishUnresolved() // the stream ends with no Finished (§6)
 	}
+}
+
+// onClaim runs on the storage worker right after it claims the gate:
+// publication has begun, and Cancel now answers TooLate (§6). The status
+// says so at once, not when the task next steps the machine.
+func (t *Transfer) onClaim() {
+	t.status.update(func(s *Status) {
+		if s.State == StateVerifying {
+			s.State = StateFinalizing
+		}
+	})
 }

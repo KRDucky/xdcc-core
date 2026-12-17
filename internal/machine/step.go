@@ -23,12 +23,37 @@ func Step(s State, in Input, now time.Duration, p *Params) (State, []Action) {
 		t.ignore() // a stale or disarmed timer
 		return t.s, t.acts
 	}
-	if s.kind.Negotiating() {
+	switch {
+	case in.Kind == InOpenFailed || in.Kind == InRecovered:
+		t.storageAnswer(in)
+	case s.kind.Negotiating():
 		t.negotiation(in)
-	} else {
+	default:
 		t.data(in)
 	}
 	return t.s, t.acts
+}
+
+// storageAnswer handles what the storage worker answers about the partial
+// before any data job: the open failed, or the request's recovery pass
+// published its file. Either ends the attempt, as long as the Finalize job
+// is not queued; the worker answers its jobs in order, so the answer comes
+// before every data job's, and before Verify's for a complete partial that
+// skips the network.
+func (t *stepper) storageAnswer(in Input) {
+	if t.s.kind > StateVerifying || t.s.awaitingClaim {
+		t.ignore()
+		return
+	}
+	if in.Kind == InOpenFailed {
+		t.fail(in.Err)
+		return
+	}
+	if k := t.s.kind; k >= StateAwaitingOffer && k <= StateResumeRequested {
+		t.emit(Action{Kind: ActSendCancel}) // withdraw the request: the file is here
+	}
+	t.s.integrity = in.Integrity
+	t.complete(in.Publication, in.CleanupPending)
 }
 
 type stepper struct {
@@ -138,7 +163,7 @@ func (t *stepper) negotiation(in Input) {
 		if in.Kind == InRequestSent {
 			t.s.requestedAt = t.now
 			t.s.kind = StateAwaitingOffer
-			t.setTimer(TimerOffer, t.p.OfferWait)
+			t.startOfferWait()
 			return
 		}
 		t.ignore()
@@ -224,7 +249,7 @@ func (t *stepper) notice(h NoticeHint) {
 		if t.s.kind == StateQueued {
 			t.stopTimer(TimerQueue)
 			t.s.kind = StateAwaitingOffer
-			t.setTimer(TimerOffer, t.p.OfferWait)
+			t.startOfferWait()
 		}
 	case HintDenied, HintLocked:
 		t.fail(KindBotDenied)
@@ -240,8 +265,38 @@ func (t *stepper) notice(h NoticeHint) {
 		t.fail(KindAlreadyRequested)
 	case HintClosingConnection:
 		t.fail(KindClosingConnection)
+	default:
+		// Other hints, including "Transfer Completed", end nothing. They
+		// show the bot's output is arriving, so an offer behind them in
+		// its paced queue may still come (§7.7).
+		if t.s.kind == StateAwaitingOffer {
+			t.extendOffer(t.now + t.p.OfferWait)
+		}
 	}
-	// Other hints, including "Transfer Completed", change nothing.
+}
+
+// startOfferWait arms the offer timer for a new wait: after the request,
+// or when a queued request gets its slot.
+func (t *stepper) startOfferWait() {
+	t.s.offerFrom, t.s.offerDue = t.now, t.now+t.p.OfferWait
+	t.setTimer(TimerOffer, t.p.OfferWait)
+}
+
+// extendOffer moves the offer timer out to at, never past OfferLimit after
+// the wait began and never earlier than it is (§7.7), as extendAccept does
+// for the ACCEPT. iroffer queues its offer behind every line it sends
+// before it; a bot that is still talking is lagging, not gone. A bot that
+// says nothing still fails after OfferWait.
+func (t *stepper) extendOffer(at time.Duration) {
+	if t.p.OfferLimit <= t.p.OfferWait {
+		return
+	}
+	at = min(at, t.s.offerFrom+t.p.OfferLimit)
+	if at <= t.s.offerDue {
+		return
+	}
+	t.s.offerDue = at
+	t.setTimer(TimerOffer, at-t.now)
 }
 
 func (t *stepper) firstOffer(o OfferInfo) {
@@ -451,7 +506,7 @@ func (t *stepper) startRate() {
 // catches a sender that sends nothing, and this one a sender that trickles
 // just often enough to keep the stall timer from firing (SECURITY.md T8).
 func (t *stepper) rateWindowEnded() {
-	if t.s.rateRx < t.p.RateBytes {
+	if t.s.rateRx < t.p.RateBytes && t.s.inflight == 0 { // a disk behind is not a slow sender
 		t.fail(KindTooSlow)
 		return
 	}
@@ -566,6 +621,13 @@ func (t *stepper) receiving(in Input) {
 	case InTimer:
 		switch in.Timer {
 		case TimerStall:
+			if t.s.inflight > 0 {
+				// Bytes received wait for the disk, and the sender for
+				// their ACK: the silence is this side's, not the
+				// sender's (§6, "Back-pressure"). Wait on.
+				t.setTimer(TimerStall, t.p.StallWait)
+				return
+			}
 			t.fail(KindStalled)
 		case TimerRate:
 			t.rateWindowEnded()
@@ -757,6 +819,12 @@ func (t *stepper) verifying(in Input) {
 			return
 		}
 		t.terminate(StateCancelled, Outcome{Kind: TerminalCancelled})
+	case InFinalizeFailed:
+		if !t.s.awaitingClaim {
+			t.ignore()
+			return
+		}
+		t.fail(in.Err) // nothing was claimed or published
 	default:
 		t.ignore()
 	}

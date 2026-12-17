@@ -88,6 +88,11 @@ func sameOffer(a, b proto.DCCOffer) bool {
 // and opens the bot's window.
 func (e *closeEchoes) abandoned(bot []byte, o proto.DCCOffer, now time.Time) {
 	e.aborted(bot, now)
+	// The offer's name points into its whole inbound line: keep a copy of
+	// the name only, not the line (R17).
+	if w, err := proto.NewWireName(bytes.Clone(o.WireName.Bytes())); err == nil {
+		o.WireName = w
+	}
 	key := string(foldRFC1459(bot))
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -20,7 +20,7 @@ import (
 
 // Timeouts are the §7.7 timers. Zero fields take the defaults.
 type Timeouts struct {
-	Offer      time.Duration // request to offer, default 60 s
+	Offer      time.Duration // request to offer, default 60 s; up to 4 × while the bot's lines show it lags (§7.7)
 	Queue      time.Duration // in a bot's queue, default 6 h
 	Accept     time.Duration // RESUME to ACCEPT, default 30 s; up to 4 × while the bot lags (§7.7)
 	Connect    time.Duration // default 20 s
@@ -44,12 +44,13 @@ type MinRate struct {
 
 // RetryPolicy is how failed attempts are retried (ARCHITECTURE.md §7.8).
 // Delays use full jitter: each is a random duration up to the computed one.
-// The zero value means DefaultRetryPolicy; to turn retries off, set
-// Config.NoRetry.
+// The zero value means DefaultRetryPolicy, and so does each zero field but
+// BotBudget, whose zero turns the budget off: RetryPolicy{BotBudget: 5}
+// keeps the default schedule. To turn retries off, set Config.NoRetry.
 type RetryPolicy struct {
 	Base        time.Duration // first delay before jitter, doubled for each failure
 	Cap         time.Duration // largest delay before jitter
-	MaxAttempts uint32        // failed attempts allowed before the failure is final
+	MaxAttempts uint32        // retries allowed: failed attempts before the failure is final
 	// ProgressReset is the number of new bytes an attempt must write for the
 	// failure count to start again. Resumed overlap bytes never count, so a
 	// sender that delivers only the overlap makes no progress.
@@ -65,8 +66,9 @@ type RetryPolicy struct {
 	BotWindow time.Duration
 }
 
-// DefaultRetryPolicy is 30 s doubling to 10 min with full jitter, 5 attempts,
-// 10 min after a full queue, and 20 retries per bot per hour.
+// DefaultRetryPolicy is 30 s doubling to 10 min with full jitter, 5 retries
+// (6 attempts in all), 10 min after a full queue, and 20 retries per bot per
+// hour.
 func DefaultRetryPolicy() RetryPolicy { return RetryPolicy(machine.DefaultRetryPolicy()) }
 
 // SecurityPolicy is what offers the client accepts (SECURITY.md).
@@ -178,6 +180,7 @@ func (c *Config) params() machine.Params {
 		}
 	}
 	set(&p.OfferWait, t.Offer)
+	p.OfferLimit = 4 * p.OfferWait // §7.7: a lagging bot's offer (R3)
 	set(&p.QueueWait, t.Queue)
 	set(&p.AcceptWait, t.Accept)
 	p.AcceptLimit = 4 * p.AcceptWait // §7.7: a lagging bot's ACCEPT
@@ -211,6 +214,35 @@ func rateBytes(perSec uint64, window time.Duration) uint64 {
 	return max(q, 1)
 }
 
+// withDefaults fills each zero field of r from DefaultRetryPolicy, but
+// BotBudget, whose zero turns the budget off (R11). A zero policy is the
+// default one, budget included.
+func (r RetryPolicy) withDefaults() RetryPolicy {
+	d := DefaultRetryPolicy()
+	if r == (RetryPolicy{}) {
+		return d
+	}
+	if r.Base <= 0 {
+		r.Base = d.Base
+	}
+	if r.Cap <= 0 {
+		r.Cap = max(d.Cap, r.Base)
+	}
+	if r.MaxAttempts == 0 {
+		r.MaxAttempts = d.MaxAttempts
+	}
+	if r.ProgressReset == 0 {
+		r.ProgressReset = d.ProgressReset
+	}
+	if r.AfterDelayBase <= 0 {
+		r.AfterDelayBase = d.AfterDelayBase
+	}
+	if r.BotWindow <= 0 {
+		r.BotWindow = d.BotWindow
+	}
+	return r
+}
+
 func (c *Config) withDefaults() (Config, error) {
 	out := *c
 	if libraryEnd(out.Link) == nil {
@@ -231,9 +263,7 @@ func (c *Config) withDefaults() (Config, error) {
 	if err := out.OfferRate.Validate(); err != nil {
 		return out, err
 	}
-	if out.Retry == (RetryPolicy{}) {
-		out.Retry = DefaultRetryPolicy()
-	}
+	out.Retry = out.Retry.withDefaults()
 	if out.MaxConcurrentTransfers <= 0 {
 		out.MaxConcurrentTransfers = policy.DefaultLimitsConfig().MaxConcurrentTransfers
 	}

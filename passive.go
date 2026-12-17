@@ -214,18 +214,24 @@ func (a *attempt) listen() {
 	}
 	a.ln = ln
 	port := uint16(ln.Addr().(*net.TCPAddr).Port)
-	go acceptPassive(ln, a.offer.Endpoint.Addr, pp.SourceCheck, a.dials, a.done)
+	go func(claim netip.Addr, dials chan<- dialResult, done <-chan struct{}, panics chan<- struct{}) {
+		defer recoverTo(panics) // R13
+		acceptPassive(ln, claim, pp.SourceCheck, dials, done)
+	}(a.offer.Endpoint.Addr, a.dials, a.done, a.panics)
 	o := &a.offer
 	body, err := proto.EncodePassiveReply(o.WireName, pp.Advertise, port, o.Size, o.Endpoint.Token)
+	var line proto.OutboundLine
 	if err == nil {
-		var line proto.OutboundLine
-		if line, err = proto.CTCPPrivmsg(a.t.req.bot, body, proto.DefaultLineBudget()); err == nil {
-			err = a.c.sendLine(a.t.ctx, line, link.ClassReply, false)
-		}
+		line, err = proto.CTCPPrivmsg(a.t.bot(), body, proto.DefaultLineBudget())
 	}
 	if err != nil {
 		a.closeListener()
-		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindLinkStalled})
+		a.step(machine.Input{Kind: machine.InAbort, Err: machine.KindPolicyRefused})
+		return
+	}
+	if err := a.c.sendLine(a.t.ctx, line, link.ClassReply, false); err != nil {
+		a.closeListener()
+		a.lineFailed(err) // as for XDCC SEND and RESUME (R7)
 		return
 	}
 	a.t.emit(Event{Kind: EventListening, Peer: netip.AddrPortFrom(pp.Advertise, port)})

@@ -123,7 +123,7 @@ func (s LedgerStage) String() string {
 	return "unknown ledger stage"
 }
 
-// ledgerNext lists the stages each stage may move to.
+// ledgerAllowed reports whether the ledger may move from one stage to another.
 func ledgerAllowed(from, to LedgerStage) bool {
 	switch from {
 	case LedgerNone:
@@ -145,8 +145,10 @@ func ledgerAllowed(from, to LedgerStage) bool {
 	return false
 }
 
-// Ledger is the publication ledger. Stages only move forward along the §6
-// order. The zero value is LedgerNone.
+// Ledger is the publication ledger. Stages move forward along the §6 order,
+// with one exception: PublishInFlight back to IntentDurable, when a conflict
+// rename chooses a new name and F1 runs again for it (ledgerAllowed). The
+// zero value is LedgerNone.
 type Ledger struct{ v atomic.Uint32 }
 
 // Load returns the current stage.

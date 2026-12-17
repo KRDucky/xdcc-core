@@ -240,6 +240,17 @@ const (
 	InCancel                          // the engine closed the gate for this transfer
 	InLinkDown                        // the IRC link went down
 	InAbort                           // Err: the engine ended the attempt, such as LinkStalled
+	// InFinalizeFailed: Err. The Finalize job failed before it claimed the
+	// gate: F0 failed, or it refused its arguments. Nothing was published.
+	InFinalizeFailed
+	// InOpenFailed: Err. The storage worker could not open the partial for
+	// the offer the attempt accepted; the job runs while the attempt goes
+	// on, ahead of every data job.
+	InOpenFailed
+	// InRecovered: Integrity, Publication, CleanupPending. The new-request
+	// recovery pass published this request's file (§7.10): the transfer
+	// is complete without receiving anything.
+	InRecovered
 	inputCount
 )
 
@@ -248,6 +259,7 @@ var inputNames = [inputCount]string{
 	"socket ready", "socket failed", "bytes", "chunk done", "peer closed",
 	"timer", "checkpoint done", "verify done", "gate claimed", "gate lost",
 	"finalize done", "reconciled", "cancel", "link down", "abort",
+	"finalize failed", "open failed", "recovered",
 }
 
 func (k InputKind) String() string {
@@ -262,7 +274,7 @@ type Input struct {
 	Kind InputKind
 
 	OK  bool      // InPreflight, InVerdict, InVerifyDone (F0 sync succeeded), InPeerClosed (clean EOF)
-	Err ErrorKind // InPreflight, InVerdict: the refusal when !OK
+	Err ErrorKind // InPreflight, InVerdict: the refusal when !OK; InAbort, InFinalizeFailed, InOpenFailed
 
 	L, D           uint64 // InPreflight: partial length and durable position
 	SidecarSize    uint64 // InPreflight
@@ -286,11 +298,11 @@ type Input struct {
 
 	Length    uint64         // InVerifyDone: fstat length of the open partial
 	Digest    DigestOutcome  // InVerifyDone
-	Integrity IntegrityLevel // InVerifyDone: level of a matched digest
+	Integrity IntegrityLevel // InVerifyDone: level of a matched digest; InRecovered
 
 	Finalize        FinalizeOutcome // InFinalizeDone
-	Publication     Publication     // InFinalizeDone
-	CleanupPending  bool            // InFinalizeDone
+	Publication     Publication     // InFinalizeDone, InRecovered
+	CleanupPending  bool            // InFinalizeDone, InRecovered
 	IntentPersisted bool            // InFinalizeDone
 
 	Probe ProbeResult // InReconciled
@@ -361,7 +373,13 @@ type Action struct {
 type Params struct {
 	Overlap uint64 // O, maximum overlap
 
-	OfferWait  time.Duration
+	OfferWait time.Duration
+	// OfferLimit is the longest a request waits for its offer while the
+	// bot shows its output is lagging (§7.7): the wait is OfferWait, moved
+	// out to OfferWait after every line from the bot that neither answers
+	// nor ends the request, up to OfferLimit from the start of the wait. 0
+	// or anything up to OfferWait means a fixed OfferWait.
+	OfferLimit time.Duration
 	QueueWait  time.Duration // 0 means no limit
 	AcceptWait time.Duration
 	// AcceptLimit is the longest a RESUME waits for its ACCEPT while the
@@ -399,6 +417,7 @@ func DefaultParams() Params {
 	return Params{
 		Overlap:         64 << 10,
 		OfferWait:       60 * time.Second,
+		OfferLimit:      240 * time.Second,
 		QueueWait:       6 * time.Hour,
 		AcceptWait:      30 * time.Second,
 		AcceptLimit:     120 * time.Second,
