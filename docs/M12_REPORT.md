@@ -288,3 +288,14 @@ public API is untouched and the exports were not regenerated.
 - On a busy public bot the lines that show lag go to many users, so this
   client may see fewer of them than in Tier 1; the cap then bounds the
   wait. Tier 2 would show how well the rule works there.
+
+## Changed after M12
+
+- 2026-12-17, review item F15, owner decision "End as a refusal": in
+  `ResumeRequested` a refusal notice (denied, locked, invalid pack, queue
+  full, removed from the queue) no longer moves the accept deadline. It
+  ends the attempt at once with the failure the same notice gives while the
+  offer is awaited (`BotDenied` and `InvalidPack` are not retried), where it
+  used to end as a retryable `AcceptTimeout`. Every other notice but a
+  close notice still moves the deadline as described above
+  (`ARCHITECTURE.md` §7.7, "Refusal while the RESUME waits").

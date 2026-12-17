@@ -226,6 +226,10 @@ func (t *stepper) awaiting(in Input) {
 }
 
 func (t *stepper) notice(h NoticeHint) {
+	if k, ok := refusal(h); ok {
+		t.fail(k)
+		return
+	}
 	switch h {
 	case HintQueued:
 		if t.s.kind == StateAwaitingOffer {
@@ -251,14 +255,6 @@ func (t *stepper) notice(h NoticeHint) {
 			t.s.kind = StateAwaitingOffer
 			t.startOfferWait()
 		}
-	case HintDenied, HintLocked:
-		t.fail(KindBotDenied)
-	case HintInvalidPack:
-		t.fail(KindInvalidPack)
-	case HintQueueFull:
-		t.fail(KindQueueFull)
-	case HintQueueRemoved:
-		t.fail(KindQueueRemoved)
 	case HintAlreadyRequested:
 		// §7.8: XDCC CANCEL, wait, new request.
 		t.emit(Action{Kind: ActSendCancel})
@@ -273,6 +269,24 @@ func (t *stepper) notice(h NoticeHint) {
 			t.extendOffer(t.now + t.p.OfferWait)
 		}
 	}
+}
+
+// refusal returns the failure a notice hint gives when it is the bot's
+// final refusal of the request: denied, locked, invalid pack, queue full,
+// or removed from the queue. Other hints, including the retryable "already
+// requested" and a close notice, are not refusals.
+func refusal(h NoticeHint) (ErrorKind, bool) {
+	switch h {
+	case HintDenied, HintLocked:
+		return KindBotDenied, true
+	case HintInvalidPack:
+		return KindInvalidPack, true
+	case HintQueueFull:
+		return KindQueueFull, true
+	case HintQueueRemoved:
+		return KindQueueRemoved, true
+	}
+	return KindInternal, false
 }
 
 // startOfferWait arms the offer timer for a new wait: after the request,
@@ -402,9 +416,17 @@ func (t *stepper) resumeRequested(in Input) {
 	}
 	switch in.Kind {
 	case InNotice:
-		// A notice changes nothing here, but shows the bot's output is
-		// still arriving. A close notice does not: it may end the
-		// transfer the ACCEPT would be for.
+		// A refusal ends the attempt as it does while the offer is
+		// awaited, with the same failure (F15, owner decision): waiting
+		// on for an ACCEPT the bot has refused to send only turned it
+		// into a retryable AcceptTimeout. Any other notice changes
+		// nothing here, but shows the bot's output is still arriving. A
+		// close notice does not: it may end the transfer the ACCEPT
+		// would be for.
+		if k, ok := refusal(in.Hint); ok {
+			t.fail(k)
+			return
+		}
 		if in.Hint != HintClosingConnection {
 			t.extendAccept(t.now + t.p.AcceptWait)
 		}

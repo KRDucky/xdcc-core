@@ -134,6 +134,7 @@ The 24-hour soak rerun (M9) finishes; record its result in `M9_REPORT.md` and he
 
 | Date | Change |
 |---|---|
+| 2026-12-17 | Owner decided F15 ("End as a refusal"): a refusal notice (denied, locked, invalid pack, queue full, removed from the queue) while a RESUME waits ends the attempt with the failure it gives in the offer wait (`BotDenied`, `InvalidPack` not retried) instead of moving the accept deadline; other notices still move it (`ARCHITECTURE.md` §7.7). `sim.FaultResumeNotice`. No API change. |
 | 2026-12-17 | Repository review fixes merged: PRs #30 (docs, CI, tools), #31 (`link/ircclient`), #32 (`proto`, `policy`; GD-11 to GD-14), #33 (tests, simulator), #34 (engine and store; storage work on the storage worker). No exported API change. Owner decisions pending: the pre-v1 API cleanup in `VERSIONING.md`, and whether a terminal bot notice during a resume ends the transfer (review item F15). |
 | 2026-12-17 | Third 24-hour soak (`13f5bd5`) stopped by choice after 10 h 30 min, clean (367,541 transfers); fourth started from `fa42b61` at 07:09Z. |
 | 2026-12-17 | Docs, CI and tools brought up to date after a repository review: status headers, this file, CI runs once per commit (push only on main), the fuzz job finds every package's targets, `DEVELOPMENT_PLAN.md` §3.5 shows which planned jobs exist, the interop harness redacts host paths and no longer appends to the committed results by default. |

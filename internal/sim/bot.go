@@ -169,7 +169,8 @@ type laggedLine struct {
 // restrictCheck is posted RestrictTimeout after nick left the channels.
 type restrictCheck struct{ nick string }
 
-// lateLine is a line posted to be sent later (FaultLateAccept).
+// lateLine is a line posted to be sent later (FaultLateAccept,
+// FaultResumeNotice).
 type lateLine struct{ line string }
 
 // reOffer is posted ReOfferAfter after a transfer's offer.
@@ -740,6 +741,17 @@ func (b *Bot) handleResume(nick, body string) {
 		return
 	}
 	b.record("resume", fmt.Sprintf("#%d at %d", t.id, pos))
+	if f, ok := t.fault(FaultResumeNotice); ok {
+		// A notice in answer to the RESUME: a refusal, with
+		// FaultIgnoreResume, or a line of the bot's output ahead of the
+		// ACCEPT. Delay later, as paced output would send it.
+		if f.Delay > 0 {
+			line := "NOTICE " + nick + " :" + f.Text
+			time.AfterFunc(f.Delay, func() { b.post(lateLine{line}) })
+		} else {
+			b.notice(nick, f.Text)
+		}
+	}
 	if t.has(FaultIgnoreResume) {
 		return
 	}

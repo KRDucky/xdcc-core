@@ -121,7 +121,7 @@ var transitions = map[string]map[string]string{
 	"resume requested": {
 		"offer changed": "failed: offer changed", "offer moved": "failed: offer changed",
 		"accept ok": "connecting", "accept bad": "failed: ACCEPT mismatch",
-		"timer accept": "failed: no ACCEPT in time",
+		"timer accept": "failed: no ACCEPT in time", "notice denied": "failed: bot denied the request",
 	},
 	"connecting": {
 		"socket ready": "verifying overlap", "socket failed": "failed: connect failed",

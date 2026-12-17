@@ -776,7 +776,7 @@ stateDiagram-v2
     AwaitingOffer --> Failed: timer or denial
     Queued --> Failed: limit or removal
     OfferReceived --> Failed: policy refusal
-    ResumeRequested --> Failed: ACCEPT mismatch or timer
+    ResumeRequested --> Failed: ACCEPT mismatch, refusal or timer
     Connecting --> Failed: connect error or timer
     Listening --> Failed: timer
     AwaitingOffer --> Cancelled: cancel
@@ -794,7 +794,7 @@ stateDiagram-v2
 | `AwaitingOffer` | Matching offer, notices, timer, cancel, link lost | ACCEPT, offer from another nick |
 | `Queued` | As above | ACCEPT |
 | `OfferReceived` | Internal policy result | Identical offers are dropped. A different offer fails the attempt with `OfferChanged` at once. |
-| `ResumeRequested` | ACCEPT, identical re-offer, notices, timer, cancel | Mismatched ACCEPT is terminal for this attempt. New offer with different size fails the attempt. An identical re-offer and any notice but a close notice extend the accept timer (§7.7) and change nothing else. |
+| `ResumeRequested` | ACCEPT, identical re-offer, notices, timer, cancel | Mismatched ACCEPT is terminal for this attempt. New offer with different size fails the attempt. A refusal notice (denied, locked, invalid pack, queue full, removed from the queue) fails the attempt at once with the failure, retry class and `XDCC CANCEL` it gives while the offer is awaited (F15, owner decision 2026-12-17). An identical re-offer and any other notice but a close notice, including queue and "already requested" notices, extend the accept timer (§7.7) and change nothing else. |
 | `Connecting`, `Listening` | Socket result, timer, cancel | Offers |
 
 An identical duplicate offer is a no-op in every state, since iroffer can retransmit [I1]. A duplicate that differs in any field (size, address, port, name, or passive token) fails the attempt with `OfferChanged`, because resume state would otherwise be ambiguous. Offers in `Connecting`, `Listening`, and Data states are ignored and counted.
@@ -1019,7 +1019,7 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 |---|---|---|
 | Offer wait | 60 s, `Timeouts.Offer`; up to 4 × while the bot lags | Client choice. The offer goes through the bot's paced output as the ACCEPT does, so each line from the bot that neither answers nor ends the request (a reminder, another transfer's notice) moves the deadline to `Timeouts.Offer` after that line. It never moves past 4 × `Timeouts.Offer` after the wait began, and never earlier. A bot that says nothing still fails at `Timeouts.Offer`. |
 | Queue wait | 6 h, `Timeouts.Queue` | Client choice. Zero selects the default, so there is no setting for no limit; a long one serves. |
-| RESUME to ACCEPT | 30 s, `Timeouts.Accept`; up to 4 × while the bot lags | Well inside iroffer's 180 s limit. The first deadline is `Timeouts.Accept` plus the bot's reply lag, the time from the request to the offer (not measured for a queued request). Each identical re-offer or notice other than a close notice from the bot moves it to `Timeouts.Accept` after that line. It never moves past 4 × `Timeouts.Accept` after the RESUME, and never earlier. See "Late ACCEPT under lag" below. |
+| RESUME to ACCEPT | 30 s, `Timeouts.Accept`; up to 4 × while the bot lags | Well inside iroffer's 180 s limit. The first deadline is `Timeouts.Accept` plus the bot's reply lag, the time from the request to the offer (not measured for a queued request). Each identical re-offer or notice other than a close notice or a refusal from the bot moves it to `Timeouts.Accept` after that line; a refusal ends the attempt. It never moves past 4 × `Timeouts.Accept` after the RESUME, and never earlier. See "Late ACCEPT under lag" below. |
 | TCP connect | 20 s | Client choice |
 | Passive listen | 60 s, `Timeouts.Listen` | Client choice. The listener closes when it fires, and when the attempt ends for any reason. |
 | Stall, no bytes | 120 s | Below iroffer's 180 s no-contact limit |
@@ -1041,6 +1041,8 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Wait while the bot shows lag | Chosen. |
 
 The chosen rule rests on two facts the client can observe without new API. The offer answers the request through the same output as the ACCEPT, so the time from the request to the offer is a lower bound on the lag the ACCEPT meets. And a lagging bot's output keeps arriving: in M11 a line came every 10 to 18 s (reminders, the offer repeat, `Sending you pack`), and the ACCEPT was behind them. A sender without RESUME that says nothing still fails after `Timeouts.Accept`; one that talks but never answers fails at 4 × `Timeouts.Accept`, inside iroffer's 180 s. The ACCEPT is checked exactly as before (§9 of `PROTOCOL_SPEC.md`): position, port or token. A close notice does not extend the wait, since it can end the transfer the ACCEPT is for.
+
+**Refusal while the RESUME waits** (F15, owner decision 2026-12-17). A refusal notice (denied, locked, invalid pack, queue full, removed from the queue) that reaches the attempt while its RESUME waits ends it at once, as the same notice does while the offer is awaited: the same `ErrorKind` (`BotDenied`, `InvalidPack`, `QueueFull`, `QueueRemoved`), the same retry class (`Never` for the first two, so the transfer fails with no retry; `AfterDelay` for the queue ones) and the same best-effort `XDCC CANCEL`. The partial is kept, as for any refusal: only a missed ACCEPT can make the next attempt restart from zero. Before this decision a refusal there only moved the accept deadline, as lag (M12), so the attempt failed later as `AcceptTimeout` (`Resumable`) and spent retries on a bot that had refused. The notice is attributed exactly as in the offer wait: the session routes it by sender (§6, "Routing"), and the attempt acts only on mail stamped with its own request, so a refusal left by an earlier request or delivered between requests is stale and fails nothing. "Already requested" is not a refusal (it is `Resumable`) and, like a queue notice, only moves the deadline; a close notice neither ends the wait nor moves it.
 
 An ACCEPT that still arrives after its attempt gave up answers a RESUME no attempt waits for. The session remembers each route's last 4 RESUMEs (tail and position): an ACCEPT that answers one of them exactly, and is not an answer to the pending one, is ignored, where before it went to the pending RESUME and failed its attempt with `AcceptMismatch`, terminal for automatic retry. It also shows the sender answers RESUME, so a later attempt does not restart from zero (§7.8).
 
