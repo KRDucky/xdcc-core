@@ -274,8 +274,20 @@ transfers in 3,600 s, no broken invariant, no hang. Flood: 3,784 completed.
 Heap in use 2.2 MiB at the baseline and 2.4 MiB at the peak and the end,
 goroutines 6 (2 at the end), descriptors 7 throughout.
 
-The 24-hour acceptance criterion is therefore **not yet met**. It will be
-rerun on main with this change, and the result recorded here.
+**Third 24-hour run: stopped early by choice, clean.** Test binary built at
+`13f5bd5` (main after PR #28), 4 workers, seed 1, started
+2026-12-16T20:37:38Z. Stopped deliberately with SIGINT at 2026-12-17T07:08:46Z,
+after 10 h 30 min, because the repository review (PRs #30 to #34) had moved the
+storage work onto the storage worker, so a 24-hour result for `13f5bd5` would
+not cover the code to be released. Up to the stop: 367,541 transfers, no
+broken invariant, no hang; heap in use 2.1 to 2.3 MiB, goroutines 6,
+descriptors 7 throughout.
+
+**Fourth 24-hour run: running.** Test binary built at `fa42b61` (main after
+the review), same settings, started 2026-12-17T07:09Z.
+
+The 24-hour acceptance criterion is therefore **not yet met**; the fourth
+run's result will be recorded here.
 
 Reproduce: `XDCC_SOAK=1h go test -run '^TestSoak$' -v -timeout 0 .`
 
