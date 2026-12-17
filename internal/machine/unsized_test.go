@@ -80,6 +80,7 @@ func TestUnsizedEarlyEnds(t *testing.T) {
 		}, KindOverrun},
 		{"stall", func(w *world) {
 			w.bytesIn(w.src[:10])
+			w.drainJobs() // with bytes waiting for the disk, a stall re-arms (TestStallWaitsForTheDisk)
 			w.fire(TimerStall)
 		}, KindStalled},
 		{"length differs at verify", func(w *world) {

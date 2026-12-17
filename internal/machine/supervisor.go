@@ -155,47 +155,13 @@ func (p ProbeResult) String() string {
 	return "unknown probe result"
 }
 
-// Lookup is the result of one no-follow lookup of a name.
-type Lookup uint8
-
-const (
-	// LookupFailed is the zero value: any error other than ENOENT, or no
-	// stable identity.
-	LookupFailed Lookup = iota
-	// LookupAbsent: ENOENT.
-	LookupAbsent
-	// LookupSame: the name has the transfer's file identity.
-	LookupSame
-	// LookupDifferent: the name holds another file.
-	LookupDifferent
-	lookupCount
-)
-
-var lookupNames = [lookupCount]string{"failed", "absent", "same file", "different file"}
-
-func (l Lookup) String() string {
-	if l < lookupCount {
-		return lookupNames[l]
-	}
-	return "unknown lookup"
-}
-
-// Probe classifies lookups of the final name n and the partial name p.
-func Probe(n, p Lookup) ProbeResult {
-	switch {
-	case n == LookupSame:
-		return ProbeSame
-	case n == LookupAbsent && p == LookupSame:
-		return ProbeAbsent
-	case n == LookupDifferent && p == LookupSame:
-		return ProbeDifferent
-	}
-	return ProbeIndeterminate
-}
-
 // ProbeCommit is a probe job's commit for a probe result (§6 "Reconciliation").
 // It returns false for Indeterminate, which commits nothing. panicked selects
-// Failed(Internal) over Failed(Storage) for Absent.
+// Failed(Internal) over Failed(Storage) for Absent. It is the one table the
+// store's probe jobs commit from; the classification itself is the store's,
+// made from real lookups. Absent and Different both leave a finalizing
+// sidecar, so IntentPersisted is set for both: recovery row 1 publishes if
+// the name becomes free.
 func ProbeCommit(r ProbeResult, panicked bool) (Outcome, bool) {
 	switch r {
 	case ProbeSame:
@@ -207,7 +173,7 @@ func ProbeCommit(r ProbeResult, panicked bool) (Outcome, bool) {
 		}
 		return Outcome{Kind: TerminalFailed, Failure: k, Retry: RetryNever, IntentPersisted: true}, true
 	case ProbeDifferent:
-		return Outcome{Kind: TerminalFailed, Failure: KindFinalExists, Retry: RetryNever}, true
+		return Outcome{Kind: TerminalFailed, Failure: KindFinalExists, Retry: RetryNever, IntentPersisted: true}, true
 	}
 	return Outcome{}, false
 }

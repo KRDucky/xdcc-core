@@ -12,7 +12,7 @@ import (
 type RetryPolicy struct {
 	Base        time.Duration // first delay before jitter
 	Cap         time.Duration // largest delay before jitter
-	MaxAttempts uint32        // failed attempts allowed before giving up
+	MaxAttempts uint32        // retries: failed attempts allowed before giving up
 	// ProgressReset is the W an attempt must reach for the failure count to
 	// start again. Overlap bytes never count, so a sender that delivers only
 	// the overlap makes no progress.
@@ -27,7 +27,7 @@ type RetryPolicy struct {
 	BotWindow time.Duration
 }
 
-// DefaultRetryPolicy is 30 s doubling to 10 min, full jitter, 5 attempts,
+// DefaultRetryPolicy is 30 s doubling to 10 min, full jitter, 5 retries,
 // progress reset at 1 MiB, a 10 min first delay for AfterDelay failures,
 // and at most 20 retries per bot per hour.
 func DefaultRetryPolicy() RetryPolicy {

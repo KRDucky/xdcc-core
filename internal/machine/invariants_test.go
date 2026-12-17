@@ -68,12 +68,15 @@ func checkStep(t fataler, prev, next State, in Input, acts []Action, fileLen uin
 	if next.kind == StateCompleted {
 		viaF2 := in.Kind == InFinalizeDone && in.Finalize == FinalizePublished && !prev.pubUnknown
 		viaProbe := in.Kind == InReconciled && in.Probe == ProbeSame && prev.pubUnknown
-		if prev.kind != StateFinalizing || !(viaF2 || viaProbe) {
+		// The new-request recovery pass published this request's file
+		// before any data job: the store's evidence, not the machine's.
+		viaRecovery := in.Kind == InRecovered && prev.kind <= StateVerifying && !prev.awaitingClaim
+		if !viaRecovery && (prev.kind != StateFinalizing || !(viaF2 || viaProbe)) {
 			fail("INV-5/INV-17: Completed without publication evidence")
 		}
 		a := next.acct
-		if !next.haveOffer || a.Z != next.offer.Size || a.A() != a.Z || a.V != a.Vt || a.R != a.V+a.W ||
-			next.overrun || next.uncheckedWrite || next.poisoned || next.inflight != 0 {
+		if !viaRecovery && (!next.haveOffer || a.Z != next.offer.Size || a.A() != a.Z || a.V != a.Vt || a.R != a.V+a.W ||
+			next.overrun || next.uncheckedWrite || next.poisoned || next.inflight != 0) {
 			fail("INV-5: Completed with §7.5 failing: %+v", a)
 		}
 	}
