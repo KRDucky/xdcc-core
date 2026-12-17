@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"strconv"
+	"strings"
 )
 
 // DCC SEND, RESUME, and ACCEPT, as defined by PROTOCOL_SPEC.md §7 and §9.
@@ -146,9 +147,14 @@ func NewToken(field []byte) (Token, error) {
 // IsZero reports whether t is the invalid zero value.
 func (t *Token) IsZero() bool { return t.n == 0 }
 
-// Bytes returns the token, for echoing verbatim. The result aliases t and the
-// caller must not modify it.
-func (t *Token) Bytes() []byte { return t.bytes[:t.n] }
+// Bytes returns a copy of the token, for echoing verbatim, or nil for the zero
+// value. Changing the copy does not change t.
+func (t *Token) Bytes() []byte {
+	if t.n == 0 {
+		return nil
+	}
+	return append([]byte(nil), t.bytes[:t.n]...)
+}
 
 // String renders the token with non-printable bytes escaped, for logs.
 func (t *Token) String() string { return "Token(" + escapeASCII(t.bytes[:t.n]) + ")" }
@@ -536,7 +542,7 @@ func encodeOffer(offer *DCCOffer, args []byte) ([]byte, error) {
 		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
 	args = append(args, "SEND "...)
-	args = append(args, offer.WireName.Bytes()...)
+	args = append(args, offer.WireName.wire...)
 	args = append(args, ' ')
 	ep := &offer.Endpoint
 	switch ep.Kind {
@@ -547,7 +553,7 @@ func encodeOffer(offer *DCCOffer, args []byte) ([]byte, error) {
 		if ep.Port == 0 {
 			return nil, dccEncodeError(DCCEncodeInvalidValue)
 		}
-		if !offer.HasSize && !offer.WireName.IsQuoted() && indexByte(offer.WireName.Bytes(), ' ') >= 0 {
+		if !offer.HasSize && !offer.WireName.IsQuoted() && strings.IndexByte(offer.WireName.wire, ' ') >= 0 {
 			return nil, dccEncodeError(DCCEncodeLegacyNameNeedsQuotes)
 		}
 		args = pushAddress(args, ep.Addr)
@@ -575,7 +581,7 @@ func encodeOffer(offer *DCCOffer, args []byte) ([]byte, error) {
 		args = append(args, " 0 "...)
 		args = strconv.AppendUint(args, offer.Size, 10)
 		args = append(args, ' ')
-		args = append(args, ep.Token.Bytes()...)
+		args = append(args, ep.Token.bytes[:ep.Token.n]...)
 	default:
 		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
@@ -586,7 +592,7 @@ func encodeReply(name WireName, tail *ReplyTail, position uint64, args []byte) (
 	if name.IsZero() {
 		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
-	args = append(args, name.Bytes()...)
+	args = append(args, name.wire...)
 	args = append(args, ' ')
 	switch tail.Kind {
 	case ReplyTailActive:
@@ -603,7 +609,7 @@ func encodeReply(name WireName, tail *ReplyTail, position uint64, args []byte) (
 		args = append(args, "0 "...)
 		args = strconv.AppendUint(args, position, 10)
 		args = append(args, ' ')
-		args = append(args, tail.Token.Bytes()...)
+		args = append(args, tail.Token.bytes[:tail.Token.n]...)
 	default:
 		return nil, dccEncodeError(DCCEncodeInvalidValue)
 	}
@@ -1123,7 +1129,7 @@ func EncodePassiveReply(name WireName, addr netip.Addr, port uint16, size uint64
 	}
 	args := make([]byte, 0, MaxMessageLen)
 	args = append(args, "SEND "...)
-	args = append(args, name.Bytes()...)
+	args = append(args, name.wire...)
 	args = append(args, ' ')
 	args = pushAddress(args, addr)
 	args = append(args, ' ')
@@ -1131,7 +1137,7 @@ func EncodePassiveReply(name WireName, addr netip.Addr, port uint16, size uint64
 	args = append(args, ' ')
 	args = strconv.AppendUint(args, size, 10)
 	args = append(args, ' ')
-	args = append(args, token.Bytes()...)
+	args = append(args, token.bytes[:token.n]...)
 	body, err := EncodeCTCP([]byte("DCC"), args)
 	if err != nil {
 		return nil, dccEncodeError(DCCEncodeTooLong)

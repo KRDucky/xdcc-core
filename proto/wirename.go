@@ -72,9 +72,10 @@ func nameError(k NameErrorKind) error { return &nameErrors[k] }
 // Filesystem use needs policy.SafeName.
 //
 // Only NewWireName makes a valid WireName. The zero value is invalid: IsZero
-// reports it, and APIs that accept a WireName refuse it.
+// reports it, and APIs that accept a WireName refuse it. A name is immutable:
+// it keeps its bytes in a string, and Bytes and Name return copies.
 type WireName struct {
-	wire []byte
+	wire string
 }
 
 // NewWireName validates a filename field in its wire form. It copies wire.
@@ -100,37 +101,44 @@ func NewWireName(wire []byte) (WireName, error) {
 	} else if wire[0] == ' ' || wire[len(wire)-1] == ' ' {
 		return WireName{}, nameError(NameOuterSpace)
 	}
-	return WireName{wire: append([]byte(nil), wire...)}, nil
+	return WireName{wire: string(wire)}, nil
 }
 
 // IsZero reports whether w is the invalid zero value.
 func (w WireName) IsZero() bool { return len(w.wire) == 0 }
 
-// Bytes returns the exact field bytes, for echoing. The caller must not modify
-// them.
-func (w WireName) Bytes() []byte { return w.wire }
+// Bytes returns a copy of the exact field bytes, for echoing, or nil for the
+// zero value.
+func (w WireName) Bytes() []byte {
+	if w.wire == "" {
+		return nil
+	}
+	return []byte(w.wire)
+}
 
 // IsQuoted reports whether the sender quoted the name.
 func (w WireName) IsQuoted() bool { return len(w.wire) > 0 && w.wire[0] == '"' }
 
-// Name returns the name without its quotes. The caller must not modify it.
+// Name returns a copy of the name without its quotes, or nil for the zero
+// value.
 func (w WireName) Name() []byte {
 	if w.IsQuoted() {
-		return w.wire[1 : len(w.wire)-1]
+		return []byte(w.wire[1 : len(w.wire)-1])
 	}
-	return w.wire
+	return w.Bytes()
 }
 
 // Equal reports whether two names have identical wire bytes.
-func (w WireName) Equal(o WireName) bool { return string(w.wire) == string(o.wire) }
+func (w WireName) Equal(o WireName) bool { return w.wire == o.wire }
 
 // String renders the name with non-printable bytes escaped, for logs.
 func (w WireName) String() string { return "WireName(" + escapeASCII(w.wire) + ")" }
 
-func escapeASCII(b []byte) string {
+func escapeASCII[T ~string | ~[]byte](b T) string {
 	const hex = "0123456789abcdef"
 	out := make([]byte, 0, len(b))
-	for _, c := range b {
+	for i := 0; i < len(b); i++ {
+		c := b[i]
 		switch {
 		case c == '\t':
 			out = append(out, '\\', 't')

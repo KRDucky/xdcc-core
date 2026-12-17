@@ -5,6 +5,7 @@ package proto
 import (
 	"errors"
 	"math"
+	"net/netip"
 	"testing"
 )
 
@@ -221,5 +222,50 @@ func TestTooLongTextMatchesRust(t *testing.T) {
 	e := &OutboundError{Kind: OutboundTooLong, Len: 411, Limit: 410}
 	if e.Error() != "outbound line of 411 bytes exceeds the limit of 410" {
 		t.Fatal(e.Error())
+	}
+}
+
+// Validated values are immutable: changing what an accessor returned changes
+// nothing later (review finding F2).
+func TestAccessorsReturnCopies(t *testing.T) {
+	bot, _ := ParseBotNick([]byte("Bot"))
+	line, err := Privmsg(bot, []byte("hi"), DefaultLineBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := line.Bytes()
+	copy(b[len(b)-2:], "\r\n")
+	if string(line.ToWire()) != "PRIVMSG Bot :hi\r\n" || string(line.Bytes()) != "PRIVMSG Bot :hi" {
+		t.Fatalf("line changed: %q", line.ToWire())
+	}
+
+	nb := bot.Bytes()
+	nb[0] = '#'
+	again, _ := Privmsg(bot, []byte("x"), DefaultLineBudget())
+	if string(bot.Bytes()) != "Bot" || string(again.Bytes()) != "PRIVMSG Bot :x" {
+		t.Fatalf("nick changed: %q", again.Bytes())
+	}
+
+	name, _ := NewWireName([]byte(`"a b"`))
+	wb, nm := name.Bytes(), name.Name()
+	wb[1], nm[0] = '\n', '\r'
+	if string(name.Bytes()) != `"a b"` || string(name.Name()) != "a b" {
+		t.Fatalf("name changed: %q", name.Bytes())
+	}
+
+	tok, _ := NewToken([]byte("77"))
+	tb := tok.Bytes()
+	tb[0] = '\n'
+	reply, err := EncodePassiveReply(name, netip.MustParseAddr("192.0.2.1"), 5000, 1, tok)
+	if err != nil || string(tok.Bytes()) != "77" || string(reply) != "\x01DCC SEND \"a b\" 3221225985 5000 1 77\x01" {
+		t.Fatalf("token changed: %q %v", reply, err)
+	}
+
+	var zero OutboundLine
+	var zeroNick BotNick
+	var zeroName WireName
+	var zeroTok Token
+	if zero.Bytes() != nil || zeroNick.Bytes() != nil || zeroName.Bytes() != nil || zeroName.Name() != nil || zeroTok.Bytes() != nil {
+		t.Fatal("zero values must return nil")
 	}
 }

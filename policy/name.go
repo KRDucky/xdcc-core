@@ -102,8 +102,9 @@ type SafeName struct {
 }
 
 // SafeNameFromWire sanitises the unquoted name of a DCC offer. It uses
-// WireName.Name, so quotes are not part of the name. The zero WireName is
-// refused as NameEmpty.
+// WireName.Name, so quotes are not part of the name, and so it allocates one
+// copy of the name (at most proto.MaxMessageLen bytes) beyond what
+// SafeNameFromBytes does. The zero WireName is refused as NameEmpty.
 func SafeNameFromWire(name proto.WireName) (SafeName, error) {
 	return SafeNameFromBytes(name.Name())
 }
