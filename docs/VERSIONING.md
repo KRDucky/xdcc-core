@@ -150,7 +150,7 @@ data format belongs to that version.
 | Tag | Commit | What changed |
 |---|---|---|
 | `v0.1.0-rc.1` | `acfc077` (2026-12-16) | The M10 API, approved by the owner. |
-| `v0.1.0-rc.2` | not yet tagged | The pre-v1 API cleanup below, approved by the owner on 2026-12-17. Breaking against rc.1; see "Breaking changes in v0.1.0-rc.2". |
+| `v0.1.0-rc.2` | `df918c4` (2026-12-17) | The pre-v1 API cleanup below, approved by the owner on 2026-12-17, plus the repository review fixes (PRs #30 to #34) and review item F15 (PR #37). Breaking against rc.1; see "Breaking changes in v0.1.0-rc.2". |
 
 A release candidate carries no compatibility promise beyond the release it
 precedes, so rc.2 may break rc.1: the rule that a break waits for the next
