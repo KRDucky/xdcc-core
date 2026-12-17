@@ -1,15 +1,22 @@
 name: CI
 
+# A branch with a pull request is tested once per commit, through the
+# pull_request event; a push to such a branch used to start a second run of
+# the same commit under another concurrency group. Pushes run only on main
+# (merges), which also runs the acceptance and large-file jobs. A branch
+# without a pull request can be run by hand (workflow_dispatch). The job
+# names are unchanged, so required checks on pull requests still match.
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push or pull request update cancels the superseded run of its
-# branch. Runs on main, which include the acceptance job (up to 180 min),
+# A newer pull request update cancels the superseded run of that pull
+# request (its ref is refs/pull/<n>/merge). Runs on main, which include the acceptance job (up to 180 min),
 # are never cancelled: a later push queues behind them. A manual run has a
 # group of its own, so nothing cancels it and it cancels nothing.
 concurrency:
@@ -176,16 +183,24 @@ jobs:
         with:
           go-version: "1.27.5"
       - name: Run each target for 60 seconds
-        # One worker: the allocation checks read process-wide heap counters,
-        # which parallel fuzz workers would inflate.
+        # Every package with a Fuzz target is found, so a target added to a
+        # new package runs without editing this file. One worker: the
+        # allocation checks read process-wide heap counters, which parallel
+        # fuzz workers would inflate.
         run: |
-          set -e
-          for target in $(go test -list '^Fuzz' ./proto | grep '^Fuzz'); do
-            go test ./proto -run='^$' -fuzz="^${target}\$" -fuzztime=60s -parallel=1
+          set -euo pipefail
+          found=0
+          for pkg in $(go list ./...); do
+            targets=$(go test -list '^Fuzz' "$pkg" | grep '^Fuzz' || true)
+            for target in $targets; do
+              found=$((found + 1))
+              echo "::group::$pkg $target"
+              go test "$pkg" -run='^$' -fuzz="^${target}\$" -fuzztime=60s -parallel=1
+              echo "::endgroup::"
+            done
           done
-          for target in $(go test -list '^Fuzz' ./policy | grep '^Fuzz'); do
-            go test ./policy -run='^$' -fuzz="^${target}\$" -fuzztime=60s -parallel=1
-          done
+          echo "fuzz targets run: $found"
+          if [ "$found" -eq 0 ]; then echo "no fuzz targets found"; exit 1; fi
 
   research:
     name: Research specification checks

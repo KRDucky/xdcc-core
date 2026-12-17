@@ -1,6 +1,6 @@
 # XDCC Core Protocol Specification (Draft)
 
-**Status:** Phase 0 draft, revised after independent review, 2026-10-31. M1 implements §3, §4, §5, §7, and the codec part of §9, now in Go package `proto` (G0). Those results are codec tests. No part of this has been tested against a live bot.
+**Status (2026-12-17):** Phase 0 research, revised after independent review, 2026-10-31. M1 implements §3, §4, §5, §7, and the codec part of §9, now in Go package `proto` (G0); later milestones (M6 to M9, M12; see their reports) implement the transfer, resume and ACK behaviour it describes. Live evidence is Tier 1 only: E1 (iroffer-dinoex 3.35, WeeChat 4.6.3; §11.3) and M11 (iroffer-dinoex 3.34 and 3.35-dev, WeeChat, irssi, HexChat, KVIrc, mIRC 7.86 under Wine) on a private Docker network, with exact versions in `COMPATIBILITY.md` §1.1. Nothing has been tested against a bot on a public network.
 
 No normative specification exists for XDCC, for DCC RESUME, or for DCC ACK behaviour above 4 GiB. This document records what is known, how it is known, and what XDCC Core will do. Sections labelled **Rule** define this project's behaviour. They are design decisions, not claims about the wider ecosystem.
 

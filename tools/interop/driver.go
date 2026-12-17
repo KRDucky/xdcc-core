@@ -73,7 +73,7 @@ func runDriver(args []string) int {
 	fset.IntVar(&d.bigRuns, "big-runs", 2, "runs per 5 GiB cell")
 	fset.StringVar(&d.data, "data", "", "directory for generated files and downloads (needs ~12 GiB for 5 GiB cells)")
 	fset.StringVar(&d.evidence, "evidence", "", "evidence root: logs, captures, results per run")
-	fset.StringVar(&d.results, "results", "", "JSONL results file; a CSV is written beside it (default docs/research/m11/results/<label>.jsonl)")
+	fset.StringVar(&d.results, "results", "", "JSONL results file, appended to; a CSV is written beside it (default <label>.jsonl in this run's directory under -evidence)")
 	senders := fset.String("senders", "", "directory of contract sender images (default docs/research/m11/senders)")
 	fset.BoolVar(&d.keepData, "keep-data", false, "keep the 5 GiB file after the run")
 	fset.BoolVar(&d.keepDownload, "keep-downloads", false, "keep downloaded files")
@@ -81,6 +81,15 @@ func runDriver(args []string) int {
 	if d.data == "" || d.evidence == "" {
 		fmt.Fprintln(os.Stderr, "run: -data and -evidence are required")
 		return 2
+	}
+	// Absolute, for the containers' bind mounts and for redact.
+	for _, p := range []*string{&d.data, &d.evidence} {
+		abs, err := filepath.Abs(*p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "run:", err)
+			return 2
+		}
+		*p = abs
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -114,6 +123,7 @@ func runDriver(args []string) int {
 		os.Remove(filepath.Join(d.data, "files", file5G.Name))
 	}
 	summarise(os.Stdout, all)
+	fmt.Fprintf(os.Stderr, "records: %s (and .csv)\n", d.results)
 	if ctx.Err() != nil {
 		return 1
 	}
@@ -197,10 +207,15 @@ func (d *driver) setup(senders string) error {
 		}
 	}
 	d.senderID = imageID(d.senderImage)
-	if d.results == "" {
-		d.results = filepath.Join(d.repo, "docs", "research", "m11", "results", d.label+".jsonl")
-	}
 	d.session = filepath.Join(d.evidence, d.label, time.Now().UTC().Format("20060102T150405Z"))
+	// By default the records go to this invocation's evidence directory,
+	// never straight into the committed evidence set: a self-test or a
+	// single-cell rerun must not extend docs/research/m11/results by
+	// accident. Records of record are copied there deliberately, or written
+	// there with an explicit -results (which appends).
+	if d.results == "" {
+		d.results = filepath.Join(d.session, d.label+".jsonl")
+	}
 	for _, p := range []string{filepath.Dir(d.results), d.session, filepath.Join(d.data, "files"), filepath.Join(d.data, "dl")} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			return err
@@ -512,12 +527,23 @@ func (d *driver) runCell(c Cell) ([]Record, error) {
 			r.Notes = strings.TrimSpace(r.Notes + " harness error: " + err.Error())
 		}
 		fmt.Fprintf(os.Stderr, "   run %d: %s hash=%v %dms %s\n", i, r.Outcome, r.HashMatch, r.DurationMS, r.SenderClose)
+		r.Notes = d.redact(r.Notes)
 		if err := appendRecord(d.results, r); err != nil {
 			return recs, err
 		}
 		recs = append(recs, r)
 	}
 	return recs, nil
+}
+
+// redact replaces the host directories the harness knows with
+// placeholders: the data and evidence roots, the repository, and the home
+// directory (for anything else under it).
+func (d *driver) redact(s string) string {
+	home, _ := os.UserHomeDir()
+	return redactPaths(s, []pathRoot{
+		{d.data, "<data>"}, {d.evidence, "<evidence>"}, {d.repo, "<repo>"}, {home, "<home>"},
+	})
 }
 
 func (d *driver) runOne(c Cell, n cellNet, cellDir string, i int, packs map[string]uint32, b *bot) (Record, error) {

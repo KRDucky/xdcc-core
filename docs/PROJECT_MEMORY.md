@@ -2,17 +2,20 @@
 
 Current project state for contributors and agents. Keep this short and update it at each milestone.
 
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-17
 
 ## Current state
 
 - **Language (owner decision, 2026-12-15):** Go 1.27, module `github.com/KRDucky/xdcc-core`, `CGO_ENABLED=0`, so that Curator can import it. The Rust implementation was ported (G0, `GO_PORT.md`, `G0_REPORT.md`) and removed; it remains in git history. Licence GPL-3.0-or-later.
 - **Platform scope (owner decision, 2026-11-03):** Linux only. Windows and macOS CI and support commitments are removed. Historical M0 to M2 results remain evidence for their revisions. Conservative filename sanitization is unchanged.
-- **Phase:** 0, research and design package delivered, and revised after independent review of nine findings in three rounds, plus one clarification. **Phase 0 is not closed.** It awaits owner review, and unresolved questions remain in `COMPATIBILITY.md` §5.
-- **Implementation:** M0, M1 and M2 are merged through PR #1, PR #2 and PR #3, reviewed, and passed post-merge CI. G0, merged through PR #6 at `63d7b01` with hosted CI green, reproduces M1 and M2 in Go packages `proto` and `policy`, checked against the Rust results with golden vectors. M3, the pure transfer state machines in `internal/machine`, is merged through PR #7 at `6a907f7` (`M3_REPORT.md`). M4, the simulated IRC server and XDCC bot in `internal/sim`, is on `m4-sim` (`M4_REPORT.md`). M5, storage in `internal/store`, is on `m5-store` (`M5_REPORT.md`). M6, the active download engine in the root package `xdcc` with the host boundary in `link`, is on `m6-engine` (`M6_REPORT.md`); its public API is a draft awaiting the owner's review. M7, resume and the first functional objective's acceptance tests, is on `m7-resume` (`M7_REPORT.md`). M8, passive DCC and IPv6, is on `m8-passive` (`M8_REPORT.md`), with the container and NAT guide in `ARCHITECTURE.md` §9.1. The built-in IRC client, package `link/ircclient`, is on `m10-ircclient` (`M10_REPORT.md`, "Built-in IRC client"). `docs/research/` remains research only.
-- **Gate:** on 2026-12-15 the owner authorised M3 to M12 and E1, and delegated design decisions. Merging when CI passes is also authorised. Tests against public IRC networks or third-party bots, and publication, still need the owner.
-- **Repository:** M2 merged through PR #3 at merge commit `f73fe1ad9de78ff5756fb3aaaae0d4fd62b008e7`. Main CI run 41590039217 passed all seven jobs. See `M2_REPORT.md`. `dev/irc-lab/` is the owner's Docker lab: it is not part of any milestone, so stage files selectively.
-- **Local machine:** Go 1.27.5 is in `/usr/local/go/bin`; an older Go earlier on `PATH` must not be used. Rust tools under `~/.cargo` are no longer needed.
+- **Phase:** Phase 0 (research and design, revised after independent review of nine findings in three rounds, plus one clarification) led to the implementation milestones below; its unresolved questions remain in `COMPATIBILITY.md` §5, with the Tier 1 answers M11 gave.
+- **Implementation:** everything authorised is merged into `main`. M0, M1 and M2 (Rust) through PRs #1 to #3. G0, the port to Go, through PR #6 at `63d7b01`. M3 (`internal/machine`) PR #7; M4 (`internal/sim`) PR #8; M5 (`internal/store`) PR #9; M6 (engine in the root package `xdcc`, host boundary in `link`) PR #10; M7 (resume, first functional objective) PR #11; M8 (passive DCC, IPv6) PR #12; E1 PR #13; third-round review fixes PRs #14 to #16; M9 (L3 replay, large files and ACK modes, hardening and soak) PRs #17 to #19 and #21; M10 (API review, `link/ircclient`) PRs #22 and #20, then #23; M11 Tier 1 PRs #24 to #26; soak and fuzz-measurement fixes PRs #27 and #28; M12 PR #29 at `514aaeb`. Each milestone's report is in `docs/`.
+- **API and version:** the owner approved the public API at `acfc077`, and `v0.1.0-rc.1` is tagged there (annotated tag). v0.1.0 is released only after the owner approves it; publication needs separate authorization.
+- **Interoperability:** M11 Tier 1 done (`M11_REPORT.md`, `COMPATIBILITY.md` §1.1): iroffer-dinoex 3.34 and 3.35-dev, and WeeChat, irssi, HexChat, KVIrc and mIRC 7.86 under Wine as senders, through the library on a private Docker network. Tier 2 is approved by the owner (2026-12-16) only with the project's own bot, no survey of third-party bots, identified by a neutral nick, the text "xdcc-core interoperability test" and the repository URL; it waits for Libera.Chat staff permission (`DEVELOPMENT_PLAN.md` §5).
+- **Open acceptance:** M9's 24-hour soak is not yet met. Two 24-hour runs stopped on test faults (`M9_REPORT.md`, "Soak"); a third, from a test binary built at `13f5bd5` (main after PR #28), started 2026-12-16T20:37:38Z and is running.
+- **Gate:** on 2026-12-15 the owner authorised M3 to M12 and E1, and delegated design decisions. Merging when CI passes is also authorised. Tests against public IRC networks (Tier 2, in the approved form only) or third-party bots, the v0.1.0 release, and publication still need the owner.
+- **Repository:** `docs/research/` is research evidence, never built or shipped; `tools/` holds the M9 and M11 harnesses, outside the library. Local agent files (`.claude/`, `AGENTS.md`, `CLAUDE.md`) are ignored and never committed.
+- **Local machine:** use Go 1.27.5, the CI version, not an older Go that may come first on `PATH`. Rust tools are no longer needed.
 - **Security contact:** D8 resolved by owner on 2026-10-31: `sec.krd.hub@proton.me`, documented in root `SECURITY.md`.
 - **Missing inputs:** the brief refers to "Project Instructions" and "Project Context". Neither was in the repository or supplied. If they exist, reconcile this package with them.
 
@@ -36,7 +39,9 @@ Current project state for contributors and agents. Keep this short and update it
 | Threat model, defaults | `SECURITY.md` |
 | Modules, concurrency, state machines, API | `ARCHITECTURE.md` |
 | Milestones, tests, acceptance | `DEVELOPMENT_PLAN.md` |
-| Rust and Tokio decision | `adr/0001-language-and-runtime.md` |
+| Rust and Tokio decision (superseded) | `adr/0001-language-and-runtime.md` |
+| Go decision | `adr/0002-go.md` |
+| Versioning and API compatibility | `VERSIONING.md` |
 | Pinned evidence, models, reproduction steps | `research/README.md` |
 | M0 bootstrap scope, validation, outstanding work | `M0_REPORT.md` |
 | M1 codec scope, corrections, validation, fuzz counts | `M1_REPORT.md` |
@@ -48,6 +53,10 @@ Current project state for contributors and agents. Keep this short and update it
 | M6 engine, link, observation tests, API draft | `M6_REPORT.md` |
 | M7 resume, acceptance A1 to A16, recorded run | `M7_REPORT.md` |
 | M8 passive DCC, IPv6, NAT guide | `M8_REPORT.md` |
+| E1 ACK experiment above 4 GiB, D9 | `E1_REPORT.md` |
+| M9 L3 replay, large files and ACK modes, hardening, soak | `M9_REPORT.md` |
+| M10 built-in IRC client, API review | `M10_REPORT.md` |
+| M11 Tier 1 interoperability, harness, sender contract | `M11_REPORT.md`, `research/m11/README.md` |
 | M12 extension evidence (TSEND, SSEND: none), late ACCEPT under lag | `M12_REPORT.md` |
 
 ## Key findings
@@ -77,7 +86,7 @@ Current project state for contributors and agents. Keep this short and update it
 23. **The job type sets permissions, not the thread.** On the reconciler thread, a probe job only inspects and commits. A recovery job may act, but only under the lock, on lookups made in that job, as §7.10 rows 1 to 3 direct.
 24. **Truncation evidence must travel with the bytes.** `parse_ctcp` needs a `LineContext`, and tags never count toward the threshold. A cut ACCEPT is refused rather than read as a position mismatch.
 25. **Fragments of oversized lines are never parsed,** since a cut line can look like a shorter valid one. The framer reports once, then discards through the next LF.
-26. **`cargo deny` skips dev-dependencies' licences by default.** `include-dev = true` is required for it to review them. The fuzz package has its own lockfile and `deny.toml`, and needs its own run.
+26. **`cargo deny` skips dev-dependencies' licences by default** (Rust era, historical). `include-dev = true` was required for it to review them. In Go, `go-licenses check ./...` in CI covers the module's dependencies.
 27. **A size limit must be checked before the work it limits.** Independent review of M1 found builders copying a body before refusing it. Allocation checks must include refused inputs and outbound paths, not only the parsers.
 28. **`Vec::clone` does not keep spare capacity.** A fixed-buffer guarantee does not survive a derived `Clone`, so `LineFramer` is not `Clone`.
 29. **Translation prefixes are denied whole, and decoding only adds refusals.** `64:ff9b:1::/48` is never decoded, because RFC 8215 fixes no layout. Deployment-specific NAT64 prefixes cannot be detected from an address.
@@ -93,7 +102,7 @@ M0 authorization adopts D1 (retain the existing GPL v3 licence, recorded as
 (`xdcc-core` locally). D8 is resolved: the owner supplied `sec.krd.hub@proton.me`.
 The registry returned HTTP 404 for
 `xdcc-core` on 2026-10-31; this is a point-in-time observation, not a reservation.
-The Rust crates had `publish = false`; the Go module has no tagged version. Other decisions below remain proposals.
+The Rust crates had `publish = false`. The Go module's only tag is the release candidate `v0.1.0-rc.1` (2026-12-16); no release is tagged. Decisions marked decided or superseded below are settled; the others remain proposals.
 
 | ID | Decision | Recommendation | Why it needs the owner |
 |---|---|---|---|
@@ -101,7 +110,7 @@ The Rust crates had `publish = false`; the Go module has no tagged version. Othe
 | D2 | Language and runtime | Accept ADR 0001. **Superseded by owner decision 2026-12-15:** Go (`GO_PORT.md`). | Foundational |
 | D3 | Crate structure | One published crate, plus unpublished `xdcc-sim` and `fuzz/`. **Superseded 2026-12-15:** one Go module with packages, see `ARCHITECTURE.md` §3. | Sets repository shape |
 | D4 | IRC integration | Own byte-exact parser and small client, with the `link.Link` channel pair as the embedding boundary. Do not depend on `irc`. | Adds code to own, in exchange for byte-exact behaviour. Hosts must run a small pump. |
-| D5 | Public-network testing | **Decided 2026-12-16 by the owner: Tier 1, then Tier 2.** Tier 1 self-hosted first; Tier 2 public networks after it, only under written rules (`DEVELOPMENT_PLAN.md` §5). Does not cover E1, which is D13. | Legal, reputational, and network-policy exposure |
+| D5 | Public-network testing | **Decided 2026-12-16 by the owner: Tier 1, then Tier 2.** Tier 1 self-hosted first (done, M11); Tier 2 public networks after it, only under written rules (`DEVELOPMENT_PLAN.md` §5): the project's own bot only, no survey of third-party bots, identified by a neutral nick, "xdcc-core interoperability test" and the repository URL, after Libera.Chat staff permission (awaited). Does not cover E1, which is D13. | Legal, reputational, and network-policy exposure |
 | D6 | mIRC testing | **Decided 2026-12-16 by the owner: test under Wine**, with the evaluation version and no purchase. Results are labelled Wine, not Windows. | Cost |
 | D7 | Passive source check | `WarnOnly` default | Trades passive interop for inbound safety |
 | D8 | Security contact | **Resolved:** owner supplied `sec.krd.hub@proton.me` on 2026-10-31 | Recorded in root SECURITY.md |
@@ -119,17 +128,22 @@ The Rust crates had `publish = false`; the Go module has no tagged version. Othe
 
 ## Next step
 
-M9, large files and fault hardening (`DEVELOPMENT_PLAN.md` M9), on top of M8. Its ACK default waits on E1, which is gated. Open: the owner's review of the public API draft (M6), OT-31 (M6), and the mutation tool the plan expected at M3.
+The 24-hour soak rerun (M9) finishes; record its result in `M9_REPORT.md` and here. Tier 2 starts only when Libera.Chat staff permission arrives, in the form in `DEVELOPMENT_PLAN.md` §5. The v0.1.0 release waits for the owner's approval. Still open from earlier milestones: OT-31 (M6) and the mutation tool the plan expected at M3; the scheduled CI jobs of `DEVELOPMENT_PLAN.md` §3.5 are not yet set up.
 
 ## Change log
 
 | Date | Change |
 |---|---|
-| 2026-12-17 | M12 on `m12` (`M12_REPORT.md`): no Tier 1 evidence of TSEND, SSEND or a needed profile, so none implemented (revisit with Tier 2, which awaits network staff permission). The accept wait follows the bot's lag (up to 4 × `Timeouts.Accept`), a late ACCEPT for an earlier RESUME is ignored and counts as RESUME support, and a stale repeat superseded by the real offer while a RESUME waits is dropped (staleness judged when the offer is taken); no API change. `sim.FaultLateAccept`. M11 long-name cell 5/5 with `ac90a2d` (`results/iroffer-3.34-long-name-m12.jsonl`). |
+| 2026-12-17 | Docs, CI and tools brought up to date after a repository review: status headers, this file, CI runs once per commit (push only on main), the fuzz job finds every package's targets, `DEVELOPMENT_PLAN.md` §3.5 shows which planned jobs exist, the interop harness redacts host paths and no longer appends to the committed results by default. |
+| 2026-12-17 | M12 merged through PR #29 at `514aaeb` (`M12_REPORT.md`): no Tier 1 evidence of TSEND, SSEND or a needed profile, so none implemented (revisit with Tier 2, which awaits network staff permission). The accept wait follows the bot's lag (up to 4 × `Timeouts.Accept`), a late ACCEPT for an earlier RESUME is ignored and counts as RESUME support, and a stale repeat superseded by the real offer while a RESUME waits is dropped (staleness judged when the offer is taken); no API change. `sim.FaultLateAccept`. M11 long-name cell 5/5 with `ac90a2d` (`results/iroffer-3.34-long-name-m12.jsonl`). |
+| 2026-12-16 | Third 24-hour soak started 2026-12-16T20:37:38Z from a test binary built at `13f5bd5` (main after PR #28); running. |
+| 2026-12-16 | Second 24-hour soak (binary at `acfc077`) stopped after 3 h 16 min on a test fault: a storage stall on the shared host seen through a flood wait that counted only `Receiving` as progress; no library hang found. The wait now counts any state from `Receiving` on (`ec23c2c`, PR #28); one-hour run with the change passed (`M9_REPORT.md`, "Soak"). |
+| 2026-12-16 | M11 Tier 1 merged (PRs #24 client senders, #25 mIRC under Wine, #26 harness and iroffer-dinoex; `M11_REPORT.md`): iroffer-dinoex 3.34 and 3.35-dev, WeeChat, irssi, HexChat, KVIrc and mIRC 7.86 through the library on a private Docker network; library bugs found there fixed; results in `COMPATIBILITY.md` §1.1. Owner decisions D5 (Tier 1, then Tier 2 with our own bot only, awaiting Libera.Chat staff permission) and D6 (mIRC under Wine). |
 | 2026-12-16 | M9 large files and ACK modes on `m9-large` (`M9_REPORT.md`, "Large files and ACK modes"): `AckPolicy` (width auto/4/8, initial ACK; default D9 with none) on `Config.Ack` and `PackRequest.WithAckPolicy`; every §11.3 row reproduced against `iroffer-like` (A22); 5 and 17 GiB transfers and resume across 4 GiB (A20, A21), gated by `XDCC_LARGE=1`. |
 | 2026-12-16 | PRs #9–#12 (M5–M8) merged after three Graphify review rounds; round-three findings go to a follow-up PR before M9. |
 | 2026-12-16 | M9 merged (PRs #17–#19, soak fix #21). The first 24-hour soak failed on a test scenario that could not finish in its deadline; it is being rerun on main. |
 | 2026-12-16 | M10 merged (PRs #22 API review, #20 `link/ircclient`). The owner approved the public API at `acfc077`; `v0.1.0-rc.1` tagged there at the owner's request. |
+| 2026-12-15 | E1 merged through PR #13; third-round review fixes for E1, storage and engine through PRs #14 to #16. |
 | 2026-12-15 | E1 run against iroffer-dinoex 3.35 and WeeChat 4.6.3 in isolated Docker, with `E1_REPORT.md` and its tools under `docs/research/e1/`. PROTOCOL_SPEC §11.3 confirmed [E], the RST hypothesis (Q2) supported on the tested bot, and D9 decided: 8-byte ACKs above 4 GiB. |
 | 2026-12-15 | M8 implemented on `m8-passive`, with `M8_REPORT.md`: `PassivePolicy` (off by default), one listener per attempt that accepts once, source check, passive resume with the token, `ListenFailed` for port exhaustion, IPv6 active and passive, and the container and NAT guide (ARCHITECTURE §9.1). Graphify's fifth review of PR #8 fixed, and three simulator test flakes found by CI. |
 | 2026-12-15 | M7 implemented on `m7-resume`, with `M7_REPORT.md`: resume policy (auto, never, ask), host decisions for held partials, restart after a missed ACCEPT, and the §4 acceptance tests at the plan's counts (`XDCC_ACCEPTANCE=1`, recorded run in the report). Bugs found and fixed: a retry loop against senders without RESUME, and Shutdown waiting for ever on a second wait. Graphify's third and fourth reviews of PR #8 fixed. |

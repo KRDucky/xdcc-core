@@ -139,12 +139,17 @@ func receive(spec ReceiverSpec) (res ReceiverResult) {
 	// Requests go out in order. With a second stack, each later pack waits
 	// until the previous transfer holds QueueAfter bytes, so that it holds
 	// the sender's slot; otherwise until the previous request has gone out.
+	// If the previous request failed there is nothing to wait for: its
+	// line may never have gone out, and waiting for it would hold the run
+	// until its timeout and hide the real error.
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var prev *xdcc.Transfer
 	for i, pack := range spec.Packs {
 		st := stacks[min(i, len(stacks)-1)]
-		if i > 0 && prev != nil && len(stacks) > 1 {
+		if i > 0 && prev == nil {
+			st.lines.add("#", fmt.Sprintf("requesting pack %d: the previous request failed, not waiting for it", pack))
+		} else if i > 0 && len(stacks) > 1 {
 			s := waitStatus(ctx, prev, func(s xdcc.Status) bool {
 				return s.Progress.Position >= spec.QueueAfter || s.State.Terminal()
 			})

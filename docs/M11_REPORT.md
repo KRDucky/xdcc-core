@@ -36,7 +36,10 @@ capture IRC (full) and DCC (160-byte snapshots). The driver checks the
 received file's SHA-256 against the source, summarises the capture (who
 connected, bytes, the width of the final ACK, who sent the first FIN, any
 RST), and appends one evidence record per run to
-`docs/research/m11/results/<sender>.jsonl` and `.csv`. Raw evidence (logs,
+`docs/research/m11/results/<sender>.jsonl` and `.csv`. (Since the
+post-M12 review the default results file is in the run's evidence
+directory, and records are copied into `results/` deliberately; see
+`docs/research/m11/README.md`.) Raw evidence (logs,
 captures, results, sender logs) stays outside the repository. Every
 container and network it makes is removed at the end, also on SIGINT.
 

@@ -3,9 +3,12 @@
 package main
 
 import (
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -86,6 +89,31 @@ func appendRecord(jsonlPath string, r Record) error {
 		return err
 	}
 	return cf.Close()
+}
+
+// pathRoot is a host directory and the placeholder that replaces it in a
+// record.
+type pathRoot struct{ dir, name string }
+
+// redactPaths replaces every occurrence of each root directory in s with
+// its placeholder, so that a record committed to the repository does not
+// carry the operator's absolute paths (user name, mount layout). Error
+// text from the harness (a download directory that cannot be cleared, a
+// missing result.json, a docker argv with its -v mounts) names them. The
+// longest root is replaced first, so a root inside another keeps its own
+// placeholder. Empty and relative roots, and the file system root, are
+// skipped.
+func redactPaths(s string, roots []pathRoot) string {
+	rs := slices.Clone(roots)
+	slices.SortStableFunc(rs, func(a, b pathRoot) int { return cmp.Compare(len(b.dir), len(a.dir)) })
+	for _, r := range rs {
+		dir := filepath.Clean(r.dir)
+		if r.dir == "" || !filepath.IsAbs(dir) || dir == string(filepath.Separator) {
+			continue
+		}
+		s = strings.ReplaceAll(s, dir, r.name)
+	}
+	return s
 }
 
 // csvColumns are the CSV columns: the record's fields without the long

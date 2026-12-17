@@ -1,6 +1,6 @@
 # XDCC Core Compatibility
 
-**Status:** Phase 0 draft, revised after independent review, 2026-10-31.
+**Status (2026-12-17):** Phase 0 matrix (2026-10-31, revised after independent review), with the Tier 1 results of E1 (2026-12-15) and M11 (2026-12-16) in §1.1 and M12's extension evidence (`M12_REPORT.md`). Tier 2 (public network, the project's own bot only) awaits network staff permission (`DEVELOPMENT_PLAN.md` §5).
 
 **XDCC Core has no real-world compatibility claims beyond the Tier 1 results in §1.1.** Those are self-hosted runs of exact versions on a private Docker network (E1, M11); nothing has been run against a public bot. Every entry below describes other software, as read from its source. Vendor documentation describes the vendor's product, and a simulated pass describes the simulator. Neither establishes compatibility. Evidence tags and reference IDs are defined in `PROTOCOL_SPEC.md`.
 
@@ -128,7 +128,7 @@ Profiles must not relax `SECURITY.md` invariants. Only the host's `SecurityPolic
 
 ## 4. Simulated behaviour profiles
 
-`xdcc-sim` models the following. Each is labelled by source so a simulated pass is not mistaken for live compatibility.
+`internal/sim` models the following. Each is labelled by source so a simulated pass is not mistaken for live compatibility.
 
 | Sim profile | Models | Source |
 |---|---|---|

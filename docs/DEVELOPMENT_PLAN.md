@@ -1,9 +1,14 @@
 # XDCC Core Development Plan
 
-**Status:** Phase 0 design revised after independent review. M0, M1 and M2 are merged,
-reviewed, and passed hosted CI. On 2026-12-15 the owner moved the library from Rust to
-Go (G0, `GO_PORT.md`) and authorised M3. Authorization does not extend to M4 or later
-milestones or E1.
+**Status (2026-12-17):** M0 to M2 (Rust), G0 (the port to Go), M3 to M12 and E1
+are done and merged into `main`. On 2026-12-15 the owner moved the library from Rust
+to Go (G0, `GO_PORT.md`), authorised M3 to M12 and E1, and delegated design decisions.
+The owner approved the public API at `acfc077`, and `v0.1.0-rc.1` is tagged there
+(M10). M11 Tier 1 is done (`M11_REPORT.md`); Tier 2 is approved only with the
+project's own bot and waits for network staff permission (§5). M12 is done for Tier 1
+(`M12_REPORT.md`). M9's 24-hour soak criterion is not yet met: a rerun is in progress
+(`M9_REPORT.md`, "Soak"). v0.1.0 is released only after the owner approves it, and
+publication needs separate authorization.
 
 **Language (2026-12-15):** Go 1.27, one module, `CGO_ENABLED=0`. M0 to M2 below describe
 the Rust work as it was done; G0 reproduces M1 and M2 in Go. Tools named in later
@@ -234,6 +239,11 @@ Separate, evidence-based, and much broader than E1. It proves or disproves claim
 | **Risks** | Bans, unlawful content, unknown bot software |
 | **Done** | Claims in docs match stored evidence. v0.1.0 released only after this. |
 
+**Tier 1 done, `M11_REPORT.md`:** iroffer-dinoex 3.34 and 3.35-dev, and WeeChat,
+irssi, HexChat, KVIrc and mIRC 7.86 (under Wine, D6) as senders, through the library
+on a private Docker network; results in `COMPATIBILITY.md` §1.1. Tier 2 is approved
+by the owner only in the form in §5 and waits for network staff permission.
+
 ### M12: Evidence-driven extensions
 
 Candidates: TSEND, SSEND, profile additions. Each needs evidence of real use.
@@ -253,7 +263,7 @@ justify, a late ACCEPT under lag, is handled with no API change.
 | Property | `rapid` | Round-trips, invariants, ACK reconstruction, idempotence |
 | Fuzz | `go test -fuzz` | Untrusted input |
 | Differential | Golden vectors from the Rust implementation | `proto`, `policy` (G0) |
-| Integration | `xdcc-sim` | End-to-end with real sockets and files |
+| Integration | `internal/sim` | End-to-end with real sockets and files |
 | Narrow experiment | Research probe, real software | E1 only, ACK behaviour |
 | Interop | Real software | M11 |
 | Durability | Failpoints, crash-state model, block-level replay | §3.7 |
@@ -318,25 +328,36 @@ Targets: `FuzzIrcLine`, `FuzzCtcp`, `FuzzDccMessage`, `FuzzPolicyName`, `FuzzPol
 
 | Run | Duration |
 |---|---|
-| PR | 60 s per target |
-| Nightly | 30 min per target |
-| Pre-release | 8 h per target |
+| PR | 60 s per target (CI job `fuzz`) |
+| Nightly | 30 min per target (not yet in CI, §3.5) |
+| Pre-release | 8 h per target (by hand) |
 
 Crashes become permanent regression tests. Seed corpus comes from `PROTOCOL_SPEC.md` vectors, later from E1 and M11 captures.
 
 ### 3.5 CI
 
-| Job | Trigger |
-|---|---|
-| gofmt, vet, staticcheck, tests on Linux | PR |
-| Build with the minimum Go version in `go.mod` | PR |
-| `govulncheck`, licence check | PR and nightly |
-| Race detector on all packages | PR |
-| Fuzz, soak-lite | Nightly |
-| 5 GiB transfer, from M9 | Nightly |
-| Durability L2 | PR |
-| Durability L3 on ext4 and xfs, from M9 | Nightly or pre-release, on a privileged runner |
-| Mutation testing on critical packages | Weekly |
+The plan's CI, and what `.github/workflows/ci.yml` runs today. Pull requests
+are tested through the `pull_request` event; pushes run only on `main`; any
+branch can be run by hand (`workflow_dispatch`). There is no scheduled
+(nightly or weekly) workflow yet: the rows marked "not yet" need a runner
+budget, and L3 a privileged runner, which the owner has not decided on.
+Until then they are run by hand, as M9 did for L3 and the soak.
+
+| Job | Planned trigger | In `ci.yml` |
+|---|---|---|
+| gofmt, `go mod tidy -diff`/`verify`, vet, staticcheck, the unsafe/reflect/cgo ban, tests on Linux | PR | Yes: job `go`, every PR and push to main |
+| Race detector on all packages | PR | Yes, with `-short` (job `go`), which shrinks or skips a few long tests; the full run without the race detector precedes it |
+| API compatibility (`apidiff` against `docs/api`) | PR | Yes: job `api`; reports before v1, fails from v1 |
+| `govulncheck`, licence check | PR and nightly | PR and main only (job `dependencies`); nightly not yet |
+| Fuzz | PR 60 s per target; nightly 30 min per target | PR: job `fuzz`, 60 s per target in every package that has one, `-parallel=1`; nightly not yet |
+| Acceptance at the §4 counts | — | Job `acceptance`, on main and by hand |
+| 5 GiB transfer (with M9, 5 and 17 GiB and resume across 4 GiB) | Nightly | Job `large`, on main and by hand |
+| Research specification models (`docs/research/*.py`) | — | Job `research`, every run |
+| Build with the minimum Go version in `go.mod` | PR | Not yet: CI pins Go 1.27.5; `go.mod` says `go 1.27` |
+| Soak-lite | Nightly | Not yet; the soak (`XDCC_SOAK`) runs by hand |
+| Durability L2 | PR | Yes, as ordinary tests of `internal/store` in job `go` |
+| Durability L3 on ext4 and xfs, from M9 | Nightly or pre-release, on a privileged runner | Not yet; by hand in a disposable VM (`tools/l3replay`) |
+| Mutation testing on critical packages | Weekly | Not yet |
 
 ### 3.6 Outcome and link tests
 
@@ -462,7 +483,11 @@ Capture traffic with `tcpdump`, keep logs, and hash each output. This answers Q7
 
 ### Tier 2: public networks, only if approved
 
-Requires D5. Conditions:
+Requires D5. **Owner decisions, 2026-12-16:** Tier 2 tests only against the
+project's own bot, serving generated content, on Libera.Chat; no survey or testing of
+third-party bots. The bot and receiver identify themselves with a neutral nick, the
+text "xdcc-core interoperability test" and the project's repository URL. It starts
+only once Libera.Chat staff have given permission, which is awaited. Conditions:
 
 - Only material you have the right to download.
 - Follow network and channel rules.

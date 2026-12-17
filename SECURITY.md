@@ -1,7 +1,9 @@
 # Security reporting
 
-XDCC Core is a Go library with pure protocol codecs (M1) and pure safety policies (M2), and no
-network, storage, or transfer handling. No release is supported for production use yet.
+XDCC Core is a Go library that requests XDCC packs and downloads them over DCC: protocol
+codecs, safety policies, confined storage with crash recovery, the transfer engine, and an
+optional built-in IRC client. `v0.1.0-rc.1` is a release candidate, not a release; no version
+is supported for production use yet.
 
 ## Private reports
 
@@ -12,5 +14,6 @@ Do not post exploit details, credentials, or sensitive captures in public issues
 Useful report details include the affected commit,
 reproduction steps, expected and actual behavior, and a sanitized test case.
 
-The proposed threat model and controls are in [docs/SECURITY.md](docs/SECURITY.md).
-They describe planned behavior, not implemented protections.
+This file is the reporting policy. The threat model, the security invariants and the
+controls, with the milestone that implemented each, are in
+[docs/SECURITY.md](docs/SECURITY.md).

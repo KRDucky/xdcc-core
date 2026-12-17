@@ -48,8 +48,10 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  interop run [-sender iroffer|ref|<client>] [-cells a,b] [-runs N] -data DIR -evidence DIR -results FILE
-  interop receive -spec FILE
+  interop run [-sender iroffer|ref|<client>] [-cells a,b] [-runs N] -data DIR -evidence DIR
+             [-results FILE] [-iroffer 3.34|3.35-dev] [-big-runs N] [-senders DIR]
+             [-keep-data] [-keep-downloads]
+  interop receive [-spec FILE]
   interop refsender
   interop cells [-sender NAME]`)
 	os.Exit(2)
