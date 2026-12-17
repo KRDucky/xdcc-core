@@ -100,6 +100,11 @@
 //   - Sanitisation causes collisions. "a?b" and "a*b" both become "a_b", and
 //     "CON" and "_CON" both become "_CON". A SafeName does not authorise
 //     overwriting anything.
+//   - Removal is by Unicode property, so a name that only looks blank is
+//     refused, but look-alikes stay: confusable letters from other scripts,
+//     and white space inside a name (U+3000, U+00A0), are kept. Some removed
+//     characters, U+200C and U+200D notably, are ordinary in some scripts, so
+//     removal can change or collide real names (docs/GO_PORT.md GD-11).
 //   - Percent sequences are literal. "%2F" stays text and is never decoded.
 //   - The reserved names follow Microsoft's naming documentation, plus COM0,
 //     LPT0, CONIN$ and CONOUT$ as portable caution. "COM⁴" (U+2074) is not
@@ -125,9 +130,12 @@
 //
 //  1. normalises to NFC;
 //  2. keeps the text after the last '/' or '\';
-//  3. removes control, invisible and bidirectional-control characters;
+//  3. removes controls, line and paragraph separators, and every format
+//     (Cf), default-ignorable and variation-selector character, from the
+//     standard library's Unicode tables;
 //  4. replaces < > : " | ? * and look-alike separators with '_';
-//  5. strips leading '.', space and '-', and trailing '.' and space;
+//  5. strips leading '.', space and '-', and trailing '.' and space, and
+//     refuses a name with no character left that is not white space;
 //  6. prefixes '_' to a Windows reserved stem;
 //  7. refuses the reserved suffixes .xdccpart, .xdccmeta and .xdccmeta.tmp;
 //  8. truncates to [MaxOutput] bytes, keeping an extension of up to

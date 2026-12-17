@@ -52,3 +52,6 @@ var AppendDecomposed = appendDecomposed
 
 // NewNetRefusal builds a refusal, for comparisons in external tests.
 var NewNetRefusal = newRefusal
+
+// IsRemoved exposes the removal set to external tests.
+var IsRemoved = isRemoved

@@ -4,6 +4,7 @@ package policy
 
 import (
 	"bytes"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/KRDucky/xdcc-core/proto"
@@ -84,8 +85,10 @@ func (e NameRefusal) Error() string {
 
 // SafeName is a filename that is one portable path component.
 //
-// It has no separators, no control or invisible characters, no characters that
-// Windows forbids, no leading dot, space or dash, no trailing dot or space, no
+// It has no separators, no control characters, no format (Cf),
+// default-ignorable or variation-selector characters, at least one character
+// that is neither one of those nor white space, no characters that Windows
+// forbids, no leading dot, space or dash, no trailing dot or space, no
 // reserved device stem, and no reserved suffix. It is NFC and at most
 // [MaxOutput] bytes. It does not establish containment, and sanitising can make
 // two different remote names equal. See the package documentation.
@@ -206,11 +209,24 @@ func decodeLossy(b []byte) []byte {
 	return append(make([]byte, 0, len(out)), out...)
 }
 
-// isRemoved reports characters that are deleted.
+// isRemoved reports characters that are deleted: controls, and every
+// character that is invisible by definition.
+//
+// That is C0, DEL and C1; U+2028 and U+2029 (line and paragraph separators);
+// every format character (general category Cf, which includes the
+// bidirectional controls, zero-width characters, U+FEFF, the interlinear
+// annotation controls, tags and the musical, shorthand and Egyptian format
+// controls); and every other Default_Ignorable_Code_Point (U+034F, Hangul
+// fillers, U+17B4-17B5, the reserved ignorable ranges such as U+2065 and
+// U+E0000-E0FFF) and variation selector. The sets come from the standard
+// library's Unicode tables (unicode.Version); the explicit list before them is
+// the original set, kept so a table change can only add removals.
 func isRemoved(r rune) bool {
 	switch {
 	case r < 0x20, r >= 0x7F && r <= 0x9F:
 		return true
+	case r < 0xAD:
+		return false
 	case r == 0xAD, r == 0x034F, r == 0x061C, r == 0x180E,
 		r >= 0x200B && r <= 0x200F,
 		r >= 0x2028 && r <= 0x202E,
@@ -220,6 +236,27 @@ func isRemoved(r rune) bool {
 		r >= 0xFFF9 && r <= 0xFFFB,
 		r >= 0xE0000 && r <= 0xE007F:
 		return true
+	}
+	return unicode.Is(unicode.Cf, r) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) ||
+		unicode.Is(unicode.Variation_Selector, r)
+}
+
+// isBlank reports characters that show nothing on their own: White_Space,
+// such as U+00A0, U+2000-200A and U+3000, and anything removed.
+func isBlank(r rune) bool {
+	return r == ' ' || (r >= 0x80 && unicode.Is(unicode.White_Space, r)) || isRemoved(r)
+}
+
+// hasVisible reports whether text holds a character that is not blank. A name
+// of spaces and invisible characters alone would render as nothing.
+func hasVisible(text []byte) bool {
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRune(text[i:])
+		i += size
+		if !isBlank(r) {
+			return true
+		}
 	}
 	return false
 }
@@ -342,7 +379,7 @@ func pass(buf *[nfcMax + 1]byte, input []byte, normalize bool) (out []byte, remo
 	for end > start && (out[end-1] == '.' || out[end-1] == ' ') {
 		end--
 	}
-	if start == end {
+	if start == end || !hasVisible(out[start:end]) {
 		return nil, removed, NameEmptyAfterSanitizing, false
 	}
 	// out[start-1] is free, either the spare byte or a stripped one.
@@ -388,6 +425,9 @@ func isValidSafeName(name []byte) bool {
 		if r == '/' || r == '\\' || isRemoved(r) || isReplaced(r) {
 			return false
 		}
+	}
+	if !hasVisible(name) {
+		return false
 	}
 	first, last := name[0], name[len(name)-1]
 	if first == '.' || first == ' ' || first == '-' || last == '.' || last == ' ' {

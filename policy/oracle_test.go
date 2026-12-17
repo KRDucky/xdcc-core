@@ -5,6 +5,7 @@ package policy_test
 import (
 	"strings"
 	"testing"
+	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -70,6 +71,12 @@ func checkPortable(name string) string {
 			c == 0x2044, c == 0x2215, c == 0x29F8, c == 0xFF0F, c == 0xFF3C, c == 0xFE68:
 			return "invisible or look-alike"
 		}
+		if unicode.In(c, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
+			return "format or default-ignorable"
+		}
+	}
+	if strings.TrimFunc(name, func(c rune) bool { return unicode.Is(unicode.White_Space, c) }) == "" {
+		return "nothing visible"
 	}
 	stem, _, _ := strings.Cut(name, ".")
 	// ASCII case only: U+0131 must not become I.

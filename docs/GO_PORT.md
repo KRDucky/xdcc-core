@@ -138,7 +138,7 @@ parallel:
 
 ## 4. Known differences from the Rust implementation
 
-Each entry: what differs, why, and who decides. GD-1 to GD-10 are the complete list found during G0.
+Each entry: what differs, why, and who decides. GD-1 to GD-10 are the complete list found during G0. GD-11 onwards are deliberate departures from the Rust behaviour made after the port, each fixing a review finding (2026-12-17); the golden replay skips exactly the lines each one explains and checks the explanation.
 
 | # | Difference | Reason | Status |
 |---|---|---|---|
@@ -152,6 +152,7 @@ Each entry: what differs, why, and who decides. GD-1 to GD-10 are the complete l
 | GD-8 | Address text is parsed by a port of Rust's address grammar, not `netip.ParseAddr`, whose grammar differs and accepts zones. Values are stored as `netip.Addr`, and IPv6 is formatted by `netip`. | Keep Rust's accepted set exactly | Decided in the port |
 | GD-9 | NFC is the library's own composition code over `x/text`'s per-character tables (`policy/nfc.go`), because `x/text`'s NFC inserts U+034F after 30 combining marks (Stream-Safe Text Format), which would make names unstable. The primary composites are a static table generated from `x/text` (`policy/compose_table.go`; a test fails if it goes stale), so the first name does not pay to build it. Tested against `x/text` and the Rust vectors. | `x/text` behaviour | Decided in the port |
 | GD-10 | The offer rate limiter takes its hash key from the caller: a `maphash.Seed` (the zero seed is refused). Until the M10 API freeze it also took a `Fingerprinter` through `NewOfferRateLimiterWithFingerprinter`; that hook, with `ErrNilFingerprinter`, existed only for deterministic tests and invited hosts to pass a predictable function, so at the freeze it moved to `policy/export_test.go`, where the tests still use it. `SetCaseMapping` returns an error. `LineFramer` must not be copied, which Go cannot enforce; the doc comment says so. | No hidden randomness in pure packages (§3); Go has no `!Clone` | Decided in the port |
+| GD-11 | `SafeName` removes every format character (Cf), Default_Ignorable_Code_Point and variation selector, from the standard library's Unicode 17 tables, on top of Rust's fixed list. That adds, among others, U+206A–206F, U+1D173–1D17A, U+1BCA0–1BCA3, the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, U+17B4–17B5, U+180B–180F, U+FE00–FE0F, U+E0100–E01EF, the Arabic and Egyptian format controls, and reserved ignorable code points. A result with no character other than white space (U+3000 or U+00A0 alone) is refused as `EmptyAfterSanitizing`. Rust kept these, so a name could hold invisible characters or render as nothing, against the `SafeName` doc. | Review finding F1 (T20: spoofed or blank names in the download directory) | Fixed 2026-12-17. `policy/golden_test.go` skips a name line only if its input holds such a character or Rust's result is all white space, and only if Go's result equals Go's sanitising of Rust's result with those characters deleted (108 lines). Rust refusals must still match. |
 
 ## 5. Order of work
 
