@@ -283,10 +283,17 @@ not cover the code to be released. Up to the stop: 367,541 transfers, no
 broken invariant, no hang; heap in use 2.1 to 2.3 MiB, goroutines 6,
 descriptors 7 throughout.
 
-**Fourth 24-hour run: running.** Test binary built at `fa42b61` (main after
-the review), same settings, started 2026-12-17T07:09Z.
+**Fourth 24-hour run: stopped early by choice, clean.** Test binary built at
+`fa42b61` (main after the review), same settings, started
+2026-12-17T07:09Z. Stopped with SIGINT at 11:47:02Z, after 4 h 30 min, when
+`v0.1.0-rc.2` changed the code again (API cleanup, PR #36; F15, PR #37). Up to
+the stop: 125,608 transfers, no broken invariant, no hang; heap 2.3 MiB,
+goroutines 6, descriptors 7.
 
-The 24-hour acceptance criterion is therefore **not yet met**; the fourth
+**Fifth 24-hour run: running.** Test binary built at `df918c4`
+(`v0.1.0-rc.2`), same settings, started 2026-12-17T11:47Z.
+
+The 24-hour acceptance criterion is therefore **not yet met**; the fifth
 run's result will be recorded here.
 
 Reproduce: `XDCC_SOAK=1h go test -run '^TestSoak$' -v -timeout 0 .`
