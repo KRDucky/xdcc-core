@@ -182,7 +182,8 @@ What each earlier runtime dependency became:
 | `crypto/x509` | standard library | BSD-3-Clause | OS trust store. On Linux, `x509.SystemCertPool` reads the system certificate files. |
 | `crypto/sha256`, `crypto/hmac`, `crypto/pbkdf2`, `crypto/subtle` | standard library | BSD-3-Clause | Pinned public keys, and SASL SCRAM-SHA-256 (RFC 7677) |
 | `crypto/rand`, `encoding/base64` | standard library | BSD-3-Clause | SCRAM nonce, SASL `AUTHENTICATE` payloads |
-| `math/rand/v2` | standard library | BSD-3-Clause | Reconnect jitter |
+| `math/rand/v2` | standard library | BSD-3-Clause | Reconnect jitter, random fallback nicks |
+| `golang.org/x/text/secure/precis` | v0.44.0 (already a dependency) | BSD-3-Clause | PRECIS preparation (RFC 8265) of SCRAM-SHA-256 usernames and passwords |
 
 No third-party IRC library is used (see Rejected, below). The client was written against the IRCv3 specifications for capability negotiation, SASL 3.1 and STS, and checked against Ergo 2.19.1 in an env-gated test (`M10_REPORT.md`).
 
@@ -427,15 +428,15 @@ Package `link/ircclient` (M10) is a host of the pair above for applications with
 | Concern | Behaviour |
 |---|---|
 | Connection | TLS by default: system roots or `TLSConfig.RootCAs`, `ServerName`, client certificates, or `PinnedKeys` (SHA-256 of the leaf's SubjectPublicKeyInfo) instead of chain verification. There is no switch that disables verification. Plaintext only with `Config.Plaintext`. |
-| Registration | `CAP LS 302`, `PASS`, `NICK`, `USER`. Capabilities are read for `sasl` and `sts` only; message tags are tolerated on every line and passed to the library unchanged. |
-| SASL | PLAIN (TLS only), EXTERNAL, SCRAM-SHA-256, with 400-byte `AUTHENTICATE` chunks. A configured mechanism that is missing or fails is fatal: the client never registers without its account. |
-| Nicks | `Nick`, then `AltNicks`, then `Nick_`, `Nick_2` and so on, on 432, 433, 436 and 437 during registration. All refused is fatal. |
-| Ready | `EventReady` with a new epoch, the nick and `CASEMAPPING` once 001, the end of the MOTD, and every configured join have been answered, each wait bounded by `Timeouts.Join`. Lines are delivered from then on, except PING, which the client answers. |
+| Registration | `CAP LS 302`, `PASS`, `NICK`, `USER`. On a plaintext connection with a server password, `PASS`, `NICK` and `USER` wait for the end of `CAP LS` (or a 421 or 451, or 10 s), so the password never crosses a connection the server asks to upgrade by STS. Capabilities are read for `sasl` and `sts` only; message tags are tolerated on every line and passed to the library unchanged. |
+| SASL | PLAIN (TLS only), EXTERNAL, SCRAM-SHA-256, with 400-byte `AUTHENTICATE` chunks. SCRAM usernames and passwords are prepared with PRECIS (`UsernameCasePreserved`, `OpaqueString`); what PRECIS refuses fails `New`. SCRAM over plaintext is allowed, with a logged warning, since it exposes the password to an offline dictionary attack. A configured mechanism that is missing or fails is fatal: the client never registers without its account. |
+| Nicks | `Nick`, then `AltNicks`, then `Nick_`, `Nick_2` and so on, on 432, 433, 436 and 437 during registration. If a nick was in use or unavailable, up to five random nicks follow (five bytes of `Nick` and four random characters); if those are refused too, the registration timeout ends the connection and it is retried with backoff. Only every nick refused as erroneous (432) is fatal. Once ready under another nick, the client sends `NICK` for `Nick` every 90 s, and at once on `RPL_MONOFFLINE` if the server offers `MONITOR`, until it has it. |
+| Ready | `EventReady` with a new epoch, the nick and `CASEMAPPING` once 001, the end of the MOTD, and every configured join have been answered (joined, refused, or forwarded by 470), each wait bounded by `Timeouts.Join`. A later `CASEMAPPING` re-keys pending joins and rejoins. Lines are delivered from then on, except PING, which the client answers. |
 | Liveness | After `PingInterval` of silence the client sends PING; with nothing within `PingTimeout` the connection is lost. |
 | Rejoin | Configured channels are joined on every connection, and after a KICK if `RejoinOnKick`. |
 | STS | An upgrade advertised on plaintext ends the connection at once, for TLS on the advertised port for the rest of the run. A duration from a TLS connection is stored in an `STSStore` (in memory by default, host-provided to persist) and rescheduled at close; while it lasts the host is reached only by TLS, on the stored port. `duration=0` deletes it. |
-| Reconnect | Exponential backoff from `Backoff.Base` to `Max`, each delay drawn between half and all of it, reset after a registration. Refused certificates, passwords, bans, nicks and SASL are fatal instead. |
-| Flood control | Token bucket, default 5 lines then one per 2 s, after registration. Order: QUIT, then the client's control lines, then library items in queue order. A best-effort item with no token is dropped and counted. |
+| Reconnect | Exponential backoff from `Backoff.Base` to `Max`, each delay drawn between half and all of it, reset only by a connection that stayed registered for `Max` (at most a minute). Refused certificates, passwords, bans, erroneous nicks and SASL are fatal instead. |
+| Flood control | Token bucket, default 5 lines then one per 2 s, after registration. Order: QUIT, then the client's control lines, then library items in queue order; while both wait, a control line and a library item take turns. Only the latest PING is answered, and the client's own pending lines are bounded (drops counted in `ControlDropped`), so a PING flood neither grows memory nor starves the library. A best-effort item with no token is dropped and counted. |
 | Shutdown | QUIT, then up to `Timeouts.Quit` for the server to close; `EventDown` with `DownHostRequest`. |
 
 ### Storage worker and publication

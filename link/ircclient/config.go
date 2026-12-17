@@ -24,18 +24,31 @@ type Config struct {
 	Server string
 	// Plaintext connects without TLS. It is an explicit opt-in: the zero
 	// value uses TLS. An STS upgrade, or a stored STS policy for the host,
-	// overrides it.
+	// overrides it. On a plaintext connection SASL PLAIN is refused
+	// (KindSASLInsecure), SCRAM-SHA-256 is allowed but exposes the password
+	// to an offline dictionary attack (see [SASLSCRAMSHA256]), and Password
+	// waits for the capability list, in case it carries an STS upgrade.
 	Plaintext bool
 	// TLS configures verification and the client certificate.
 	TLS TLSConfig
-	// Password is sent as PASS before registration, if set.
+	// Password is sent as PASS before registration, if set. On a plaintext
+	// connection it waits for the server's capability list, so that it is
+	// never sent on a connection the server asks to upgrade by STS (for a
+	// server without CAP, until it refuses CAP, or 10 s at most).
 	Password Secret
 
-	// Nick is the preferred nick. Required.
+	// Nick is the preferred nick. Required. Once ready under another nick,
+	// the client sends NICK for it every 90 s, and at once when the server
+	// reports it free through MONITOR (if advertised), until it has it.
 	Nick string
 	// AltNicks are tried in order when the server refuses Nick. After them,
 	// GeneratedNicks more are tried: Nick + "_", then Nick + "_2", "_3" and
-	// so on. When all are refused, Run ends with KindNickUnavailable.
+	// so on. If one of these was refused as in use or unavailable (433,
+	// 436, 437), up to five random nicks follow: the first five bytes of
+	// Nick and four random letters or digits. If they are refused too, the
+	// connection ends at Timeouts.Registration and is retried with backoff,
+	// from Nick again. Only when every nick is refused as erroneous (432)
+	// does Run end with KindNickUnavailable.
 	AltNicks []string
 	// GeneratedNicks is how many generated alternatives follow AltNicks.
 	// Default 4; negative means none.
@@ -50,8 +63,10 @@ type Config struct {
 	SASL SASLConfig
 
 	// Channels are joined after each registration. [link.EventReady] is
-	// delivered once each has been joined or refused, or after
-	// Timeouts.Join.
+	// delivered once each has been joined, refused or forwarded, or after
+	// Timeouts.Join. A channel the server forwards elsewhere (470, as from
+	// #a to ##a) counts as answered: the client stays where the server put
+	// it, but does not track that channel or rejoin it after a KICK.
 	Channels []Channel
 	// RejoinOnKick joins a configured channel again, Timeouts.Rejoin after
 	// a KICK of the client.
@@ -136,7 +151,10 @@ type Timeouts struct {
 
 // Backoff is the delay before reconnecting: Base after the first failure,
 // doubling to Max, each delay drawn uniformly between half and all of it.
-// A connection that registers resets it.
+// A connection that stays registered for Max, or for a minute if Max is
+// longer, resets it; one that is dropped sooner after registering counts as
+// a failure, so a server that kills the client right after the welcome is
+// not reconnected to every Base.
 type Backoff struct {
 	// Base is the first delay. Default 2 s.
 	Base time.Duration
@@ -147,8 +165,13 @@ type Backoff struct {
 // FloodControl is a token bucket over outbound lines, once registered.
 // Registration lines are not paced. The client's own control lines (PONG,
 // JOIN, QUIT) are sent before the library's, which stay in their order
-// ([link.OutboundItem]s are never reordered). A [link.ClassBestEffort] item
-// that finds the bucket empty is dropped, not delayed.
+// ([link.OutboundItem]s are never reordered); but while both wait, a
+// control line and a library line take turns, so a server that floods the
+// client with PINGs cannot hold back the library. Only the latest PING is
+// answered, and the client's own pending lines are bounded: what does not
+// fit is dropped and counted in [Stats].ControlDropped. A
+// [link.ClassBestEffort] item that finds the bucket empty is dropped, not
+// delayed.
 type FloodControl struct {
 	// Off disables pacing, for a server that has none or for tests.
 	Off bool

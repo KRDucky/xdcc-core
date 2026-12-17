@@ -21,15 +21,21 @@ const (
 	// KindRegistrationTimeout: no welcome (001) within the registration
 	// timeout. Retried.
 	KindRegistrationTimeout
-	// KindNickUnavailable: every nick in the sequence was refused. Fatal.
+	// KindNickUnavailable: the server refuses the configured nicks
+	// themselves: every one was refused as erroneous (432), or the server
+	// saw no nick (431). Retrying would be refused again. Fatal. Nicks
+	// refused as in use or unavailable are retried instead (see
+	// Config.AltNicks).
 	KindNickUnavailable
 	// KindPasswordMismatch: the server refused the PASS password (464).
 	// Fatal.
 	KindPasswordMismatch
 	// KindBanned: the server refuses this client (463, 465). Fatal.
 	KindBanned
-	// KindSASLFailed: SASL authentication failed (902, 904, 905, 906,
-	// 908), or the server's SCRAM proof was wrong. Fatal.
+	// KindSASLFailed: SASL authentication failed (902, 904, 905 or 906),
+	// the server's SCRAM proof was wrong, or its challenge was malformed.
+	// Fatal. 908 (the server's mechanism list) is informational and not a
+	// failure.
 	KindSASLFailed
 	// KindSASLUnavailable: SASL is configured and the server does not
 	// offer it, or not the configured mechanism. Fatal.
@@ -40,13 +46,16 @@ const (
 	// KindPingTimeout: nothing arrived within the liveness timeout after
 	// the client's PING. Retried.
 	KindPingTimeout
-	// KindConnectionLost: the connection failed or the server closed it.
-	// Retried.
+	// KindConnectionLost: the connection failed, or the server closed it
+	// without ERROR. Retried.
 	KindConnectionLost
 	// KindServerError: the server sent ERROR and closed the link. Retried.
 	KindServerError
-	// KindProtocol: the server broke the protocol, such as an STS upgrade
-	// on a connection that is already TLS with a malformed value. Retried.
+	// KindProtocol is reserved for a server that breaks the protocol in a
+	// way the client cannot survive. This version never returns it: input
+	// that can be ignored is ignored, as the specifications require (a
+	// malformed STS value on a TLS connection, for example), and what cannot
+	// be survived has a more specific kind. Not fatal.
 	KindProtocol
 	errorKindCount
 )
@@ -79,8 +88,8 @@ func (k ErrorKind) String() string {
 }
 
 // Fatal reports whether [Client.Run] stops on this kind instead of
-// reconnecting. Retrying a refused certificate, password or nick would
-// repeat the same refusal, and the host must change something first.
+// reconnecting. Retrying a refused certificate, password or erroneous nick
+// would repeat the same refusal, and the host must change something first.
 func (k ErrorKind) Fatal() bool {
 	switch k {
 	case KindConfig, KindAlreadyRunning, KindCertificate, KindNickUnavailable, KindPasswordMismatch,

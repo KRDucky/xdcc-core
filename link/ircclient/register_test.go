@@ -13,9 +13,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KRDucky/xdcc-core/link"
 	"github.com/KRDucky/xdcc-core/proto"
@@ -36,11 +39,12 @@ func TestRegisterPlain(t *testing.T) {
 	h := start(t, cfg)
 	fc := srv.accept()
 	fc.expect("CAP LS 302")
+	// On plaintext the password waits for the capability list.
+	fc.send("@time=2026-12-16T00:00:00Z :irc.test CAP * LS * :multi-prefix")
+	fc.send(":irc.test CAP * LS :message-tags away-notify")
 	fc.expect("PASS :server pass")
 	fc.expect("NICK me")
 	fc.expect("USER xdcc 0 * :xdcc-core")
-	fc.send("@time=2026-12-16T00:00:00Z :irc.test CAP * LS * :multi-prefix")
-	fc.send(":irc.test CAP * LS :message-tags away-notify")
 	fc.expect("CAP END")
 	fc.welcome("me")
 	fc.expect("JOIN #a")
@@ -225,6 +229,40 @@ func TestSASLPlainNeedsTLS(t *testing.T) {
 	}
 }
 
+// SCRAM on a plaintext connection goes ahead, as documented, with a
+// warning in the log (review finding L7).
+func TestSASLScramPlaintextWarns(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.SASL = SASLConfig{Mechanism: SASLSCRAMSHA256, Username: "acct", Password: NewSecret("pw")}
+	logs := &syncBuffer{}
+	cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	start(t, cfg)
+	fc := srv.accept()
+	expectSASLStart(fc, "SCRAM-SHA-256", "sasl=SCRAM-SHA-256")
+	if !strings.Contains(logs.String(), "SCRAM on a plaintext connection") {
+		t.Fatalf("no warning in %q", logs.String())
+	}
+}
+
+// syncBuffer is a log destination safe for the client's goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
 // A configured mechanism the server lacks, or a server without CAP, ends
 // Run: the client never registers without its account.
 func TestSASLUnavailable(t *testing.T) {
@@ -359,6 +397,44 @@ func TestScramVector(t *testing.T) {
 	}
 }
 
+// SCRAM credentials are prepared with PRECIS (review finding L5): the
+// password with OpaqueString, the username with UsernameCasePreserved, and
+// what PRECIS refuses fails New with KindConfig.
+func TestScramPRECIS(t *testing.T) {
+	for _, tc := range []struct{ user, pass, wantUser, wantPass string }{
+		{"user", "pencil", "user", "pencil"},                 // the RFC 7677 vector is unchanged
+		{"user", "pen\u00a0cil\u3000x", "user", "pen cil x"}, // non-ASCII spaces become ASCII
+		{"user", "caf\u0065\u0301", "user", "caf\u00e9"},     // decomposed becomes composed
+		{"\uff35ser", "pw", "User", "pw"},                    // fullwidth name is width-mapped
+		{"us,er", "pass word", "us,er", "pass word"},         // ASCII is kept as is
+	} {
+		cfg := Config{Server: "h:6697", Nick: "me", SASL: SASLConfig{Mechanism: SASLSCRAMSHA256, Username: tc.user, Password: NewSecret(tc.pass)}}
+		c, err := newClient(cfg, newFakeLib())
+		if err != nil {
+			t.Fatalf("%q/%q: %v", tc.user, tc.pass, err)
+		}
+		if got := c.cfg.SASL; got.Username != tc.wantUser || string(got.Password.v) != tc.wantPass {
+			t.Errorf("%q/%q prepared as %q/%q", tc.user, tc.pass, got.Username, got.Password.v)
+		}
+	}
+	for _, sc := range []SASLConfig{
+		{Username: "user", Password: NewSecret("bell\u0007")},   // control character
+		{Username: "user", Password: NewSecret("soft\u00adhy")}, // prohibited by OpaqueString
+		{Username: "us er", Password: NewSecret("pw")},          // space in a username
+	} {
+		sc.Mechanism = SASLSCRAMSHA256
+		var ce *ClientError
+		if _, err := newClient(Config{Server: "h:6697", Nick: "me", SASL: sc}, newFakeLib()); !errors.As(err, &ce) || ce.Kind != KindConfig {
+			t.Errorf("%q accepted: %v", sc.Username, err)
+		}
+	}
+	// PLAIN is sent as given.
+	c, err := newClient(Config{Server: "h:6697", Nick: "me", SASL: SASLConfig{Mechanism: SASLPlain, Username: "u", Password: NewSecret("a\u00a0b")}}, newFakeLib())
+	if err != nil || string(c.cfg.SASL.Password.v) != "a\u00a0b" {
+		t.Fatalf("PLAIN password changed: %v", err)
+	}
+}
+
 // AUTHENTICATE responses are cut into 400-byte chunks, with "+" after a
 // final chunk of exactly 400 and for an empty response.
 func TestAuthenticateChunks(t *testing.T) {
@@ -373,6 +449,67 @@ func TestAuthenticateChunks(t *testing.T) {
 	if len(got) != 2 || got[1] == "AUTHENTICATE +" {
 		t.Fatal(got)
 	}
+}
+
+// On plaintext, the server password never goes out before the capability
+// list has shown whether the server wants an STS upgrade (review finding
+// L6); on the upgraded TLS connection it is sent at once. A server without
+// CAP gets it once it refuses CAP, and a silent one after capWait.
+func TestPasswordWaitsForSTS(t *testing.T) {
+	t.Run("upgrade", func(t *testing.T) {
+		p := newPKI(t)
+		tlsSrv := newFakeServer(t, p.serverTLS(t))
+		plain := newFakeServer(t, nil)
+		cfg := baseConfig("localhost:" + fmt.Sprint(plain.port()))
+		cfg.TLS.RootCAs = p.pool
+		cfg.Password = NewSecret("server pass")
+		h := start(t, cfg)
+		fc := plain.accept()
+		fc.expect("CAP LS 302")
+		fc.send(":irc.test CAP * LS :sts=port=%d", tlsSrv.port())
+		for _, l := range fc.closed() {
+			if strings.HasPrefix(l, "PASS") {
+				t.Fatalf("password sent on plaintext: %q", l)
+			}
+		}
+		sc := tlsSrv.accept()
+		sc.expect("CAP LS 302")
+		sc.expect("PASS :server pass")
+		sc.expect("NICK me")
+		sc.skipTo("USER ")
+		sc.send(":irc.test CAP * LS :")
+		sc.expect("CAP END")
+		sc.welcome("me")
+		h.ready()
+	})
+	t.Run("no CAP", func(t *testing.T) {
+		srv := newFakeServer(t, nil)
+		cfg := baseConfig(srv.addr())
+		cfg.Password = NewSecret("server pass")
+		h := start(t, cfg)
+		fc := srv.accept()
+		fc.expect("CAP LS 302")
+		fc.send(":irc.test 421 * CAP :Unknown command")
+		fc.expect("PASS :server pass")
+		fc.expect("NICK me")
+		fc.skipTo("USER ")
+		fc.welcome("me")
+		h.ready()
+	})
+	t.Run("silent", func(t *testing.T) {
+		srv := newFakeServer(t, nil)
+		cfg := baseConfig(srv.addr())
+		cfg.Password = NewSecret("server pass")
+		cfg.Timeouts.Registration = 400 * time.Millisecond // capWait is half
+		h := start(t, cfg)
+		fc := srv.accept()
+		fc.expect("CAP LS 302")
+		fc.expect("PASS :server pass")
+		fc.expect("NICK me")
+		fc.skipTo("USER ")
+		fc.welcome("me")
+		h.ready()
+	})
 }
 
 // Nick collisions during registration walk the configured alternatives,
@@ -414,6 +551,135 @@ func TestNickExhausted(t *testing.T) {
 	fc.skipTo("USER ")
 	fc.send(":irc.test 432 * me :Erroneous nickname")
 	h.wantKind(KindNickUnavailable)
+}
+
+// When every configured nick is in use (review finding L2), random ones
+// follow instead of a fatal error.
+func TestNickRandomFallback(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.Nick, cfg.GeneratedNicks = "longnick", -1
+	h := start(t, cfg)
+	fc := srv.accept()
+	fc.expect("CAP LS 302")
+	fc.expect("NICK longnick")
+	fc.skipTo("USER ")
+	fc.send(":irc.test 433 * longnick :Nickname is already in use")
+	first := strings.TrimPrefix(fc.next(), "NICK ")
+	fc.send(":irc.test 433 * %s :Nickname is already in use", first)
+	second := strings.TrimPrefix(fc.next(), "NICK ")
+	for _, n := range []string{first, second} {
+		if !randomNickRE.MatchString(n) {
+			t.Fatalf("random nick %q", n)
+		}
+	}
+	fc.send(":irc.test CAP * LS :")
+	fc.expect("CAP END")
+	fc.welcome(second)
+	if ev := h.ready(); string(ev.OwnNick) != second {
+		t.Fatalf("%q, want %q", ev.OwnNick, second)
+	}
+}
+
+var randomNickRE = regexp.MustCompile(`^longn[a-z0-9]{4}$`)
+
+// randomNick keeps to nine bytes and never cuts a UTF-8 sequence.
+func TestRandomNick(t *testing.T) {
+	for _, tc := range []struct{ nick, prefix string }{
+		{"me", "me"}, {"abcde", "abcde"}, {"abcdefgh", "abcde"}, {"abcdéf", "abcd"},
+	} {
+		got := randomNick(tc.nick)
+		if len(got) != len(tc.prefix)+4 || !strings.HasPrefix(got, tc.prefix) || !utf8.ValidString(got) {
+			t.Errorf("randomNick(%q) = %q", tc.nick, got)
+		}
+	}
+}
+
+// When the random nicks are refused too, the client stops proposing nicks;
+// the registration timeout ends the connection, and it is retried from
+// Nick, not given up.
+func TestNickAllBusyRetried(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.GeneratedNicks = -1
+	cfg.Timeouts.Registration = 300 * time.Millisecond
+	h := start(t, cfg)
+	fc := srv.accept()
+	fc.skipTo("USER ")
+	nick := "me"
+	for range randomNicks {
+		fc.send(":irc.test 433 * %s :Nickname is already in use", nick)
+		l := fc.next()
+		if !strings.HasPrefix(l, "NICK ") {
+			t.Fatalf("%q", l)
+		}
+		nick = strings.TrimPrefix(l, "NICK ")
+	}
+	fc.send(":irc.test 436 * %s :Nickname collision KILL", nick)
+	for _, l := range fc.closed() {
+		if strings.HasPrefix(l, "NICK ") {
+			t.Fatalf("%q after %d random nicks", l, randomNicks)
+		}
+	}
+	srv.accept().handshake("me", "")
+	h.ready()
+}
+
+// Once ready under another nick, the client takes its preferred nick back
+// when it frees up (review finding L4): without MONITOR by a slow NICK
+// retry, which a refusal does not stop, and not after it succeeded.
+func TestNickRegain(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	h := startWith(t, baseConfig(srv.addr()), func(c *Client) { c.regainEvery = 100 * time.Millisecond })
+	fc := srv.accept()
+	fc.expect("CAP LS 302")
+	fc.expect("NICK me")
+	fc.skipTo("USER ")
+	fc.send(":irc.test 433 * me :Nickname is already in use")
+	fc.expect("NICK me_")
+	fc.send(":irc.test CAP * LS :")
+	fc.expect("CAP END")
+	fc.welcome("me_")
+	h.ready()
+	fc.expect("NICK me")
+	fc.send(":irc.test 433 me_ me :Nickname is already in use")
+	fc.expect("NICK me")
+	fc.send(":me_!u@h NICK :me")
+	if ev := h.event(); ev.Kind != link.EventNickChanged || string(ev.Nick) != "me" {
+		t.Fatalf("%+v", ev)
+	}
+	// A NICK queued before the change was read may still be written:
+	// after two PING round trips anything written is new.
+	for _, tok := range []string{"x", "y"} {
+		fc.send("PING :%s", tok)
+		fc.skipTo("PONG :" + tok)
+	}
+	fc.noLine("NICK", 500*time.Millisecond)
+}
+
+// With MONITOR the client watches its preferred nick and takes it as soon
+// as the server reports it offline, then stops watching.
+func TestNickRegainMonitor(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	h := startWith(t, baseConfig(srv.addr()), func(c *Client) { c.regainEvery = time.Hour })
+	fc := srv.accept()
+	fc.expect("CAP LS 302")
+	fc.expect("NICK me")
+	fc.skipTo("USER ")
+	fc.send(":irc.test 433 * me :Nickname is already in use")
+	fc.expect("NICK me_")
+	fc.send(":irc.test CAP * LS :")
+	fc.expect("CAP END")
+	fc.send(":irc.test 001 me_ :Welcome")
+	fc.send(":irc.test 005 me_ CASEMAPPING=ascii MONITOR=100 :are supported")
+	fc.send(":irc.test 422 me_ :MOTD File is missing")
+	h.ready()
+	fc.expect("MONITOR + me")
+	fc.send(":irc.test 730 me_ :me!u@h")
+	fc.send(":irc.test 731 me_ :other,ME")
+	fc.expect("NICK me")
+	fc.send(":me_!u@h NICK :me")
+	fc.expect("MONITOR - me")
 }
 
 // Error numerics during registration: a refused password or a ban ends
@@ -554,6 +820,20 @@ func TestConfigErrors(t *testing.T) {
 	}
 	if _, err := New(Config{Server: "h:6697", Nick: "me"}, link.Host{}); err == nil {
 		t.Error("empty host link accepted")
+	}
+	// Zero halves would panic in Run if they were accepted.
+	for _, h := range []link.Host{
+		{Inbound: &link.InboundTx{}, Outbound: &link.OutboundRx{}},
+		{Inbound: host.Inbound, Outbound: &link.OutboundRx{}},
+		{Inbound: &link.InboundTx{}, Outbound: host.Outbound},
+	} {
+		var ce *ClientError
+		if _, err := New(Config{Server: "h:6697", Nick: "me"}, h); !errors.As(err, &ce) || ce.Kind != KindConfig {
+			t.Errorf("zero host half accepted: %v", err)
+		}
+	}
+	if _, err := New(Config{Server: "h:6697", Nick: "me"}, host); err != nil {
+		t.Errorf("a link from link.New refused: %v", err)
 	}
 }
 

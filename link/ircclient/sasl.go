@@ -13,6 +13,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"golang.org/x/text/secure/precis"
 )
 
 // SASLMechanism selects the SASL mechanism (ircv3.net/specs/extensions/sasl-3.1).
@@ -28,8 +30,20 @@ const (
 	SASLExternal
 	// SASLSCRAMSHA256: salted challenge-response (RFC 7677). The password
 	// never crosses the wire, and the server proves it knows the account.
-	// Names and passwords are used as given, without SASLprep, so they
-	// should be ASCII.
+	//
+	// The username is prepared with the PRECIS UsernameCasePreserved
+	// profile and the password with OpaqueString (RFC 8265, the successor
+	// of the SASLprep that RFC 5802 names), as a normalising server stores
+	// them: non-ASCII spaces in a password become ASCII spaces, and text is
+	// composed (NFC). A name or password that PRECIS refuses, such as one
+	// with control characters or a name with spaces, makes [New] fail with
+	// KindConfig.
+	//
+	// Over a plaintext connection ([Config.Plaintext]) SCRAM is allowed,
+	// unlike PLAIN, but an eavesdropper sees the salt, the iteration count,
+	// the nonces and the proof, enough for an offline dictionary attack on
+	// the password (RFC 5802 §9). The client logs a warning when it does
+	// this; use TLS, or at least a password that resists guessing.
 	SASLSCRAMSHA256
 	saslMechanismCount
 )
@@ -75,6 +89,19 @@ func (s *SASLConfig) check(c *Config) *ClientError {
 	}
 	if strings.ContainsRune(s.Username, 0) || strings.ContainsRune(s.AuthzID, 0) || bytes.IndexByte(s.Password.v, 0) >= 0 {
 		return bad("a NUL byte in a name or password")
+	}
+	if s.Mechanism == SASLSCRAMSHA256 {
+		// The server's verifier was made from the normalised forms
+		// (RFC 5802 §2.2, Normalize).
+		u, err := precis.UsernameCasePreserved.String(s.Username)
+		if err != nil {
+			return bad("the SCRAM username is refused by PRECIS (RFC 8265 UsernameCasePreserved): " + err.Error())
+		}
+		p, err := precis.OpaqueString.Bytes(s.Password.v)
+		if err != nil {
+			return bad("the SCRAM password is refused by PRECIS (RFC 8265 OpaqueString): " + err.Error())
+		}
+		s.Username, s.Password = u, Secret{v: p}
 	}
 	return nil
 }
@@ -128,7 +155,10 @@ func (e *externalExchange) step([]byte) ([]byte, error) {
 }
 
 // SCRAM limits: fewer iterations than RFC 7677's 4096 weaken a stolen
-// verifier, and more than this would let a server stall the client.
+// verifier, and more than this would let a server stall the client. The
+// derivation runs on the reader goroutine and ctx cannot interrupt it, so
+// at the cap a shutdown can wait for it, a few hundred milliseconds on
+// current CPUs; that bound is accepted (review finding L13).
 const (
 	scramMinIterations = 4096
 	scramMaxIterations = 1 << 20

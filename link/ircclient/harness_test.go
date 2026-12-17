@@ -328,10 +328,19 @@ func baseConfig(addr string) Config {
 
 func start(t *testing.T, cfg Config) *harness {
 	t.Helper()
+	return startWith(t, cfg, nil)
+}
+
+// startWith is start with set applied to the client before Run.
+func startWith(t *testing.T, cfg Config, set func(*Client)) *harness {
+	t.Helper()
 	lib := newFakeLib()
 	c, err := newClient(cfg, lib)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if set != nil {
+		set(c)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &harness{t: t, lib: lib, c: c, cancel: cancel, done: make(chan error, 1)}
@@ -421,6 +430,26 @@ func (h *harness) sendItem(epoch link.Epoch, class link.LineClass, line string) 
 	case h.lib.out <- link.OutboundItem{Epoch: epoch, Line: l, Class: class}:
 	case <-time.After(waitFor):
 		h.t.Fatal("outbound full")
+	}
+}
+
+// noLine checks that no line starting with prefix arrives within d: a
+// bounded wait for an absence, like noConnection.
+func (fc *fakeConn) noLine(prefix string, d time.Duration) {
+	fc.t.Helper()
+	deadline := time.After(d)
+	for {
+		select {
+		case l, ok := <-fc.lines:
+			if !ok {
+				return
+			}
+			if strings.HasPrefix(l, prefix) {
+				fc.t.Fatalf("unexpected %q", l)
+			}
+		case <-deadline:
+			return
+		}
 	}
 }
 

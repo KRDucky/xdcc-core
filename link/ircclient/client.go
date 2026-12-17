@@ -34,7 +34,13 @@ type Client struct {
 		connections, registrations, received, sent, stale, bestEffort, control atomic.Uint64
 	}
 	upgraded int // STS upgrade port for the rest of this run, 0 if none
+
+	regainEvery time.Duration // between attempts to take Nick back; tests shorten it
 }
+
+// regainInterval is the default pause between attempts to take the
+// preferred nick back once ready.
+const regainInterval = 90 * time.Second
 
 // Stats counts what a [Client] did since it was created.
 type Stats struct {
@@ -53,17 +59,22 @@ type Stats struct {
 	// BestEffortDropped counts [link.ClassBestEffort] items dropped because
 	// flood control had no token for them.
 	BestEffortDropped uint64
-	// ControlDropped counts the client's own lines (such as PONG) dropped
-	// because its control queue was full: a server flooding PINGs.
+	// ControlDropped counts the client's own lines not sent: a PONG replaced
+	// by the answer to a later PING before it could be written, or a line
+	// dropped because the control queue was full.
 	ControlDropped uint64
 }
 
 // New checks cfg and returns a client for host. host is the host end of a
-// [link.New] pair whose library end a Client of package xdcc consumes.
-// Errors are *ClientError of kind KindConfig.
+// [link.New] pair whose library end a Client of package xdcc consumes; a
+// nil half, or a zero [link.InboundTx] or [link.OutboundRx] that New did
+// not make, is refused. Errors are *ClientError of kind KindConfig.
 func New(cfg Config, host link.Host) (*Client, error) {
 	if host.Inbound == nil || host.Outbound == nil {
 		return nil, clientErr(KindConfig, "host link is incomplete", nil)
+	}
+	if *host.Inbound == (link.InboundTx{}) || *host.Outbound == (link.OutboundRx{}) {
+		return nil, clientErr(KindConfig, "host link was not made by link.New", nil)
 	}
 	return newClient(cfg, linkHost{host})
 }
@@ -73,7 +84,7 @@ func newClient(cfg Config, host hostEnd) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cfg: cfg, host: host, nicks: nicks}, nil
+	return &Client{cfg: cfg, host: host, nicks: nicks, regainEvery: regainInterval}, nil
 }
 
 // hostEnd is what the client uses of the link: only the host half. Tests
@@ -146,7 +157,7 @@ func (c *Client) Run(ctx context.Context) error {
 			c.cfg.Logger.Error("ircclient: giving up", "error", ce)
 			return ce
 		}
-		if res.registered {
+		if res.registered && res.up >= c.healthyUp() {
 			failures = 0
 		}
 		delay := c.backoff(failures)
@@ -156,6 +167,14 @@ func (c *Client) Run(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// healthyUp is how long a connection must stay registered to reset the
+// backoff: Reconnect.Max, but at most a minute. A server that drops the
+// client right after 001 (a proxy scanner, a connect-flood limit, a kill)
+// would otherwise get a reconnect every Base, forever.
+func (c *Client) healthyUp() time.Duration {
+	return min(time.Minute, c.cfg.Reconnect.Max)
 }
 
 // backoff returns the delay after n consecutive failures.
@@ -212,6 +231,7 @@ func (c *Client) target() target {
 type result struct {
 	err        error
 	registered bool
+	up         time.Duration // how long the connection stayed registered
 	upgrade    int
 }
 

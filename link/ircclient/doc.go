@@ -24,7 +24,9 @@
 //     SCRAM-SHA-256. A configured mechanism that fails ends [Client.Run]: it
 //     never falls back to an unauthenticated session.
 //   - Registration (PASS, NICK, USER), with a deterministic sequence of
-//     alternative nicks on 432, 433, 436 and 437.
+//     alternative nicks on 432, 433, 436 and 437, then random ones if the
+//     nicks were in use; once ready, a slow, rate-limited attempt to take
+//     the preferred nick back (with MONITOR if the server offers it).
 //   - PING answers, and a client-side liveness PING with a timeout.
 //   - Joins after each registration, and optionally after a KICK.
 //   - STS (IRCv3 Strict Transport Security): an upgrade advertised on a
