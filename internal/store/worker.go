@@ -228,7 +228,13 @@ func (w *Worker) Do(j Job) Result {
 
 func (w *Worker) run() {
 	sent := false
-	defer w.s.unref() // Start's reference, after the exit is reported
+	// report drops Start's reference, then reports the exit: a caller that
+	// saw Exited may rely on the directory being closed if the store was.
+	report := func() {
+		w.s.unref()
+		w.exited <- w.exit
+		sent = true
+	}
 	defer func() {
 		if r := recover(); r != nil { // a panic outside a job: the exit checkpoint
 			w.exit.Panicked = true
@@ -240,7 +246,7 @@ func (w *Worker) run() {
 			w.release()
 		}
 		if !sent {
-			w.exited <- w.exit
+			report()
 		}
 	}()
 	for j := range w.jobs {
@@ -258,8 +264,7 @@ func (w *Worker) run() {
 				w.handOff(w.final, true)
 			}
 			w.release()
-			w.exited <- w.exit
-			sent = true
+			report()
 		}
 	}
 	w.close()
