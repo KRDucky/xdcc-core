@@ -555,6 +555,20 @@ func TestConfigErrors(t *testing.T) {
 	if _, err := New(Config{Server: "h:6697", Nick: "me"}, link.Host{}); err == nil {
 		t.Error("empty host link accepted")
 	}
+	// Zero halves would panic in Run if they were accepted.
+	for _, h := range []link.Host{
+		{Inbound: &link.InboundTx{}, Outbound: &link.OutboundRx{}},
+		{Inbound: host.Inbound, Outbound: &link.OutboundRx{}},
+		{Inbound: &link.InboundTx{}, Outbound: host.Outbound},
+	} {
+		var ce *ClientError
+		if _, err := New(Config{Server: "h:6697", Nick: "me"}, h); !errors.As(err, &ce) || ce.Kind != KindConfig {
+			t.Errorf("zero host half accepted: %v", err)
+		}
+	}
+	if _, err := New(Config{Server: "h:6697", Nick: "me"}, host); err != nil {
+		t.Errorf("a link from link.New refused: %v", err)
+	}
 }
 
 // Secrets never print, through fmt or slog.

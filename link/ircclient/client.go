@@ -59,11 +59,15 @@ type Stats struct {
 }
 
 // New checks cfg and returns a client for host. host is the host end of a
-// [link.New] pair whose library end a Client of package xdcc consumes.
-// Errors are *ClientError of kind KindConfig.
+// [link.New] pair whose library end a Client of package xdcc consumes; a
+// nil half, or a zero [link.InboundTx] or [link.OutboundRx] that New did
+// not make, is refused. Errors are *ClientError of kind KindConfig.
 func New(cfg Config, host link.Host) (*Client, error) {
 	if host.Inbound == nil || host.Outbound == nil {
 		return nil, clientErr(KindConfig, "host link is incomplete", nil)
+	}
+	if *host.Inbound == (link.InboundTx{}) || *host.Outbound == (link.OutboundRx{}) {
+		return nil, clientErr(KindConfig, "host link was not made by link.New", nil)
 	}
 	return newClient(cfg, linkHost{host})
 }

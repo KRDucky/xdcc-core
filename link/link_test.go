@@ -303,3 +303,26 @@ func TestLibrarySideOf(t *testing.T) {
 		t.Fatal("Of with other type parameters is not nil")
 	}
 }
+
+// The zero values of the host halves are not links: they never panic, the
+// inbound half accepts nothing, and the outbound channel is closed.
+func TestZeroHostHalves(t *testing.T) {
+	var tx InboundTx
+	if err := tx.Deliver(context.Background(), Event{Kind: EventDown}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Deliver: %v", err)
+	}
+	if err := tx.TryDeliver(Event{Kind: EventDown}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("TryDeliver: %v", err)
+	}
+	tx.Close()
+	var rx OutboundRx
+	select {
+	case _, ok := <-rx.C():
+		if ok {
+			t.Fatal("an item from a zero OutboundRx")
+		}
+	default:
+		t.Fatal("a zero OutboundRx's channel is not closed")
+	}
+	rx.Close()
+}

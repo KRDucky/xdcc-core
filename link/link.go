@@ -233,17 +233,30 @@ func init() {
 }
 
 // Host is the host end of a link. Its two halves can be used from
-// different goroutines.
+// different goroutines. Only [New] makes a usable Host: a nil half, or a
+// half that is a zero value rather than one New returned, is refused by
+// consumers such as the built-in IRC client.
 type Host struct {
 	Inbound  *InboundTx  // where the host delivers events
 	Outbound *OutboundRx // where the host reads lines to send
 }
 
 // InboundTx is the host's sending half. It is safe for concurrent use.
+// The zero value is not connected to any link: it never panics, but
+// accepts nothing, and its methods report [ErrClosed].
 type InboundTx struct{ c *core }
 
-// OutboundRx is the host's receiving half.
+// OutboundRx is the host's receiving half. The zero value is not connected
+// to any link: it never panics, and C returns a closed channel, as for a
+// link whose library has shut down.
 type OutboundRx struct{ c *core }
+
+// closedOut is what a zero OutboundRx returns from C.
+var closedOut = func() chan OutboundItem {
+	ch := make(chan OutboundItem)
+	close(ch)
+	return ch
+}()
 
 // New creates a link: the library end, for the Client, and the host end.
 func New(config Config) (*Link, Host) {
@@ -293,6 +306,9 @@ func (tx *InboundTx) TryDeliver(ev Event) error {
 }
 
 func (tx *InboundTx) closed() error {
+	if tx.c == nil {
+		return ErrClosed
+	}
 	select {
 	case <-tx.c.LibDone:
 		return ErrClosed
@@ -305,12 +321,25 @@ func (tx *InboundTx) closed() error {
 
 // Close reports that the host will deliver nothing more. The library treats
 // it as a permanent EventDown. Idempotent.
-func (tx *InboundTx) Close() { tx.c.CloseHostIn() }
+func (tx *InboundTx) Close() {
+	if tx.c != nil {
+		tx.c.CloseHostIn()
+	}
+}
 
 // C returns the outbound channel. The library closes it after its last item,
 // so a range over it ends when the Client shuts down.
-func (rx *OutboundRx) C() <-chan OutboundItem { return rx.c.Out }
+func (rx *OutboundRx) C() <-chan OutboundItem {
+	if rx.c == nil {
+		return closedOut
+	}
+	return rx.c.Out
+}
 
 // Close reports that the host will read nothing more. The library treats it
 // as a permanent EventDown. Idempotent.
-func (rx *OutboundRx) Close() { rx.c.CloseHostOut() }
+func (rx *OutboundRx) Close() {
+	if rx.c != nil {
+		rx.c.CloseHostOut()
+	}
+}
