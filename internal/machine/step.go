@@ -136,6 +136,7 @@ func (t *stepper) negotiation(in Input) {
 		t.preflight(in)
 	case StateRequesting:
 		if in.Kind == InRequestSent {
+			t.s.requestedAt = t.now
 			t.s.kind = StateAwaitingOffer
 			t.setTimer(TimerOffer, t.p.OfferWait)
 			return
@@ -264,6 +265,11 @@ func (t *stepper) firstOffer(o OfferInfo) {
 	}
 	t.stopTimer(TimerOffer)
 	t.stopTimer(TimerQueue)
+	if !t.s.queueSet && t.now > t.s.requestedAt {
+		// The offer answers the request: how late it came is the bot's
+		// reply lag. A queued request waited for a slot, not for lag.
+		t.s.offerLag = t.now - t.s.requestedAt
+	}
 	t.s.offer, t.s.haveOffer, t.s.acct, t.s.unsized = o, true, acct, o.NoSize
 	t.s.kind = StateOfferReceived
 	t.emit(Action{Kind: ActCheckOffer, Offer: o})
@@ -307,7 +313,13 @@ func (t *stepper) offerReceived(in Input) {
 	case a.SendsResume():
 		t.s.kind = StateResumeRequested
 		t.emit(Action{Kind: ActSendResume, Position: a.P})
-		t.setTimer(TimerAccept, t.p.AcceptWait)
+		// The first deadline allows for the lag the offer had (§7.7).
+		wait := t.p.AcceptWait
+		if t.p.AcceptLimit > wait {
+			wait = min(wait+t.s.offerLag, t.p.AcceptLimit)
+		}
+		t.s.resumeAt, t.s.acceptDue = t.now, t.now+wait
+		t.setTimer(TimerAccept, wait)
 	default:
 		t.connect()
 	}
@@ -328,9 +340,19 @@ func (t *stepper) connect() {
 
 func (t *stepper) resumeRequested(in Input) {
 	if t.repeatOffer(in) {
+		if t.s.kind == StateResumeRequested {
+			t.extendAccept(t.now + t.p.AcceptWait) // the bot repeated its offer
+		}
 		return
 	}
 	switch in.Kind {
+	case InNotice:
+		// A notice changes nothing here, but shows the bot's output is
+		// still arriving. A close notice does not: it may end the
+		// transfer the ACCEPT would be for.
+		if in.Hint != HintClosingConnection {
+			t.extendAccept(t.now + t.p.AcceptWait)
+		}
 	case InAccept:
 		o := t.s.offer
 		if in.Position != t.s.acct.P || in.Port != o.Port || (o.Passive && in.Token != o.Token) {
@@ -348,6 +370,26 @@ func (t *stepper) resumeRequested(in Input) {
 	default:
 		t.ignore()
 	}
+}
+
+// extendAccept moves the accept timer out to at, never past AcceptLimit
+// after the RESUME and never earlier than it is (§7.7). iroffer applies a
+// RESUME as soon as it reads it, but its ACCEPT waits in the bot's paced
+// output, behind every line queued before it: in M11 it came 57 s after the
+// RESUME. A late ACCEPT is the answer to this RESUME on this offer, so the
+// attempt waits for it while the bot shows lag: by the lag its offer had,
+// and for AcceptWait after each line from it. A sender that does not
+// answer RESUME and says nothing still fails after AcceptWait.
+func (t *stepper) extendAccept(at time.Duration) {
+	if t.p.AcceptLimit <= t.p.AcceptWait {
+		return
+	}
+	at = min(at, t.s.resumeAt+t.p.AcceptLimit)
+	if at <= t.s.acceptDue {
+		return
+	}
+	t.s.acceptDue = at
+	t.setTimer(TimerAccept, at-t.now)
 }
 
 func (t *stepper) connecting(in Input) {

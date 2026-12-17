@@ -94,6 +94,7 @@ type sessionReq struct {
 	line   *lineReq
 	expect expectKind
 	tail   proto.ReplyTail
+	pos    uint64 // expectAccept: the RESUME's position
 }
 
 // routePhase is where a route is in its current request, as the session
@@ -116,6 +117,66 @@ type route struct {
 	order uint64          // when the current request was made: lower is older
 	name  []byte          // wire name of the last offer delivered, nil before one
 	tail  proto.ReplyTail // the pending RESUME's tail; Kind None when none
+	pos   uint64          // the pending RESUME's position
+	// earlier are the RESUMEs of this transfer's earlier attempts, newest
+	// last, at most maxEarlierResumes: an ACCEPT for one of them is late.
+	earlier []sentResume
+}
+
+// sentResume is a RESUME as sent: the tail and position its ACCEPT echoes.
+type sentResume struct {
+	tail proto.ReplyTail
+	pos  uint64
+}
+
+// maxEarlierResumes bounds the earlier RESUMEs a route remembers.
+const maxEarlierResumes = 4
+
+// retire moves the pending RESUME, if any, to the earlier ones.
+func (rt *route) retire() {
+	if rt.tail.Kind == proto.ReplyTailNone {
+		return
+	}
+	if len(rt.earlier) >= maxEarlierResumes {
+		rt.earlier = append(rt.earlier[:0], rt.earlier[1:]...)
+	}
+	rt.earlier = append(rt.earlier, sentResume{rt.tail, rt.pos})
+	rt.tail, rt.pos = proto.ReplyTail{}, 0
+}
+
+// lateAccept reports whether a CTCP is an ACCEPT that answers one of the
+// route's earlier RESUMEs exactly: the same port or token, and the same
+// position (PROTOCOL_SPEC.md §9 rules 2 and 3).
+func (rt *route) lateAccept(ctcp proto.CTCP) bool {
+	for _, e := range rt.earlier {
+		m, err := proto.ParseDCC(ctcp, e.tail.Kind)
+		if err == nil && m.Kind == proto.DCCMessageAccept && tailMatches(e.tail, m.Accept.Tail) && m.Accept.Position == e.pos {
+			return true
+		}
+	}
+	return false
+}
+
+// acceptRank is how well an ACCEPT fits the route, lower first: 0 answers
+// the pending RESUME by its tail, 1 answers an earlier RESUME exactly and
+// not the pending one (late), 2 is for the pending RESUME's kind but
+// matches neither (the machine fails it as a mismatch).
+func (rt *route) acceptRank(ctcp proto.CTCP) (bool, uint8) {
+	if rt.tail.Kind != proto.ReplyTailNone {
+		m, err := proto.ParseDCC(ctcp, rt.tail.Kind)
+		if err == nil && m.Kind == proto.DCCMessageAccept {
+			switch {
+			case tailMatches(rt.tail, m.Accept.Tail) && m.Accept.Position == rt.pos:
+				return true, 0
+			case rt.lateAccept(ctcp):
+				return true, 1
+			case tailMatches(rt.tail, m.Accept.Tail):
+				return true, 0
+			}
+			return true, 2
+		}
+	}
+	return rt.lateAccept(ctcp), 1
 }
 
 type session struct {
@@ -297,12 +358,15 @@ func (s *session) request(r sessionReq) {
 		}
 		switch r.expect {
 		case expectNothing:
-			rt.phase, rt.tail = phaseIdle, proto.ReplyTail{}
+			rt.retire()
+			rt.phase = phaseIdle
 		case expectOffer:
+			rt.retire()
 			s.order++
-			rt.phase, rt.order, rt.tail = phaseAwaiting, s.order, proto.ReplyTail{}
+			rt.phase, rt.order = phaseAwaiting, s.order
 		case expectAccept:
-			rt.tail = r.tail
+			rt.retire()
+			rt.tail, rt.pos = r.tail, r.pos
 		}
 	case reqLine:
 		switch {
@@ -415,17 +479,17 @@ func (s *session) line(l link.InboundLine) {
 			return
 		}
 		var acc proto.DCCAccept
-		rt := s.pick(sender, func(rt *route) (bool, uint8) {
-			if rt.tail.Kind == proto.ReplyTailNone {
-				return false, 0
-			}
-			m, err := proto.ParseDCC(c.CTCP, rt.tail.Kind)
-			if err != nil || m.Kind != proto.DCCMessageAccept {
-				return false, 0
-			}
-			return true, b2u(!tailMatches(rt.tail, m.Accept.Tail))
-		})
+		rt := s.pick(sender, func(rt *route) (bool, uint8) { return rt.acceptRank(c.CTCP) })
 		if rt == nil {
+			s.ignored.Add(1)
+			return
+		}
+		if _, r := rt.acceptRank(c.CTCP); r == 1 {
+			// The late answer to a RESUME an earlier attempt gave up on
+			// (ARCHITECTURE.md §7.8): not for the pending RESUME, so it
+			// is ignored, not a mismatch. It shows the sender answers
+			// RESUME, so the transfer need not restart from zero.
+			rt.t.lateAccept.Store(true)
 			s.ignored.Add(1)
 			return
 		}

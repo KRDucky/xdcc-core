@@ -95,7 +95,7 @@ DCC connection, from the capture. Raw records:
 | form-bare `XDCC SEND 1` | 3 | completed | 3/3 | 3/3 | 4 | |
 | form-get `XDCC GET #1` | 3 | completed | 3/3 | 3/3 | 4 | |
 | form-ctcp `\x01XDCC SEND #1\x01` | 3 | completed | 3/3 | 3/3 | 4 | |
-| long-name-resume, 255-byte name | 3 | 1 completed, 2 timed out (300 s) | 1/3 | 1/3 | 4 | lag and late offer repeats, see below; 3/5 on rerun with `0261b18`, 3/5 again with the stale-repeat fix |
+| long-name-resume, 255-byte name | 3 | 1 completed, 2 timed out (300 s) | 1/3 | 1/3 | 4 | lag and late offer repeats, see below; 3/5 on rerun with `0261b18`, 3/5 again with the stale-repeat fix; **5/5 in M12** (`M12_REPORT.md`) |
 | zero-length | 3 | failed `invalid pack` | 3/3 | n/a | | iroffer never adds a 0-byte file |
 | restrictsend-default, not in a channel | 3 | completed | 3/3 | 3/3 | 4 | `restrictsend` is off by default |
 | restrictsend-on, not in a channel | 3 | failed `bot denied the request` | 3/3 | n/a | | |
@@ -392,14 +392,19 @@ ignored `RemoveAll` could not delete; one mIRC run resumed from one.
 
 - **Lagged bot output against the default timeouts** (long-name cell,
   3/5 with the final library, before and after the stale-repeat fix).
+  **Closed in M12** (`M12_REPORT.md`): the accept wait follows the bot's
+  lag, an ACCEPT for an earlier RESUME is ignored, and a stale repeat
+  superseded by the real offer is dropped; the cell passed 5/5
+  (`results/iroffer-3.34-long-name-m12.jsonl`). The text below is the M11
+  state.
   With 10 to 57 s of lag, iroffer's ACCEPTs outlive the 30 s accept
   timeout, and a late repeat on a new port is not equal to any abandoned
   offer, so the stale-repeat drop cannot catch it. Candidates for M12:
   honour a late ACCEPT while the retry waits, or advise a longer
   `Timeouts.Accept` for lagged networks. The
   other cells, with normal-length lines, never met this.
-- **ACK width per sender** (coordinator decision, likely M12, no default
-  or API change made here): mIRC 7.86 needs 8-byte ACKs above 4 GiB; every
+- **ACK width per sender** (M12: no profile needed, the default D9 width
+  meets mIRC; `M12_REPORT.md`): mIRC 7.86 needs 8-byte ACKs above 4 GiB; every
   other client completed with either width. KVIrc's abort after about
   260 KB on 8-byte ACKs, seen in the senders' standalone check, did not
   occur through the library (1 run); more runs, or a comparison of ACK

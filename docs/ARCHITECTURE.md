@@ -271,7 +271,7 @@ flowchart LR
 | Message | Candidates | Ranking, best first |
 |---|---|---|
 | DCC SEND | All | A route whose last offer had the same wire name, so a retransmitted or changed re-offer reaches the transfer it belongs to; then awaiting, offered, idle; then a route whose requested bot is the sender over one that only accepts the sender; then the oldest request |
-| DCC ACCEPT | Routes with a RESUME pending, whose tail kind parses it | Tail matches the RESUME (the port for active DCC, the token for passive); then requested bot over accepted nick; then the oldest request. With no match the best candidate still gets it, and its machine fails the attempt with `AcceptMismatch`, as with a single route. |
+| DCC ACCEPT | Routes with a RESUME pending, whose tail kind parses it, and routes with an earlier RESUME it answers exactly | Tail matches the pending RESUME (the port for active DCC, the token for passive); then an exact answer (tail and position) to one of the route's last 4 earlier RESUMEs; then requested bot over accepted nick; then the oldest request. An exact answer to an earlier RESUME that is not the pending one is late (M12, §7.8): it is ignored and counted, and records on the transfer that the sender answers RESUME. With no match the best candidate with a RESUME pending still gets it, and its machine fails the attempt with `AcceptMismatch`, as with a single route. |
 | Notice | All | Awaiting, offered, idle; then requested bot over accepted nick; then the oldest request |
 
 A delivered offer moves its route to offered. With one candidate the rule reduces to the earlier behaviour, delivery by nick, except that an ACCEPT with no RESUME pending is ignored as unsolicited. XDCC offers carry no pack number, so two transfers waiting on one nick for different packs cannot be told apart by the offer alone. The rule makes the choice deterministic and keeps re-offers with the transfer they belong to; a host that needs certainty requests from such a nick one pack at a time.
@@ -785,7 +785,7 @@ stateDiagram-v2
 | `AwaitingOffer` | Matching offer, notices, timer, cancel, link lost | ACCEPT, offer from another nick |
 | `Queued` | As above | ACCEPT |
 | `OfferReceived` | Internal policy result | Identical offers are dropped. A different offer fails the attempt with `OfferChanged` at once. |
-| `ResumeRequested` | ACCEPT, identical re-offer, timer, cancel | Mismatched ACCEPT is terminal for this attempt. New offer with different size fails the attempt. |
+| `ResumeRequested` | ACCEPT, identical re-offer, notices, timer, cancel | Mismatched ACCEPT is terminal for this attempt. New offer with different size fails the attempt. An identical re-offer and any notice but a close notice extend the accept timer (§7.7) and change nothing else. |
 | `Connecting`, `Listening` | Socket result, timer, cancel | Offers |
 
 An identical duplicate offer is a no-op in every state, since iroffer can retransmit [I1]. A duplicate that differs in any field (size, address, port, name, or passive token) fails the attempt with `OfferChanged`, because resume state would otherwise be ambiguous. Offers in `Connecting`, `Listening`, and Data states are ignored and counted.
@@ -1010,7 +1010,7 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 |---|---|---|
 | Offer wait | 60 s | Client choice |
 | Queue wait | 6 h, configurable, can be none | Client choice |
-| RESUME to ACCEPT | 30 s | Well inside iroffer's 180 s limit |
+| RESUME to ACCEPT | 30 s, `Timeouts.Accept`; up to 4 × while the bot lags | Well inside iroffer's 180 s limit. The first deadline is `Timeouts.Accept` plus the bot's reply lag, the time from the request to the offer (not measured for a queued request). Each identical re-offer or notice other than a close notice from the bot moves it to `Timeouts.Accept` after that line. It never moves past 4 × `Timeouts.Accept` after the RESUME, and never earlier. See "Late ACCEPT under lag" below. |
 | TCP connect | 20 s | Client choice |
 | Passive listen | 60 s, `Timeouts.Listen` | Client choice. The listener closes when it fires, and when the attempt ends for any reason. |
 | Stall, no bytes | 120 s | Below iroffer's 180 s no-contact limit |
@@ -1022,6 +1022,21 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Shutdown deadline | 30 s | Client choice. A shorter deadline on the context passed to `Shutdown` wins. |
 | Reconciliation | 5 s, doubling to 5 min, 8 attempts | Long enough for a brief outage, then quiet until a host asks (§6). Probe jobs only. Recovery jobs have no timer. |
 
+**Late ACCEPT under lag** (M12). In the M11 long-name cell iroffer-dinoex 3.34 applied each RESUME as soon as it read it (`t_find_resume` calls `t_setresume`, then queues the ACCEPT, and logs `Resumed at`), but the ACCEPT reached the client 57 s later through the bot's paced output, past the 30 s timer. The attempt failed and sent `XDCC CANCEL`, which closed the bot's resumed transfer; the next attempt started from zero, and the retries met late offer repeats and `You already requested that pack`. The cell passed 3 of 5. Options weighed:
+
+| Option | Verdict |
+|---|---|
+| Connect anyway after the timer, downloading from zero | Rejected. iroffer has already moved the transfer to the RESUME position, so the data would start at `P` and be written at 0. Only an overlap mismatch would catch it, and only if the bytes differ. |
+| Honour the late ACCEPT once the attempt has failed, until the retry asks again | Rejected as the fix. The failed attempt's `XDCC CANCEL` closes the transfer the ACCEPT is for; not cancelling leaves the bot holding it, so the retry meets `already requested`. In effect it is a longer timer whose length is the retry jitter. Kept only as evidence, below. |
+| A larger default | Rejected. Any fixed value is wrong for some lag, and it delays the fallback for a sender without RESUME, which says nothing. |
+| Wait while the bot shows lag | Chosen. |
+
+The chosen rule rests on two facts the client can observe without new API. The offer answers the request through the same output as the ACCEPT, so the time from the request to the offer is a lower bound on the lag the ACCEPT meets. And a lagging bot's output keeps arriving: in M11 a line came every 10 to 18 s (reminders, the offer repeat, `Sending you pack`), and the ACCEPT was behind them. A sender without RESUME that says nothing still fails after `Timeouts.Accept`; one that talks but never answers fails at 4 × `Timeouts.Accept`, inside iroffer's 180 s. The ACCEPT is checked exactly as before (§9 of `PROTOCOL_SPEC.md`): position, port or token. A close notice does not extend the wait, since it can end the transfer the ACCEPT is for.
+
+An ACCEPT that still arrives after its attempt gave up answers a RESUME no attempt waits for. The session remembers each route's last 4 RESUMEs (tail and position): an ACCEPT that answers one of them exactly, and is not an answer to the pending one, is ignored, where before it went to the pending RESUME and failed its attempt with `AcceptMismatch`, terminal for automatic retry. It also shows the sender answers RESUME, so a later attempt does not restart from zero (§7.8).
+
+The longer wait exposed one more late arrival (first M12 rerun, run 2). The host cancelled and asked again; iroffer's repeat of the cancelled transfer's offer arrived after the new request, the attempt took it and sent RESUME for its port, and iroffer matched the RESUME by name to the new transfer. The new transfer's own offer then arrived while the RESUME waited and failed the attempt as `OfferChanged`, terminal. So, while a RESUME waits, a new active offer of the same name and size on another endpoint, when the offer taken equals one an abandoned attempt took in the bot's echo window (`echo.go`), shows the taken one was a late repeat: the attempt drops it as it drops a stale repeat whose connection failed (§7.8, `EventOfferRejected` with cause `OfferChanged`, no cancel, no attempt spent, within the same 3 per attempt) and takes the new offer, resuming on it. The ACCEPT for the first RESUME is then late and ignored: by the session once it has the second RESUME, and by the attempt if the session routed it before that (the attempt remembers the dropped offer's RESUME and ignores an ACCEPT that answers it exactly and not the pending one). Whether the taken offer was such a repeat is judged when it is taken: in both M12 reruns that met this, iroffer's real offer came 62 s after the cancel, past the 60 s window, though the repeat came 21 s after it. In the other order, the real offer taken first and the late repeat after it, the repeat (equal to an abandoned offer, while the offer taken is not) is ignored with `EventOfferRejected` instead of failing the attempt as `OfferChanged`. Any other differing offer still fails the attempt with `OfferChanged`; a fixed-port sender's new offer equals the old one and never takes this path.
+
 ### 7.8 Retry and recovery
 
 | Failure | Class | Action |
@@ -1029,13 +1044,13 @@ All are `uint64` in Go. The equations below never subtract a larger value from a
 | Early EOF, reset, stall | `Resumable` | New request, resume |
 | Connect failed, listen timed out | `Resumable` | New request |
 | IRC link lost | `Resumable` | Wait for link and rejoin, then new request |
-| `Closing Connection` hint | `Resumable` | New request. For 60 s after an attempt that sent a request ends without completing, a close notice from that bot is taken as the late echo of the client's own abort and fails nothing (`echo.go`, found in M11: iroffer's paced output delivered it after the next request). An offer equal to one an abandoned attempt took is still taken, since a fixed-port sender (mIRC) sends exactly that for a new transfer. If the connection to it fails, it was a late repeat of a transfer the bot closed: the attempt drops it and waits again for the offer, under its first offer deadline, sending nothing and spending no attempt (at most 3 per attempt, then the failure counts as before). Failing the attempt instead sent XDCC CANCEL, which closed the bot's live transfer, whose own repeat failed the next attempt, until the attempts were spent. |
+| `Closing Connection` hint | `Resumable` | New request. For 60 s after an attempt that sent a request ends without completing, a close notice from that bot is taken as the late echo of the client's own abort and fails nothing (`echo.go`, found in M11: iroffer's paced output delivered it after the next request). An offer equal to one an abandoned attempt took is still taken, since a fixed-port sender (mIRC) sends exactly that for a new transfer. If the connection to it fails, or, while its RESUME waits, the bot offers the same file on another endpoint (M12, §7.7), it was a late repeat of a transfer the bot closed: the attempt drops it and waits again for the offer, under its first offer deadline, sending nothing and spending no attempt (at most 3 per attempt, then the failure counts as before). Failing the attempt instead sent XDCC CANCEL, which closed the bot's live transfer, whose own repeat failed the next attempt, until the attempts were spent. |
 | No offer in time | `Resumable` | Limited |
 | `You already requested` hint | `Resumable` | `XDCC CANCEL`, wait, new request |
 | Queue full, slots full | `AfterDelay` | Long delay |
 | Invalid pack, denied, locked | `Never` | Terminal |
 | ACCEPT position mismatch | `Never` | Terminal for automatic retry |
-| No ACCEPT in time | `Resumable` | New request. Unless the sender has answered a RESUME of this transfer, it is taken not to support RESUME (the 1994 DCC has none), so this and every later attempt of the transfer deletes its own partial and starts from zero. A sender that has answered one supports RESUME, so a late ACCEPT from it is a delay and the next attempt resumes. A first RESUME answered too late still restarts: one timeout cannot tell a slow sender from one without RESUME. |
+| No ACCEPT in time | `Resumable` | New request. Unless the sender has answered a RESUME of this transfer, it is taken not to support RESUME (the 1994 DCC has none), so this and every later attempt of the transfer deletes its own partial and starts from zero. A sender that has answered one supports RESUME, so a late ACCEPT from it is a delay and the next attempt resumes. So does a sender whose ACCEPT for an earlier RESUME arrived after its attempt gave up (§7.7, "Late ACCEPT under lag"), if it arrives before the next attempt starts. One that arrives later than that cannot save the partial: that attempt has already restarted. |
 | Overlap mismatch, hash mismatch | `Never` | Terminal, keep partial for inspection |
 | Link stalled, mailbox overflow | `Resumable` | New request |
 | Below the minimum rate (`TooSlow`) | `Resumable` | New request, resume |

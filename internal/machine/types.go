@@ -361,9 +361,15 @@ type Action struct {
 type Params struct {
 	Overlap uint64 // O, maximum overlap
 
-	OfferWait     time.Duration
-	QueueWait     time.Duration // 0 means no limit
-	AcceptWait    time.Duration
+	OfferWait  time.Duration
+	QueueWait  time.Duration // 0 means no limit
+	AcceptWait time.Duration
+	// AcceptLimit is the longest a RESUME waits for its ACCEPT while the
+	// bot shows its output is lagging (§7.7): from the RESUME, the wait is
+	// AcceptWait plus the bot's reply lag on the offer, and AcceptWait after
+	// every later line from the bot, up to AcceptLimit. 0 or anything up to
+	// AcceptWait means a fixed AcceptWait.
+	AcceptLimit   time.Duration
 	ConnectWait   time.Duration
 	ListenWait    time.Duration
 	StallWait     time.Duration
@@ -395,6 +401,7 @@ func DefaultParams() Params {
 		OfferWait:       60 * time.Second,
 		QueueWait:       6 * time.Hour,
 		AcceptWait:      30 * time.Second,
+		AcceptLimit:     120 * time.Second,
 		ConnectWait:     20 * time.Second,
 		ListenWait:      60 * time.Second,
 		StallWait:       120 * time.Second,

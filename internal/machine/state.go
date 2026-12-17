@@ -38,8 +38,12 @@ type State struct {
 	pubUnknown     bool          // Finalizing: a probe returned Indeterminate
 	queueUntil     time.Duration // when the attempt's queue wait ends, once queued
 	queueSet       bool
-	unsized        bool   // the offer had no size: Z is Params.UnsizedLimit
-	rateRx         uint64 // bytes received in the current minimum-rate window
+	requestedAt    time.Duration // when the request reached the link
+	offerLag       time.Duration // request to first offer, unless queued: the bot's reply lag
+	resumeAt       time.Duration // when RESUME was sent
+	acceptDue      time.Duration // when the accept timer fires
+	unsized        bool          // the offer had no size: Z is Params.UnsizedLimit
+	rateRx         uint64        // bytes received in the current minimum-rate window
 	timerGen       [timerCount]uint32
 	timerArmed     [timerCount]bool
 	ignored        uint64 // inputs that were invalid in their state

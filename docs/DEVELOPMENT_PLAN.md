@@ -238,6 +238,11 @@ Separate, evidence-based, and much broader than E1. It proves or disproves claim
 
 Candidates: TSEND, SSEND, profile additions. Each needs evidence of real use.
 
+**Done (Tier 1), `M12_REPORT.md`:** no Tier 1 evidence for TSEND, SSEND
+or a profile, so none implemented; revisit with Tier 2 (awaiting network
+staff permission) or user reports. The one extension the M11 evidence did
+justify, a late ACCEPT under lag, is handled with no API change.
+
 ## 3. Testing strategy
 
 ### 3.1 Layers

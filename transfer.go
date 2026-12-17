@@ -25,9 +25,12 @@ type Transfer struct {
 	stop context.CancelFunc
 
 	mailbox  chan mail
-	overflow atomic.Bool   // an offer or ACCEPT was lost to a full mailbox
-	nudge    chan struct{} // capacity 1: wakes the task after an overflow
-	dropped  atomic.Uint64 // notices lost to a full mailbox
+	overflow atomic.Bool // an offer or ACCEPT was lost to a full mailbox
+	// lateAccept: an ACCEPT answered a RESUME of an earlier attempt
+	// after it gave up (session.go), so the sender answers RESUME.
+	lateAccept atomic.Bool
+	nudge      chan struct{} // capacity 1: wakes the task after an overflow
+	dropped    atomic.Uint64 // notices lost to a full mailbox
 
 	status statusCell
 	hub    *hub
