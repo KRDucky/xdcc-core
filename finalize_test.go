@@ -386,15 +386,16 @@ func testLineSendCancelled(t *testing.T, host hostKind) {
 		}
 		cancel()
 	}
-	// A last line, sent without a deadline, goes out after every line
-	// queued before it (one session, one outbound channel, one writer):
+	// A last line, sent without a deadline and held until the link is
+	// ready (it may not be yet: early lines then fail), goes out after
+	// every line queued before it (one session, one outbound channel, one writer):
 	// once the host has written it, every line that will ever be sent has
 	// been, and none can follow.
 	end, err := proto.Privmsg(bot, []byte("end"), proto.DefaultLineBudget())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.c.sendLine(context.Background(), end, 0, false); err != nil {
+	if err := r.c.sendLine(context.Background(), end, 0, true); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, 10*time.Second, func() bool { return slices.Contains(r.h.lines(), "PRIVMSG Echo :end") },
