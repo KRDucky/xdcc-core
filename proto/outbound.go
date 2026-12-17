@@ -219,10 +219,14 @@ type BotNick struct {
 
 // ParseBotNick accepts one nick. It copies nick.
 //
-// It refuses spaces, ASCII control bytes including DEL, and whatever would
-// address something else: a list, a mask, a channel, or a leading ':'. Bytes
-// above 0x7F are allowed, since a nick need not be ASCII or UTF-8. Errors are
-// *OutboundError.
+// ASCII control bytes, including DEL, are refused as OutboundForbiddenByte.
+// Otherwise the nick must follow the RFC 2812 nickname grammar, without its
+// length limit: a letter or one of [ ] \ ` _ ^ { | } first, then letters,
+// digits, those, and '-'. So nothing that would address something else is
+// accepted: no list, mask, channel or STATUSMSG prefix (#, &, +, !, %, ~, @),
+// user%host or user@host form, server name, or ':'. Bytes above 0x7F are
+// allowed anywhere, since some networks allow non-ASCII nicks and a nick need
+// not be UTF-8. Errors are *OutboundError.
 func ParseBotNick(nick []byte) (BotNick, error) {
 	if len(nick) == 0 {
 		return BotNick{}, outboundError(OutboundEmpty)
@@ -235,17 +239,29 @@ func ParseBotNick(nick []byte) (BotNick, error) {
 			return BotNick{}, outboundError(OutboundForbiddenByte)
 		}
 	}
-	for _, b := range nick {
-		switch b {
-		case ' ', ',', '!', '@', '*', '?':
+	if !isNickStart(nick[0]) {
+		return BotNick{}, outboundError(OutboundBadNick)
+	}
+	for _, b := range nick[1:] {
+		if !isNickStart(b) && (b < '0' || b > '9') && b != '-' {
 			return BotNick{}, outboundError(OutboundBadNick)
 		}
 	}
-	switch nick[0] {
-	case ':', '#', '&', '+', '$':
-		return BotNick{}, outboundError(OutboundBadNick)
-	}
 	return BotNick{nick: string(nick)}, nil
+}
+
+// isNickStart reports a byte that may start a nick: an ASCII letter, an RFC
+// 2812 special ([ ] \ ` _ ^ { | }), or any byte above 0x7F.
+func isNickStart(b byte) bool {
+	switch {
+	case b >= 'A' && b <= 'Z', b >= 'a' && b <= 'z', b >= 0x80:
+		return true
+	}
+	switch b {
+	case '[', ']', '\\', '`', '_', '^', '{', '|', '}':
+		return true
+	}
+	return false
 }
 
 // IsZero reports whether n is the invalid zero value.
@@ -303,9 +319,13 @@ func messageLine(bot BotNick, body []byte, budget LineBudget) (OutboundLine, err
 	return OutboundLine{line: line.String()}, nil
 }
 
-// Privmsg builds a PRIVMSG of plain text. A 0x01 in text is refused. Errors
-// are *OutboundError.
+// Privmsg builds a PRIVMSG of plain text. Empty text is refused as
+// OutboundEmpty, since servers answer "PRIVMSG bot :" with ERR_NOTEXTTOSEND,
+// and a 0x01 in text is refused. Errors are *OutboundError.
 func Privmsg(bot BotNick, text []byte, budget LineBudget) (OutboundLine, error) {
+	if len(text) == 0 {
+		return OutboundLine{}, outboundError(OutboundEmpty)
+	}
 	if indexByte(text, ctcpDelimiter) >= 0 {
 		return OutboundLine{}, outboundError(OutboundForbiddenByte)
 	}

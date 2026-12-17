@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -150,11 +151,17 @@ func TestTheReportedControlBytesAreRefused(t *testing.T) {
 }
 
 func TestPrintableAndNonASCIIBytesKeepTheirBehaviour(t *testing.T) {
+	// RFC 2812: letters and [ ] \ ` _ ^ { | } anywhere, digits and '-' after
+	// the first byte (GO_PORT.md GD-14).
+	const special = "[]\\`_^{|}"
 	for b := 0x21; b <= 0x7E; b++ {
-		nick := []byte{'a', byte(b), 'b'}
-		refused := b == ',' || b == '!' || b == '@' || b == '*' || b == '?'
-		if _, err := ParseBotNick(nick); (err != nil) != refused {
-			t.Fatalf("%q", nick)
+		letter := (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || strings.IndexByte(special, byte(b)) >= 0
+		later := letter || (b >= '0' && b <= '9') || b == '-'
+		if _, err := ParseBotNick([]byte{'a', byte(b), 'b'}); (err == nil) != later {
+			t.Errorf("inner %q: %v", rune(b), err)
+		}
+		if _, err := ParseBotNick([]byte{byte(b), 'a'}); (err == nil) != letter {
+			t.Errorf("leading %q: %v", rune(b), err)
 		}
 	}
 	for b := 0x80; b <= 0xFF; b++ {
@@ -166,6 +173,33 @@ func TestPrintableAndNonASCIIBytesKeepTheirBehaviour(t *testing.T) {
 	}
 	if _, err := ParseBotNick([]byte("näme")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Nicks that would address something other than one user are refused
+// (review finding F5); real bot nicks from M11 and common forms are kept.
+func TestNicksFollowTheRFC2812Grammar(t *testing.T) {
+	for _, nick := range []string{"Bot", "[XDCC]Bot", "Bot|01", "[Bot]|xdcc-1", "CR-HOLLAND|NEW", "Ginpachi-Sensei",
+		"`bot", "_bot_", "{a}", "^b", "\\x", "a1-2", "näme"} {
+		if _, err := ParseBotNick([]byte(nick)); err != nil {
+			t.Errorf("%q: %v", nick, err)
+		}
+	}
+	for _, nick := range []string{"%#chan", "~#chan", "@#chan", "+#chan", "&chan", "!chan", "#chan", "#", "%op", "~a",
+		"nick%host", "nick@host", "a:b", "-x", "1abc", "a.b", "irc.example.net", "a/b", "a=b", "a~b", "$mask", "a#b"} {
+		if e, _ := outKind(errOf(ParseBotNick([]byte(nick)))); e.Kind != OutboundBadNick {
+			t.Errorf("%q: %v", nick, e.Kind)
+		}
+	}
+}
+
+func TestPrivmsgRefusesEmptyText(t *testing.T) {
+	bot, _ := ParseBotNick([]byte("Bot"))
+	if e, _ := outKind(errOf(Privmsg(bot, nil, DefaultLineBudget()))); e.Kind != OutboundEmpty {
+		t.Fatal(e)
+	}
+	if e, _ := outKind(errOf(Privmsg(bot, []byte{}, LineBudgetReserving(1000)))); e.Kind != OutboundEmpty {
+		t.Fatal(e)
 	}
 }
 
