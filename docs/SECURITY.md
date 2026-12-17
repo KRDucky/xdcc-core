@@ -1,6 +1,6 @@
 # XDCC Core Security Model
 
-**Status:** Phase 0 draft, revised after independent review, 2026-10-31. §4, §5 and the offer rate limit describe the pure `policy` layer from M2, which is merged through PR #3. `SafeName` and `ApprovedAddr` exist, but nothing uses them yet: no socket, file, or transfer code exists. Every other control here is design only, and the policy layer alone does not make a download safe. See `M2_REPORT.md`.
+**Status (2026-12-17):** the threat model of Phase 0 (2026-10-31, revised after independent review), which the milestones since have implemented. §4, §5 and the offer rate limit are the `policy` package (M2, G0); the engine checks `ApprovedAddr` before every connect (M6); §6 is `internal/store` (M5); §7 is passive DCC (M8); the resource limits of §10 include M9's hardening. Paragraphs marked "Implemented in" name their milestone; one that names none may still read as the design, and the code and its tests are authoritative. The reporting policy and contact are in the root `SECURITY.md`.
 
 **Platform scope:** Linux only. Windows and macOS are unsupported.
 
@@ -303,4 +303,4 @@ These are configuration values. `NewLimits` refuses unsafe settings, such as zer
 
 ## 12. Disclosure
 
-A `SECURITY.md` at repository root with a contact method and a disclosure process is required before v0.1. Decision D8.
+The reporting policy and private contact are in the root `SECURITY.md` (Decision D8, resolved 2026-10-31). This document is the threat model only, so the two do not repeat each other.

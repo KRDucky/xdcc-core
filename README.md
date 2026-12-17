@@ -3,10 +3,11 @@
 A Go library for XDCC protocol handling and reliable DCC downloads, written for
 use in the Curator media manager and usable on its own.
 
-**Status:** the library moved from Rust to Go in G0, reproducing M1, protocol
-codecs, and M2, pure safety policies. Package `proto` parses and encodes IRC,
-CTCP, DCC, and XDCC messages as pure byte codecs. Package `policy` decides on
-destinations, filenames, limits, and offer rates. M3 adds the internal package
+**Status:** milestones M0 to M12 and E1 are done; no release yet. The
+library moved from Rust to Go in G0, reproducing M1, protocol codecs, and M2,
+pure safety policies. Package `proto` parses and encodes IRC, CTCP, DCC, and
+XDCC messages as pure byte codecs. Package `policy` decides on destinations,
+filenames, limits, and offer rates. M3 adds the internal package
 `internal/machine`: the transfer state machines, accounting, and publication
 gate as pure functions. M4 adds `internal/sim`, a fake IRC server with
 scriptable XDCC bots for testing. M5 adds `internal/store`: confined,
@@ -17,18 +18,29 @@ against the simulator. M7 adds resume: interrupted downloads continue after a
 disconnect or a process restart, with a host-chosen resume policy, and the
 first functional objective's acceptance tests pass against the simulated bots.
 M8 adds passive DCC, off by default, and IPv6 for active and passive
-transfers. M9 hardens the engine against slow and hostile peers (optional
-minimum rate, per-bot retry budget, offer rate limit) and implements
-`AllowUnknownSize`, whose downloads end unverified at the partial name, never
-published; an env-gated soak test runs transfers with mixed faults for hours.
-M10 adds the built-in IRC client, package `link/ircclient` (TLS, SASL,
-STS, reconnect), for hosts without an IRC connection of their own; the public API is a draft until the owner reviews it. Results come from unit,
-property, fuzz, simulation, and differential tests, so no real-world
-compatibility is claimed. See [the G0 report](docs/G0_REPORT.md),
-[the M3 report](docs/M3_REPORT.md), [the M4 report](docs/M4_REPORT.md),
-[the M5 report](docs/M5_REPORT.md), [the M6 report](docs/M6_REPORT.md),
-[the M7 report](docs/M7_REPORT.md), [the M8 report](docs/M8_REPORT.md) and
-[the M10 report](docs/M10_REPORT.md).
+transfers. E1 measured ACK behaviour above 4 GiB against iroffer-dinoex and
+WeeChat in isolated containers and set the default ACK width above 4 GiB (8 bytes, D9). M9
+hardens the engine against slow and hostile peers (optional minimum rate,
+per-bot retry budget, offer rate limit), adds large-file ACK policies and
+`AllowUnknownSize`, and passes power-loss replay (L3) on ext4 and xfs; its
+24-hour soak criterion is not yet met, and a rerun is in progress. M10 adds the
+built-in IRC client, package `link/ircclient` (TLS, SASL, STS, reconnect), for
+hosts without an IRC connection of their own; the owner approved the public
+API, and `v0.1.0-rc.1` is tagged on that commit. M11 Tier 1 ran the library
+against real senders on a private Docker network: iroffer-dinoex 3.34 and
+3.35-dev, WeeChat, irssi, HexChat, KVIrc, and mIRC 7.86 under Wine. M12 found
+no evidence of use for TSEND, SSEND or per-bot profiles in that evidence, and
+made the wait for a resume's ACCEPT follow a lagging bot.
+
+Compatibility is claimed only for those exact versions in that setup
+([COMPATIBILITY.md](docs/COMPATIBILITY.md) §1.1); nothing has been run against
+a bot on a public network. Tier 2, a test with the project's own bot on a
+public network, is approved by the owner and waits for the network's
+permission. Reports: [G0](docs/G0_REPORT.md), [M3](docs/M3_REPORT.md),
+[M4](docs/M4_REPORT.md), [M5](docs/M5_REPORT.md), [M6](docs/M6_REPORT.md),
+[M7](docs/M7_REPORT.md), [M8](docs/M8_REPORT.md), [E1](docs/E1_REPORT.md),
+[M9](docs/M9_REPORT.md), [M10](docs/M10_REPORT.md), [M11](docs/M11_REPORT.md)
+and [M12](docs/M12_REPORT.md).
 
 **Platform support:** Linux only. Windows and macOS are unsupported and are not
 tested in CI.
@@ -39,7 +51,9 @@ tested in CI.
 go get github.com/KRDucky/xdcc-core
 ```
 
-The API is pre-1.0 and may change between commits. No version is tagged yet.
+`v0.1.0-rc.1` is a release candidate with the owner-approved API. The API is
+pre-1.0 ([VERSIONING.md](docs/VERSIONING.md)); v0.1.0 is released only after
+the owner approves it.
 
 ## Development
 
@@ -61,8 +75,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete check list.
 - [Go port: plan, conventions, differences](docs/GO_PORT.md)
 - [Project status and decisions](docs/PROJECT_MEMORY.md)
 
-Implementation authorization covers M0 to M12 and G0. E1 ran on 2026-12-15 (`docs/E1_REPORT.md`).
-Publication requires separate authorization.
+M0 to M12, G0 and E1 were authorised by the owner and are done. Tier 2
+public-network tests, the v0.1.0 release and publication each need the
+owner's approval.
 
 Licensed under the GNU General Public License, version 3 or (at your option)
 any later version ([GPL-3.0-or-later](LICENSE)). Security reporting:

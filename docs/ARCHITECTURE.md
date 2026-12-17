@@ -1,6 +1,6 @@
 # XDCC Core Architecture
 
-**Status:** Phase 0 draft, revised after independent review, 2026-10-31, and ported to Go, 2026-12-15. Packages `proto` and `policy` are implemented. Everything else is design only, and the Go below is illustrative unless it names an implemented package.
+**Status (2026-12-17):** implemented. Phase 0 design, revised after independent review (2026-10-31), ported to Go (2026-12-15), and built in M1 to M12: every package in the §3 layout exists, and the public API was approved by the owner at `acfc077` (`v0.1.0-rc.1`, M10). Where a section still shows a design sketch, the code and its doc comments are authoritative; sections changed by a milestone say so. Real-world evidence is Tier 1 only (E1, M11; `COMPATIBILITY.md` §1.1).
 
 Ported from the Rust design on 2026-12-15 (docs/GO_PORT.md). The Rust version is in git history before that date.
 
@@ -79,26 +79,31 @@ xdcc-core/
 ├── go.mod                module github.com/KRDucky/xdcc-core, go 1.27
 ├── *.go                  package xdcc: Client, Transfer, Event, TransferError, Config,
 │                         and, unexported, the engine and DCC net layer (M6)
-├── proto/                IRC lines, CTCP, DCC, XDCC commands, notices (implemented)
-├── policy/               NetPolicy, filename sanitiser, limits (implemented)
-├── profile/              Compatibility profiles
-├── link/                 link.Link channel pair, epochs
-│   └── ircclient/        Built-in IRC client with TLS
+├── proto/                IRC lines, CTCP, DCC, XDCC commands, notices (M1, G0)
+├── policy/               NetPolicy, filename sanitiser, limits (M2, G0)
+├── link/                 link.Link channel pair, epochs (M6)
+│   └── ircclient/        Built-in IRC client with TLS, SASL, STS (M10)
 ├── internal/
 │   ├── machine/          Negotiation and transfer state machines (M3)
-│   ├── store/            Partial files, sidecars, finalisation
+│   ├── store/            Partial files, sidecars, finalisation, recovery (M5)
+│   ├── linkside/         The library side of a link.Link, out of hosts' reach (M6)
 │   ├── sim/              Fake IRC server and scriptable bot (M4)
-│   └── golden/           Golden-vector replay for tests (exists)
+│   └── golden/           Golden-vector replay for tests (G0)
+├── tools/
+│   ├── interop/          M11 Tier 1 harness, package main, not part of the library
+│   └── l3replay/         M9 L3 power-loss replay workload and checker, package main
 ├── <package>/testdata/   Golden vectors and fuzz corpora, never compiled into a binary
 ├── *_test.go             Integration tests in package xdcc_test, using internal/sim
 └── docs/                 Includes docs/research/, reproducible evidence that is never built or shipped
 ```
 
+There is no `profile/` package. Bot differences are simulator profiles in `internal/sim`; M12 found no Tier 1 evidence that the library needs per-bot profiles (`M12_REPORT.md`). The ACK width is a policy (`AckPolicy`, M9), not a profile.
+
 **Changed in M6:** the engine (session actor, transfer tasks, retry, reconciler) and the DCC net layer (connect, reader, ACK writer) are unexported code in the root package, in `session.go`, `task.go`, `reconciler.go` and `dcc.go`, not packages `internal/engine` and `internal/dccnet`. The public types (`Transfer`, `Event`, `Status`, `TransferError`) are built and updated by the engine at every step; a separate package would have needed either exported setters on them, or a second copy of each type and a translation layer. Keeping both in one package keeps them unexported, so they are still not API under §8.1. The rules of §4 for those layers still apply, and are kept by file: `dcc.go` decides no policy, and the engine files parse no protocol. Passive listening (M8) is added the same way.
 
 Go has no visibility level between one package and everyone, so anything outside `internal/` is importable by Curator and becomes API; the packages §8.1 calls internal live under `internal/`, and the toolchain refuses imports of them from other modules.
 
-The CI check that forbids `unsafe`, `reflect` and cgo currently excludes all of `internal/`, for `internal/golden`. It must be narrowed to `internal/golden` before any library code is added under `internal/`.
+The CI check that forbids `unsafe`, `reflect` and cgo covers the whole tree, `internal/` and `tools/` included.
 
 ### Features
 
