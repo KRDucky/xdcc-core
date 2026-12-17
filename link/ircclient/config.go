@@ -24,7 +24,9 @@ type Config struct {
 	Server string
 	// Plaintext connects without TLS. It is an explicit opt-in: the zero
 	// value uses TLS. An STS upgrade, or a stored STS policy for the host,
-	// overrides it.
+	// overrides it. On a plaintext connection SASL PLAIN is refused
+	// (KindSASLInsecure), and SCRAM-SHA-256 is allowed but exposes the
+	// password to an offline dictionary attack (see [SASLSCRAMSHA256]).
 	Plaintext bool
 	// TLS configures verification and the client certificate.
 	TLS TLSConfig

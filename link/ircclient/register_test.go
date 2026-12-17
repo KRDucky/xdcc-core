@@ -15,6 +15,7 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -227,6 +228,40 @@ func TestSASLPlainNeedsTLS(t *testing.T) {
 	}
 }
 
+// SCRAM on a plaintext connection goes ahead, as documented, with a
+// warning in the log (review finding L7).
+func TestSASLScramPlaintextWarns(t *testing.T) {
+	srv := newFakeServer(t, nil)
+	cfg := baseConfig(srv.addr())
+	cfg.SASL = SASLConfig{Mechanism: SASLSCRAMSHA256, Username: "acct", Password: NewSecret("pw")}
+	logs := &syncBuffer{}
+	cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	start(t, cfg)
+	fc := srv.accept()
+	expectSASLStart(fc, "SCRAM-SHA-256", "sasl=SCRAM-SHA-256")
+	if !strings.Contains(logs.String(), "SCRAM on a plaintext connection") {
+		t.Fatalf("no warning in %q", logs.String())
+	}
+}
+
+// syncBuffer is a log destination safe for the client's goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
 // A configured mechanism the server lacks, or a server without CAP, ends
 // Run: the client never registers without its account.
 func TestSASLUnavailable(t *testing.T) {
@@ -358,6 +393,44 @@ func TestScramVector(t *testing.T) {
 		if _, err := b.step([]byte(sf)); err == nil {
 			t.Fatalf("%q accepted", sf)
 		}
+	}
+}
+
+// SCRAM credentials are prepared with PRECIS (review finding L5): the
+// password with OpaqueString, the username with UsernameCasePreserved, and
+// what PRECIS refuses fails New with KindConfig.
+func TestScramPRECIS(t *testing.T) {
+	for _, tc := range []struct{ user, pass, wantUser, wantPass string }{
+		{"user", "pencil", "user", "pencil"},                 // the RFC 7677 vector is unchanged
+		{"user", "pen\u00a0cil\u3000x", "user", "pen cil x"}, // non-ASCII spaces become ASCII
+		{"user", "caf\u0065\u0301", "user", "caf\u00e9"},     // decomposed becomes composed
+		{"\uff35ser", "pw", "User", "pw"},                    // fullwidth name is width-mapped
+		{"us,er", "pass word", "us,er", "pass word"},         // ASCII is kept as is
+	} {
+		cfg := Config{Server: "h:6697", Nick: "me", SASL: SASLConfig{Mechanism: SASLSCRAMSHA256, Username: tc.user, Password: NewSecret(tc.pass)}}
+		c, err := newClient(cfg, newFakeLib())
+		if err != nil {
+			t.Fatalf("%q/%q: %v", tc.user, tc.pass, err)
+		}
+		if got := c.cfg.SASL; got.Username != tc.wantUser || string(got.Password.v) != tc.wantPass {
+			t.Errorf("%q/%q prepared as %q/%q", tc.user, tc.pass, got.Username, got.Password.v)
+		}
+	}
+	for _, sc := range []SASLConfig{
+		{Username: "user", Password: NewSecret("bell\u0007")},   // control character
+		{Username: "user", Password: NewSecret("soft\u00adhy")}, // prohibited by OpaqueString
+		{Username: "us er", Password: NewSecret("pw")},          // space in a username
+	} {
+		sc.Mechanism = SASLSCRAMSHA256
+		var ce *ClientError
+		if _, err := newClient(Config{Server: "h:6697", Nick: "me", SASL: sc}, newFakeLib()); !errors.As(err, &ce) || ce.Kind != KindConfig {
+			t.Errorf("%q accepted: %v", sc.Username, err)
+		}
+	}
+	// PLAIN is sent as given.
+	c, err := newClient(Config{Server: "h:6697", Nick: "me", SASL: SASLConfig{Mechanism: SASLPlain, Username: "u", Password: NewSecret("a\u00a0b")}}, newFakeLib())
+	if err != nil || string(c.cfg.SASL.Password.v) != "a\u00a0b" {
+		t.Fatalf("PLAIN password changed: %v", err)
 	}
 }
 

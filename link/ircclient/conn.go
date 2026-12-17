@@ -668,6 +668,9 @@ func (cn *conn) capability(m *proto.IRCMessage) error {
 		if cn.c.cfg.SASL.Mechanism == SASLPlain && !cn.t.secure {
 			return clientErr(KindSASLInsecure, "", nil)
 		}
+		if cn.c.cfg.SASL.Mechanism == SASLSCRAMSHA256 && !cn.t.secure {
+			cn.c.log().Warn("ircclient: SCRAM on a plaintext connection: an eavesdropper can attempt an offline dictionary attack on the password")
+		}
 		cn.sasl = newExchange(cn.c.cfg.SASL)
 		cn.send("AUTHENTICATE " + cn.c.cfg.SASL.Mechanism.String())
 	case "NAK":
