@@ -5,15 +5,7 @@ package policy
 import (
 	"math/bits"
 	"time"
-
-	"github.com/KRDucky/xdcc-core/proto"
 )
-
-// FilenameInputLen is the longest filename input. Not configurable.
-const FilenameInputLen = MaxInput
-
-// InboundLineLen is the longest inbound line. Not configurable.
-const InboundLineLen = proto.MaxLineLen
 
 // MaxCapacity is the most any queue or ring capacity, or tracked key count, may
 // be.

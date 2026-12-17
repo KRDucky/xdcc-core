@@ -12,5 +12,5 @@ const MaxTagSectionLen = 8191
 // MaxLineLen is the longest inbound line, without CRLF, in bytes.
 const MaxLineLen = MaxTagSectionLen + MaxMessageLen
 
-// MaxParams is the most parameters an IRC message may carry.
-const MaxParams = 15
+// maxParams is the most parameters an IRC message may carry.
+const maxParams = 15

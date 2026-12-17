@@ -77,7 +77,7 @@ func TestNeitherQuotingLayerIsApplied(t *testing.T) {
 	if string(c.Args()) != "a\\\\b\x10n\\a" {
 		t.Fatalf("%q", c.Args())
 	}
-	body, err := EncodeCTCP([]byte("X"), []byte("a\\\\b\x10n"))
+	body, err := encodeCTCP([]byte("X"), []byte("a\\\\b\x10n"))
 	if err != nil || string(body) != "\x01X a\\\\b\x10n\x01" {
 		t.Fatalf("%q", body)
 	}
@@ -85,7 +85,7 @@ func TestNeitherQuotingLayerIsApplied(t *testing.T) {
 
 func TestThresholdIsInclusiveAndConfigurable(t *testing.T) {
 	if NewLineContext(479).NearLimit() || !NewLineContext(480).NearLimit() ||
-		!NewLineContext(100).WithThreshold(100).NearLimit() {
+		!NewLineContext(100).withThreshold(100).NearLimit() {
 		t.Fatal()
 	}
 	if !mustCtcp(t, "\x01X", NewLineContext(480)).NearLimit() {
@@ -134,26 +134,26 @@ func TestOversizedAndForbiddenBodiesAreRefused(t *testing.T) {
 
 func TestEncoderRefusesInjection(t *testing.T) {
 	for _, tag := range []string{"", "A B"} {
-		if k, ok := ctcpEncodeKind(errOf(EncodeCTCP([]byte(tag), []byte("x")))); !ok || k != CTCPEncodeBadTag {
+		if k, ok := ctcpEncodeKind(errOf(encodeCTCP([]byte(tag), []byte("x")))); !ok || k != CTCPEncodeBadTag {
 			t.Fatalf("%q", tag)
 		}
 	}
 	for _, bad := range []string{"a\x01b", "a\rb", "a\nb", "a\x00b"} {
-		if k, _ := ctcpEncodeKind(errOf(EncodeCTCP([]byte("X"), []byte(bad)))); k != CTCPEncodeForbiddenByte {
+		if k, _ := ctcpEncodeKind(errOf(encodeCTCP([]byte("X"), []byte(bad)))); k != CTCPEncodeForbiddenByte {
 			t.Fatalf("%q", bad)
 		}
-		if k, _ := ctcpEncodeKind(errOf(EncodeCTCP([]byte(bad), nil))); k != CTCPEncodeForbiddenByte {
+		if k, _ := ctcpEncodeKind(errOf(encodeCTCP([]byte(bad), nil))); k != CTCPEncodeForbiddenByte {
 			t.Fatalf("%q", bad)
 		}
 	}
 }
 
 func TestEncoderBoundary(t *testing.T) {
-	body, err := EncodeCTCP([]byte("AB"), rep('x', MaxMessageLen-5))
+	body, err := encodeCTCP([]byte("AB"), rep('x', MaxMessageLen-5))
 	if err != nil || len(body) != MaxMessageLen {
 		t.Fatal(err)
 	}
-	if k, _ := ctcpEncodeKind(errOf(EncodeCTCP([]byte("AB"), rep('x', MaxMessageLen-4)))); k != CTCPEncodeTooLong {
+	if k, _ := ctcpEncodeKind(errOf(encodeCTCP([]byte("AB"), rep('x', MaxMessageLen-4)))); k != CTCPEncodeTooLong {
 		t.Fatal(k)
 	}
 }

@@ -84,15 +84,15 @@ func TestNonUTF8Survives(t *testing.T) {
 
 func TestFifteenthParameterAbsorbsTheRest(t *testing.T) {
 	m := mustParse(t, "C 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 :17")
-	if m.NumParams() != MaxParams || string(m.Param(13)) != "14" || string(m.Param(14)) != "15 16 :17" {
+	if m.NumParams() != maxParams || string(m.Param(13)) != "14" || string(m.Param(14)) != "15 16 :17" {
 		t.Fatalf("%q", m.Params())
 	}
 }
 
 func TestTagsAreLazyAndKeepRawValues(t *testing.T) {
 	m := mustParse(t, "@a=1;+b;;c=x\\sy;d= :s CMD")
-	var tags []Tag
-	for tag := range m.Tags().All() {
+	var tags []ircTag
+	for tag := range m.tagList().All() {
 		tags = append(tags, tag)
 	}
 	if len(tags) != 4 {

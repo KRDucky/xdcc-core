@@ -8,9 +8,9 @@ import "bytes"
 
 const ctcpDelimiter = 0x01
 
-// DefaultTruncationThreshold is the line length treated as possibly cut by a
+// defaultTruncationThreshold is the line length treated as possibly cut by a
 // server, without CRLF.
-const DefaultTruncationThreshold = 480
+const defaultTruncationThreshold = 480
 
 // LineContext records how long the carrying line was.
 //
@@ -25,16 +25,16 @@ type LineContext struct {
 }
 
 // NewLineContext uses messageLen bytes outside the tag section, without CRLF,
-// and DefaultTruncationThreshold. A negative length counts as 0.
+// and a truncation threshold of 480 bytes. A negative length counts as 0.
 func NewLineContext(messageLen int) LineContext {
-	return LineContext{messageLen: max(messageLen, 0), threshold: DefaultTruncationThreshold}
+	return LineContext{messageLen: max(messageLen, 0), threshold: defaultTruncationThreshold}
 }
 
 // LineContextOf reads the length from a parsed message.
 func LineContextOf(m *IRCMessage) LineContext { return NewLineContext(m.MessageLen()) }
 
-// WithThreshold replaces the threshold. A negative threshold counts as 0.
-func (c LineContext) WithThreshold(threshold int) LineContext {
+// withThreshold replaces the threshold. A negative threshold counts as 0.
+func (c LineContext) withThreshold(threshold int) LineContext {
 	c.threshold = max(threshold, 0)
 	return c
 }
@@ -223,10 +223,10 @@ func ctcpForbidden(b byte) bool {
 	return b == ctcpDelimiter || b == '\r' || b == '\n' || b == 0
 }
 
-// EncodeCTCP builds 0x01 tag [SPACE args] 0x01, always with the closing
+// encodeCTCP builds 0x01 tag [SPACE args] 0x01, always with the closing
 // delimiter. It returns a new slice, and allocates nothing for a refused
 // value. Errors are CTCPEncodeError values.
-func EncodeCTCP(tag, args []byte) ([]byte, error) {
+func encodeCTCP(tag, args []byte) ([]byte, error) {
 	if len(tag) == 0 || bytes.IndexByte(tag, ' ') >= 0 {
 		return nil, ctcpEncodeError(CTCPEncodeBadTag)
 	}

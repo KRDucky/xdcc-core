@@ -16,8 +16,8 @@ import (
 // values are validated afterwards. A field that fails refuses the whole message,
 // so a malformed standard offer can never become a legacy one.
 
-// MaxTokenLen is the longest passive token.
-const MaxTokenLen = 64
+// maxTokenLen is the longest passive token.
+const maxTokenLen = 64
 
 // maxTail is the most fields any tail has.
 const maxTail = 4
@@ -125,14 +125,14 @@ var ErrInvalidToken = errors.New("invalid passive token")
 // Only NewToken makes a valid Token. The zero value is invalid: IsZero reports
 // it, and encoders refuse it. Tokens compare with ==.
 type Token struct {
-	bytes [MaxTokenLen]byte
+	bytes [maxTokenLen]byte
 	n     uint8
 }
 
 // NewToken accepts 1 to 64 bytes of printable ASCII, excluding space and '"'.
 // It copies field and does not allocate.
 func NewToken(field []byte) (Token, error) {
-	if len(field) == 0 || len(field) > MaxTokenLen {
+	if len(field) == 0 || len(field) > maxTokenLen {
 		return Token{}, ErrInvalidToken
 	}
 	for _, b := range field {
@@ -515,7 +515,7 @@ func (m *DCCMessage) Encode() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, cerr := EncodeCTCP([]byte("DCC"), args)
+	body, cerr := encodeCTCP([]byte("DCC"), args)
 	if cerr != nil {
 		return nil, dccEncodeError(DCCEncodeTooLong)
 	}
@@ -1157,7 +1157,7 @@ func EncodePassiveReply(name WireName, addr netip.Addr, port uint16, size uint64
 	args = strconv.AppendUint(args, size, 10)
 	args = append(args, ' ')
 	args = append(args, token.bytes[:token.n]...)
-	body, err := EncodeCTCP([]byte("DCC"), args)
+	body, err := encodeCTCP([]byte("DCC"), args)
 	if err != nil {
 		return nil, dccEncodeError(DCCEncodeTooLong)
 	}

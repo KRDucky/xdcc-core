@@ -20,11 +20,11 @@ const (
 	privmsgSeparator = " :"
 )
 
-// LineBudgetDefaultReserved is reserved when the relayed source is unknown.
+// lineBudgetDefaultReserved is reserved when the relayed source is unknown.
 //
 // This allows ':' plus a 30-byte nick, '!', a 12-byte user, '@', a 63-byte
 // host, and a space. These are common limits, not guarantees.
-const LineBudgetDefaultReserved = 109
+const lineBudgetDefaultReserved = 109
 
 // LineBudget says how many bytes of an outbound line a client may use.
 //
@@ -32,35 +32,36 @@ const LineBudgetDefaultReserved = 109
 // limit applies to the relayed form. So the sender's own budget is smaller than
 // 510, by an amount it may not know exactly.
 //
-// The zero value is the default budget, reserving LineBudgetDefaultReserved
-// bytes. Budgets compare with ==.
+// The zero value is the default budget, which reserves 109 bytes: ':' plus a
+// 30-byte nick, '!', a 12-byte user, '@', a 63-byte host, and a space. These
+// are common limits, not guarantees. Budgets compare with ==.
 type LineBudget struct {
-	// delta is the reservation minus LineBudgetDefaultReserved, so that the
+	// delta is the reservation minus lineBudgetDefaultReserved, so that the
 	// zero value is the default.
 	delta int
 }
 
-// LineBudgetReserving reserves a fixed number of bytes. A negative number
+// lineBudgetReserving reserves a fixed number of bytes. A negative number
 // counts as 0.
-func LineBudgetReserving(reserved int) LineBudget {
-	return LineBudget{delta: max(reserved, 0) - LineBudgetDefaultReserved}
+func lineBudgetReserving(reserved int) LineBudget {
+	return LineBudget{delta: max(reserved, 0) - lineBudgetDefaultReserved}
 }
 
-// LineBudgetForSource reserves exactly what a known source needs, such as
+// lineBudgetForSource reserves exactly what a known source needs, such as
 // "nick!user@host".
-func LineBudgetForSource(source []byte) LineBudget {
+func lineBudgetForSource(source []byte) LineBudget {
 	n := len(source)
 	if n > math.MaxInt-2 {
-		return LineBudgetReserving(math.MaxInt)
+		return lineBudgetReserving(math.MaxInt)
 	}
-	return LineBudgetReserving(n + 2)
+	return lineBudgetReserving(n + 2)
 }
 
 // DefaultLineBudget returns the default budget, which is the zero value.
 func DefaultLineBudget() LineBudget { return LineBudget{} }
 
 // Reserved returns the number of bytes reserved.
-func (b LineBudget) Reserved() int { return b.delta + LineBudgetDefaultReserved }
+func (b LineBudget) Reserved() int { return b.delta + lineBudgetDefaultReserved }
 
 // Limit returns the longest line, without CRLF, that fits this budget.
 func (b LineBudget) Limit() int { return max(MaxMessageLen-b.Reserved(), 0) }
@@ -238,8 +239,8 @@ func checkLine(line []byte, budget LineBudget) error {
 	return nil
 }
 
-// BotNickMaxLen is the longest nick ParseBotNick accepts.
-const BotNickMaxLen = 64
+// botNickMaxLen is the longest nick ParseBotNick accepts.
+const botNickMaxLen = 64
 
 // BotNick is a nick that is safe to use as a message target.
 //
@@ -250,7 +251,8 @@ type BotNick struct {
 	nick string
 }
 
-// ParseBotNick accepts one nick. It copies nick.
+// ParseBotNick accepts one nick of 1 to 64 bytes. It copies nick. A longer
+// nick is refused as OutboundBadNick.
 //
 // ASCII control bytes, including DEL, are refused as OutboundForbiddenByte.
 // Otherwise the nick must follow the RFC 2812 nickname grammar, without its
@@ -264,7 +266,7 @@ func ParseBotNick(nick []byte) (BotNick, error) {
 	if len(nick) == 0 {
 		return BotNick{}, outboundError(OutboundEmpty)
 	}
-	if len(nick) > BotNickMaxLen {
+	if len(nick) > botNickMaxLen {
 		return BotNick{}, outboundError(OutboundBadNick)
 	}
 	for _, b := range nick {
@@ -365,8 +367,8 @@ func Privmsg(bot BotNick, text []byte, budget LineBudget) (OutboundLine, error) 
 	return messageLine(bot, text, budget)
 }
 
-// CTCPPrivmsg builds a PRIVMSG from a CTCP body made by EncodeCTCP or
-// DCCMessage.Encode. It is the Rust ctcp_privmsg.
+// CTCPPrivmsg builds a PRIVMSG from a CTCP body made by DCCMessage.Encode or
+// EncodePassiveReply. It is the Rust ctcp_privmsg.
 //
 // The body must be one complete delimited CTCP message. Errors are
 // OutboundError values.
