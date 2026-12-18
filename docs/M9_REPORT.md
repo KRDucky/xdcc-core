@@ -290,11 +290,17 @@ descriptors 7 throughout.
 the stop: 125,608 transfers, no broken invariant, no hang; heap 2.3 MiB,
 goroutines 6, descriptors 7.
 
-**Fifth 24-hour run: running.** Test binary built at `df918c4`
-(`v0.1.0-rc.2`), same settings, started 2026-12-17T11:47Z.
+**Fifth run: PASS, accepted by the owner.** Test binary built at `df918c4`
+(`v0.1.0-rc.2`), same settings, started 2026-12-17T11:47Z. On 2026-12-18 the
+owner decided to consider the soak completed; it was stopped with SIGINT at
+08:53:58Z after 21 h 07 min (last sample at 21 h 00 min). Up to the stop:
+611,136 transfers, no broken invariant, no hang; heap in use 2.3 to 2.5 MiB,
+goroutines 6, descriptors 7 throughout.
 
-The 24-hour acceptance criterion is therefore **not yet met**; the fifth
-run's result will be recorded here.
+Counting the earlier clean runs on the code before rc.2 (10 h 30 min at
+`13f5bd5`, 4 h 30 min at `fa42b61`), no run since PR #28 has found a library
+fault. The M9 soak criterion is **met by owner decision**, on a 21-hour run
+rather than the planned 24 hours.
 
 Reproduce: `XDCC_SOAK=1h go test -run '^TestSoak$' -v -timeout 0 .`
 

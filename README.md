@@ -23,7 +23,8 @@ WeeChat in isolated containers and set the default ACK width above 4 GiB (8 byte
 hardens the engine against slow and hostile peers (optional minimum rate,
 per-bot retry budget, offer rate limit), adds large-file ACK policies and
 `AllowUnknownSize`, and passes power-loss replay (L3) on ext4 and xfs; its
-24-hour soak criterion is not yet met, and a rerun is in progress. M10 adds the
+soak criterion was met by owner decision on a clean 21-hour run of
+`v0.1.0-rc.2`. M10 adds the
 built-in IRC client, package `link/ircclient` (TLS, SASL, STS, reconnect), for
 hosts without an IRC connection of their own; the owner approved the public
 API, and `v0.1.0-rc.1` is tagged on that commit. M11 Tier 1 ran the library

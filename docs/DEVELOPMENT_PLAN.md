@@ -6,8 +6,8 @@ to Go (G0, `GO_PORT.md`), authorised M3 to M12 and E1, and delegated design deci
 The owner approved the public API at `acfc077`, and `v0.1.0-rc.1` is tagged there
 (M10). M11 Tier 1 is done (`M11_REPORT.md`); Tier 2 is approved only with the
 project's own bot and waits for network staff permission (§5). M12 is done for Tier 1
-(`M12_REPORT.md`). M9's 24-hour soak criterion is not yet met: a rerun is in progress
-(`M9_REPORT.md`, "Soak"). v0.1.0 is released only after the owner approves it, and
+(`M12_REPORT.md`). M9's soak criterion was met by owner decision on 2026-12-18, on a clean
+21-hour run of `v0.1.0-rc.2` (`M9_REPORT.md`, "Soak"). v0.1.0 is released only after the owner approves it, and
 publication needs separate authorization.
 
 **Language (2026-12-15):** Go 1.27, one module, `CGO_ENABLED=0`. M0 to M2 below describe
