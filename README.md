@@ -31,7 +31,9 @@ API, and `v0.1.0-rc.1` is tagged on that commit. M11 Tier 1 ran the library
 against real senders on a private Docker network: iroffer-dinoex 3.34 and
 3.35-dev, WeeChat, irssi, HexChat, KVIrc, and mIRC 7.86 under Wine. M12 found
 no evidence of use for TSEND, SSEND or per-bot profiles in that evidence, and
-made the wait for a resume's ACCEPT follow a lagging bot.
+made the wait for a resume's ACCEPT follow a lagging bot. A repository
+review followed, then an owner-approved pre-v1 API cleanup, tagged
+`v0.1.0-rc.2`.
 
 Compatibility is claimed only for those exact versions in that setup
 ([COMPATIBILITY.md](docs/COMPATIBILITY.md) §1.1); nothing has been run against
@@ -52,7 +54,8 @@ tested in CI.
 go get github.com/KRDucky/xdcc-core
 ```
 
-`v0.1.0-rc.1` is a release candidate with the owner-approved API. The API is
+`v0.1.0-rc.2` is the current release candidate, with the owner-approved API
+(its breaking changes from rc.1 are listed in VERSIONING.md). The API is
 pre-1.0 ([VERSIONING.md](docs/VERSIONING.md)); v0.1.0 is released only after
 the owner approves it.
 
