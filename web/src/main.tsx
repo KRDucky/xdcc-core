@@ -62,15 +62,17 @@ function App({ signedOut }: { signedOut: () => void }) {
 function SignIn({ setup, done }: { setup: boolean; done: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   return (
     <div className="signin">
       <div className="card">
         <Logo />
         <h1>{setup ? "Create your account" : "Sign in"}</h1>
         {setup && <p>It protects this app's queue, IRC passwords and API key.</p>}
-        <Form submit={setup ? "Create account" : "Sign in"} onSubmit={async () => { await call("POST", setup ? "/auth/setup" : "/auth/login", { username, password }); done(); }}>
+        <Form submit={setup ? "Create account" : "Sign in"} onSubmit={async () => { await call("POST", setup ? "/auth/setup" : "/auth/login", setup ? { username, password, code } : { username, password }); done(); }}>
           <Text label="User name" value={username} set={setUsername} autoFocus autoComplete="username" />
           <Text label="Password" hint={setup ? "At least 8 characters" : undefined} type="password" value={password} set={setPassword} autoComplete={setup ? "new-password" : "current-password"} />
+          {setup && <Text label="Setup code" hint="It's in the app's log: docker compose logs xdcc-core" value={code} set={setCode} autoComplete="off" />}
         </Form>
       </div>
     </div>

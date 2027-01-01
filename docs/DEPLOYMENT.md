@@ -4,11 +4,10 @@
 docker compose up -d --build
 ```
 
-Open `http://<server>:5510` and create the account at once: the first visitor
-gets it. Other addresses than those of the local network and Tailscale are
-refused, but don't rely on it where the internet can reach the port: Docker
-can hide the visitor's address behind its own, for one with IPv6, and so does a
-reverse proxy that sends no `X-Forwarded-For`. There is no published image yet.
+Open `http://<server>:5510` and create the account with the setup code from
+`docker compose logs xdcc-core`. The code is new at each start until there is an
+account. Creating it also only works from the local network and Tailscale.
+There is no published image yet.
 
 | Variable | Default | |
 |---|---|---|
@@ -36,6 +35,6 @@ reverse proxy that sends no `X-Forwarded-For`. There is no published image yet.
   the API key in the clear, readable by the app's user only.
 - **Forgotten password.** Stop the app, then
   `sqlite3 config/xdcc-core.db "DELETE FROM settings WHERE key='password'; DELETE FROM sessions"`.
-  The next visitor creates the account again.
+  Start it again and create the account with the new setup code from the log.
 - **Updates.** The database migrates itself and can't go back, so back up
   first.

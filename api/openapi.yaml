@@ -34,9 +34,14 @@ paths:
   /auth/setup:
     post:
       summary: Create the account, once
-      description: Only from the local network or Tailscale; refused with 403 from elsewhere and through a proxy that isn't trusted.
+      description: |
+        Takes the setup code, which the app logs at each start while there is no
+        account. Only from the local network or Tailscale. Refused with 403
+        from elsewhere, through a proxy that isn't trusted and without the code.
       security: []
-      requestBody: { $ref: "#/components/requestBodies/Credentials" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [username, password, code], properties: { username: { type: string }, password: { type: string, minLength: 8 }, code: { type: string } } } } }
       responses: { "204": { description: Created and signed in }, default: { $ref: "#/components/responses/Error" } }
   /auth/login:
     post:

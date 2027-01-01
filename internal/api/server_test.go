@@ -102,8 +102,8 @@ func TestAccess(t *testing.T) {
 			c.do(method, strings.NewReplacer("{id}", "x", "{name}", "x").Replace(path), nil, 401)
 		}
 	}
-	good := obj{"username": "ian", "password": "correct horse"}
-	c.do("POST", "/auth/setup", obj{"username": "ian", "password": "short"}, 400)
+	good := obj{"username": "ian", "password": "correct horse", "code": s.code}
+	c.do("POST", "/auth/setup", obj{"username": "ian", "password": "short", "code": s.code}, 400)
 	c.do("POST", "/auth/setup", good, 204)
 	c.do("POST", "/auth/setup", good, 409)
 	c.do("GET", "/system", nil, 200)
@@ -129,7 +129,7 @@ func TestAccess(t *testing.T) {
 	c.do("POST", "/auth/logout", nil, 204)
 	c.do("GET", "/system", nil, 401)
 	for range maxFailures {
-		api.do("POST", "/auth/login", good, 401)
+		api.do("POST", "/auth/login", obj{"username": "ian", "password": "correct horse"}, 401)
 	}
 	api.do("POST", "/auth/login", obj{"username": "ian", "password": "another password"}, 429)
 }
@@ -142,7 +142,7 @@ func TestReset(t *testing.T) {
 	}
 	jar, _ := cookiejar.New(nil)
 	c := &client{t: t, url: old.url, c: &http.Client{Jar: jar}}
-	c.do("POST", "/auth/setup", obj{"username": "new", "password": "correct horse"}, 204)
+	c.do("POST", "/auth/setup", obj{"username": "new", "password": "correct horse", "code": s.code}, 204)
 	c.do("GET", "/system", nil, 200)
 	old.do("GET", "/system", nil, 401)
 }
@@ -191,7 +191,7 @@ func TestClientAddress(t *testing.T) {
 // The account isn't for whoever finds the app from the internet.
 func TestSetupFromAfar(t *testing.T) {
 	s, c := setup(t)
-	good := obj{"username": "ian", "password": "correct horse"}
+	good := obj{"username": "ian", "password": "correct horse", "code": s.code}
 	c.hdr = obj2("X-Forwarded-For", "203.0.113.9")
 	c.do("POST", "/auth/setup", good, 403)
 	s.proxies, _ = ParseProxies("127.0.0.1")
@@ -204,11 +204,41 @@ func TestSetupFromAfar(t *testing.T) {
 	c.do("POST", "/auth/setup", good, 204)
 }
 
+// Creating the account takes the code from the log, and guesses are limited.
+func TestSetupCode(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelError} {
+		s, c := setup(t)
+		var log bytes.Buffer
+		h := slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: level}))
+		if again, err := New(s.db, s.m, h, "test", nil); err != nil || again.code == s.code || !strings.Contains(log.String(), again.code) {
+			t.Errorf("at level %v the log has no new code: %v %s", level, err, &log)
+		}
+		try := func(code any, want int) {
+			t.Helper()
+			c.do("POST", "/auth/setup", obj{"username": "ian", "password": "correct horse", "code": code}, want)
+		}
+		if level == slog.LevelError {
+			try(nil, 403)
+			for range maxFailures - 1 {
+				try("AAAAAAAA", 403)
+			}
+			try(s.code, 429)
+			continue
+		}
+		try("", 403)
+		try(" "+strings.ToLower(s.code)+" ", 204)
+		log.Reset()
+		if _, err := New(s.db, s.m, h, "test", nil); err != nil || log.Len() > 0 {
+			t.Errorf("a code though there is an account: %v %s", err, &log)
+		}
+	}
+}
+
 func obj2(k, v string) map[string]string { return map[string]string{k: v} }
 
 func signedIn(t *testing.T) (*Server, *client) {
 	s, c := setup(t)
-	c.do("POST", "/auth/setup", obj{"username": "ian", "password": "correct horse"}, 204)
+	c.do("POST", "/auth/setup", obj{"username": "ian", "password": "correct horse", "code": s.code}, 204)
 	return s, c
 }
 

@@ -5,6 +5,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -48,6 +49,7 @@ type Server struct {
 	log     *slog.Logger
 	version string
 	proxies []netip.Prefix // whose X-Forwarded-For counts
+	code    string         // what creating the account takes, from the log
 	started time.Time
 	done    chan struct{} // closed on shutdown, which ends event streams
 
@@ -60,13 +62,27 @@ type failures struct {
 	since time.Time
 }
 
-// New returns a server. It makes an API key if there is none yet. proxies are
-// the reverse proxies whose word on the client's address is taken.
+// New returns a server. It makes an API key if there is none yet, and logs a
+// new setup code while there is no account. proxies are the reverse proxies
+// whose word on the client's address is taken.
 func New(db *database.Store, m *downloads.Manager, log *slog.Logger, version string, proxies []netip.Prefix) (*Server, error) {
 	if _, err := db.SetValueOnce(keyAPI, rand.Text()); err != nil {
 		return nil, err
 	}
-	return &Server{db: db, m: m, log: log, version: version, proxies: proxies, started: time.Now(), done: make(chan struct{}), failures: map[netip.Addr]failures{}}, nil
+	pw, err := db.Value(keyPassword)
+	if err != nil {
+		return nil, err
+	}
+	code := rand.Text()[:8]
+	if pw == "" {
+		// Without it nobody gets in, so no log level may hide it.
+		level := slog.LevelWarn
+		if !log.Enabled(context.Background(), level) {
+			level = slog.LevelError
+		}
+		log.Log(context.Background(), level, "no account yet: open the app and create it with this setup code", "code", code)
+	}
+	return &Server{code: code, db: db, m: m, log: log, version: version, proxies: proxies, started: time.Now(), done: make(chan struct{}), failures: map[netip.Addr]failures{}}, nil
 }
 
 // Close ends the event streams, which would otherwise hold up a shutdown.
@@ -306,10 +322,22 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) error {
 	if !s.nearby(r) {
 		return problem{403, "forbidden", "The account can only be created from the local network. Open the app there directly, or name your reverse proxy in XDCC_TRUSTED_PROXIES and have it send X-Forwarded-For"}
 	}
-	var c credentials
+	var c struct {
+		credentials
+		Code string `json:"code"`
+	}
 	if err := read(r, &c); err != nil {
 		return err
 	}
+	if err := s.attempt(r); err != nil {
+		return err
+	}
+	addr, _ := s.address(r)
+	if subtle.ConstantTimeCompare([]byte(strings.ToUpper(strings.TrimSpace(c.Code))), []byte(s.code)) != 1 {
+		s.log.Warn("account setup refused: wrong code", "address", addr)
+		return problem{403, "forbidden", "The setup code is wrong. The app's log has it, and a new one after each start"}
+	}
+	s.forgive(addr)
 	c.Username = strings.TrimSpace(c.Username)
 	if c.Username == "" || len(c.Username) > 60 {
 		return invalid("Choose a user name")
@@ -439,12 +467,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	return s.signIn(w, r)
 }
 
+// forgive clears an address's attempts after a right one.
+func (s *Server) forgive(a netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.failures, a)
+}
+
 // signIn starts a session for whoever has just proved to know the password.
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) error {
-	s.mu.Lock()
 	addr, _ := s.address(r)
-	delete(s.failures, addr)
-	s.mu.Unlock()
+	s.forgive(addr)
 	token := rand.Text()
 	if err := s.db.AddSession(hash(token), time.Now().Add(sessionLife)); err != nil {
 		return err

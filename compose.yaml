@@ -1,5 +1,5 @@
 # XDCC Core. docker compose up -d --build, then open http://<server>:5510
-# and create the account right away: whoever comes first gets it.
+# and create the account with the setup code: docker compose logs xdcc-core
 services:
   xdcc-core:
     image: xdcc-core:local
