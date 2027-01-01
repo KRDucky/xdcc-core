@@ -1,13 +1,13 @@
-# XDCC Core. docker compose up -d --build, then open http://<server>:5510
-# and create the account with the setup code: docker compose logs xdcc-core
+# Packwright. docker compose up -d --build, then open http://<server>:5510
+# and create the account with the setup code: docker compose logs packwright
 services:
-  xdcc-core:
-    image: xdcc-core:local
+  packwright:
+    image: packwright:local
     build: .
     restart: unless-stopped
     environment:
       PUID: "1000" # the owner of the download folder; see `id`
-      PGID: "1000"
+      PGID: "1500"
       TZ: Etc/UTC
     ports:
       - "5510:5510"

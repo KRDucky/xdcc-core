@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Command xdcc-core is the XDCC download application: a persistent queue,
+// Command packwright is the XDCC download application: a persistent queue,
 // an HTTP API and a web UI on top of the xdcc library.
 package main
 
@@ -44,14 +44,14 @@ func main() {
 		err = run()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "xdcc-core:", err)
+		fmt.Fprintln(os.Stderr, "packwright:", err)
 		os.Exit(1)
 	}
 }
 
 func env(name, otherwise string) string { return cmp.Or(os.Getenv(name), otherwise) }
 
-func listen() string { return env("XDCC_LISTEN", ":5510") }
+func listen() string { return env("PACKWRIGHT_LISTEN", ":5510") }
 
 // readyURL is where an app that listens on addr answers from inside.
 func readyURL(addr string) (string, error) {
@@ -84,34 +84,34 @@ func healthcheck() error {
 
 func run() error {
 	var level slog.Level
-	if err := level.UnmarshalText([]byte(env("XDCC_LOG_LEVEL", "info"))); err != nil {
-		return fmt.Errorf("XDCC_LOG_LEVEL: %w", err)
+	if err := level.UnmarshalText([]byte(env("PACKWRIGHT_LOG_LEVEL", "info"))); err != nil {
+		return fmt.Errorf("PACKWRIGHT_LOG_LEVEL: %w", err)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-	proxies, err := api.ParseProxies(os.Getenv("XDCC_TRUSTED_PROXIES"))
+	proxies, err := api.ParseProxies(os.Getenv("PACKWRIGHT_TRUSTED_PROXIES"))
 	if err != nil {
-		return fmt.Errorf("XDCC_TRUSTED_PROXIES: %w", err)
+		return fmt.Errorf("PACKWRIGHT_TRUSTED_PROXIES: %w", err)
 	}
-	config := env("XDCC_CONFIG_DIR", "/config")
+	config := env("PACKWRIGHT_CONFIG_DIR", "/config")
 	if err := os.MkdirAll(config, 0o750); err != nil {
 		return err
 	}
 	// Two processes on one queue would fetch everything twice.
-	lock, err := os.OpenFile(filepath.Join(config, "xdcc-core.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(filepath.Join(config, "packwright.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
 	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return fmt.Errorf("another xdcc-core already uses %s", config)
+		return fmt.Errorf("another packwright already uses %s", config)
 	}
-	db, err := database.Open(filepath.Join(config, "xdcc-core.db"))
+	db, err := database.Open(filepath.Join(config, "packwright.db"))
 	if err != nil {
 		return fmt.Errorf("opening the database: %w", err)
 	}
 	defer db.Close()
 	m, err := downloads.New(db, downloads.Config{Log: log,
-		IncompleteDir: env("XDCC_INCOMPLETE_DIR", "/downloads/incomplete"), CompleteDir: env("XDCC_COMPLETE_DIR", "/downloads/complete")})
+		IncompleteDir: env("PACKWRIGHT_INCOMPLETE_DIR", "/downloads/incomplete"), CompleteDir: env("PACKWRIGHT_COMPLETE_DIR", "/downloads/complete")})
 	if err != nil {
 		return err
 	}

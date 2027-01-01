@@ -93,7 +93,7 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if v > len(migrations) {
-		return fmt.Errorf("the database is from a newer version of XDCC Core (schema %d, this version knows %d)", v, len(migrations))
+		return fmt.Errorf("the database is from a newer version of Packwright (schema %d, this version knows %d)", v, len(migrations))
 	}
 	for ; v < len(migrations); v++ {
 		err := s.tx(func(tx *sql.Tx) error {

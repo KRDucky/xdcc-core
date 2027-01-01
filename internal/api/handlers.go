@@ -33,7 +33,7 @@ func (s *Server) system(w http.ResponseWriter, _ *http.Request) error {
 		return err
 	}
 	return reply(w, 200, map[string]any{
-		"name": "xdcc-core", "version": s.version, "api_version": 1, "started_at": s.started.Unix(),
+		"name": "packwright", "version": s.version, "api_version": 1, "started_at": s.started.Unix(),
 		"complete_dir": s.m.CompleteDir(), "stats": s.m.Stats(), "totals": t,
 		"capabilities": []string{"pause", "resume", "priority", "reorder", "categories", "ref", "events"},
 	})

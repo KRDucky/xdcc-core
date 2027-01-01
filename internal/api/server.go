@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	cookieName   = "xdcc_session"
+	cookieName   = "packwright_session"
 	sessionLife  = 30 * 24 * time.Hour
 	maxBody      = 1 << 20
 	maxFailures  = 10 // sign-in attempts per address
@@ -320,7 +320,7 @@ func hashPassword(p string) (string, error) {
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) error {
 	if !s.nearby(r) {
-		return problem{403, "forbidden", "The account can only be created from the local network. Open the app there directly, or name your reverse proxy in XDCC_TRUSTED_PROXIES and have it send X-Forwarded-For"}
+		return problem{403, "forbidden", "The account can only be created from the local network. Open the app there directly, or name your reverse proxy in PACKWRIGHT_TRUSTED_PROXIES and have it send X-Forwarded-For"}
 	}
 	var c struct {
 		credentials

@@ -4,10 +4,15 @@
 
 ## Decision
 
-This repository also holds the download application, `cmd/xdcc-core`: a
+This repository also holds the download application, `cmd/packwright`: a
 persistent queue, a versioned HTTP API and a web UI on top of the library. It
 is an app of its own, as Weaver is for Usenet. Curator uses it through the API
 and doesn't embed the engine.
+
+The application is called **Packwright** (owner decision, 2027-01-01): that is
+the name of its program, image and database, and its settings start with
+`PACKWRIGHT_`. XDCC Core stays the name of the library, the repository and the
+Go module.
 
 - **One module.** The app is in `cmd/` and `internal/`. The library packages
   never import it. The module gains `modernc.org/sqlite` and

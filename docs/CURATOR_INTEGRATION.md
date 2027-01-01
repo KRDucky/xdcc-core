@@ -1,10 +1,10 @@
-# Using XDCC Core from Curator
+# Using Packwright from Curator
 
-Curator decides what to get. XDCC Core gets it. Neither reads the other's
+Curator decides what to get. Packwright gets it. Neither reads the other's
 database. Curator's side isn't written yet; this maps its download-client
 interface (`internal/downloadclient`) to the [API](API.md).
 
-| Curator | XDCC Core |
+| Curator | Packwright |
 |---|---|
 | `version` | `GET /system`: check `name` and `api_version` |
 | `categories`, `ready` | `GET /categories`; `PUT /categories/{name}` if it is missing |

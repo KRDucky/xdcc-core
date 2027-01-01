@@ -120,7 +120,7 @@ jobs:
         working-directory: web
         run: npm ci --ignore-scripts && npm test && npm run build
       - name: Container image
-        run: docker build -t xdcc-core:ci .
+        run: docker build -t packwright:ci .
 
   acceptance:
     # DEVELOPMENT_PLAN.md §4 at the plan's counts (10,000 fault runs, 1,000

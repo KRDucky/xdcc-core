@@ -4,22 +4,22 @@
 # with `user:` or --user: runs as given. Download folders are never chowned.
 set -eu
 
-case "${1:-}" in -*) set -- xdcc-core "$@" ;; esac
-die() { echo "xdcc-core entrypoint: $*" >&2; exit 1; }
+case "${1:-}" in -*) set -- packwright "$@" ;; esac
+die() { echo "packwright entrypoint: $*" >&2; exit 1; }
 
-umask "${UMASK:-002}" || die "UMASK must be an octal mask such as 002"
+umask "${UMASK:-022}" || die "UMASK must be an octal mask such as 022"
 [ "$(id -u)" = 0 ] || exec "$@"
 
 PUID="${PUID:-1000}"
-PGID="${PGID:-1000}"
+PGID="${PGID:-1500}"
 for v in "$PUID" "$PGID"; do
   case "$v" in '' | *[!0-9]*) die "PUID and PGID must be numbers, as shown by \`id\` on the host" ;; esac
 done
-dir="${XDCC_CONFIG_DIR:-/config}"
+dir="${PACKWRIGHT_CONFIG_DIR:-/config}"
 mkdir -p "$dir"
 # -h: a link changes hands itself, never the file it points to.
 find "$dir/" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown -h "$PUID:$PGID" {} + || die "can't give $dir to $PUID:$PGID"
-for d in "${XDCC_INCOMPLETE_DIR:-/downloads/incomplete}" "${XDCC_COMPLETE_DIR:-/downloads/complete}"; do
+for d in "${PACKWRIGHT_INCOMPLETE_DIR:-/downloads/incomplete}" "${PACKWRIGHT_COMPLETE_DIR:-/downloads/complete}"; do
   # A fresh mount belongs to root; only folders made here change hands.
   [ -d "$d" ] || { mkdir -p "$d" && chown "$PUID:$PGID" "$d"; } || die "can't make $d"
 done

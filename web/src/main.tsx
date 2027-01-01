@@ -32,12 +32,12 @@ function App({ signedOut }: { signedOut: () => void }) {
   const run = useRun();
   const label = pages.find(([p]) => p === page)?.[1] ?? "Not found";
   const speed = live.stats?.speed ?? 0;
-  useEffect(() => { document.title = speed > 0 ? `${bytes(speed)}/s – XDCC Core` : `${label} – XDCC Core`; }, [speed, label]);
+  useEffect(() => { document.title = speed > 0 ? `${bytes(speed)}/s – Packwright` : `${label} – Packwright`; }, [speed, label]);
   const trouble = live.networks.filter((n) => n.state === "failed" || n.refused_channels.length > 0).length;
   return (
     <div className="app">
       <nav aria-label="Main">
-        <div className="brand"><Logo /><span>XDCC Core</span></div>
+        <div className="brand"><Logo /><span>Packwright</span></div>
         {pages.map(([p, t, i]) => (
           <a key={p} href={`/${p}`} aria-current={page === p ? "page" : undefined} onClick={(e) => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); go(p); }}>
             <Icon name={i} /><span>{t}</span>
@@ -72,7 +72,7 @@ function SignIn({ setup, done }: { setup: boolean; done: () => void }) {
         <Form submit={setup ? "Create account" : "Sign in"} onSubmit={async () => { await call("POST", setup ? "/auth/setup" : "/auth/login", setup ? { username, password, code } : { username, password }); done(); }}>
           <Text label="User name" value={username} set={setUsername} autoFocus autoComplete="username" />
           <Text label="Password" hint={setup ? "At least 8 characters" : undefined} type="password" value={password} set={setPassword} autoComplete={setup ? "new-password" : "current-password"} />
-          {setup && <Text label="Setup code" hint="It's in the app's log: docker compose logs xdcc-core" value={code} set={setCode} autoComplete="off" />}
+          {setup && <Text label="Setup code" hint="It's in the app's log: docker compose logs packwright" value={code} set={setCode} autoComplete="off" />}
         </Form>
       </div>
     </div>

@@ -50,7 +50,7 @@ export function Settings({ live }: { live: Live }) {
       </section>
       <section>
         <h2>About</h2>
-        <p>XDCC Core {sys.version}. Finished downloads go to <code>{sys.complete_dir}</code>. The API is described in <a href="/api/v1/openapi.yaml">openapi.yaml</a>.</p>
+        <p>Packwright {sys.version}. Finished downloads go to <code>{sys.complete_dir}</code>. The API is described in <a href="/api/v1/openapi.yaml">openapi.yaml</a>.</p>
         <div><button type="button" onClick={() => call("POST", "/auth/logout").then(() => location.reload(), (e) => toast(message(e), true))}>Sign out</button></div>
       </section>
     </div>

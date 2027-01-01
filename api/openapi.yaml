@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: XDCC Core API
+  title: Packwright API
   version: "1"
   license: { name: GPL-3.0-or-later, identifier: GPL-3.0-or-later }
   description: |
@@ -73,7 +73,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  name: { type: string, const: xdcc-core }
+                  name: { type: string, const: packwright }
                   version: { type: string }
                   api_version: { type: integer }
                   started_at: { type: integer }
@@ -233,7 +233,7 @@ components:
   securitySchemes:
     key: { type: apiKey, in: header, name: X-Api-Key }
     bearer: { type: http, scheme: bearer }
-    session: { type: apiKey, in: cookie, name: xdcc_session }
+    session: { type: apiKey, in: cookie, name: packwright_session }
   parameters:
     ID: { name: id, in: path, required: true, schema: { type: string } }
   requestBodies:
