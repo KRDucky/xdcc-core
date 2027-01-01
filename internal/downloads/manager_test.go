@@ -4,6 +4,7 @@ package downloads
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"net/netip"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/KRDucky/xdcc-core/internal/database"
 	"github.com/KRDucky/xdcc-core/internal/sim"
+	"github.com/KRDucky/xdcc-core/link/ircclient"
 	"github.com/KRDucky/xdcc-core/policy"
 )
 
@@ -348,7 +350,7 @@ func TestRestart(t *testing.T) {
 
 // TestSettle covers a crash on either side of the move into place.
 func TestSettle(t *testing.T) {
-	for _, where := range []string{"before", "after", "copied"} {
+	for _, where := range []string{"before", "after", "copied", "taken"} {
 		t.Run(where, func(t *testing.T) {
 			s := server(t)
 			bot(t, s, sim.BotConfig{Packs: []sim.Pack{}})
@@ -364,7 +366,11 @@ func TestSettle(t *testing.T) {
 			}
 			if where != "before" {
 				raw.Path = "whole.bin"
-				os.WriteFile(filepath.Join(a.dir, "complete", "whole.bin"), []byte("12345"), 0o644)
+				there := "12345"
+				if where == "taken" { // by another file of the same size
+					there = "other"
+				}
+				os.WriteFile(filepath.Join(a.dir, "complete", "whole.bin"), []byte(there), 0o644)
 			}
 			if err := a.db.SaveDownload(raw); err != nil {
 				t.Fatal(err)
@@ -372,10 +378,15 @@ func TestSettle(t *testing.T) {
 			if err := a.Resume(d.ID); err != nil {
 				t.Fatal(err)
 			}
-			if got := a.wait(d.ID, database.Completed, database.Failed); got.Path != "whole.bin" {
-				t.Errorf("%+v", got)
+			got := a.wait(d.ID, database.Completed, database.Failed)
+			want, left := "whole.bin", 1
+			if where == "taken" {
+				want, left = "whole (1).bin", 2
 			}
-			if l := append(a.files("complete"), a.files("incomplete")...); len(l) != 1 {
+			if b, _ := os.ReadFile(got.FullPath); got.Path != want || string(b) != "12345" {
+				t.Errorf("%q in %+v", b, got)
+			}
+			if l := append(a.files("complete"), a.files("incomplete")...); len(l) != left {
 				t.Errorf("files: %v", l)
 			}
 		})
@@ -531,17 +542,158 @@ func TestMoveAcrossFilesystems(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := m.move(from, "a.bin", "a.bin"); err != nil {
+	if err := m.move(from, "a.bin", "a.bin", "1"); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := root.ReadFile("a.bin"); string(b) != "a.bin" || regular(from, "a.bin") >= 0 {
 		t.Error("not moved")
 	}
-	if err := m.move(from, "b.bin", "a.bin"); !errors.Is(err, os.ErrExist) {
+	// Another download's copy on its way to the same name is left alone.
+	if err := root.WriteFile(".2"+copySuffix, []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.move(from, "b.bin", "a.bin", "1"); !errors.Is(err, os.ErrExist) {
 		t.Errorf("replacing a file: %v", err)
 	}
 	if b, _ := root.ReadFile("a.bin"); string(b) != "a.bin" || regular(from, "b.bin") != 5 {
 		t.Error("a refused move changed something")
+	}
+	if b, _ := root.ReadFile(".2" + copySuffix); string(b) != "other" {
+		t.Errorf("another download's copy is now %q", b)
+	}
+}
+
+// A file that is in place stays this download's when the cleanup after the
+// move fails.
+func TestPlacedButNotCleanedUp(t *testing.T) {
+	shm, err := os.MkdirTemp("/dev/shm", "xdcc-test-")
+	if err != nil || os.Geteuid() == 0 {
+		t.Skip("needs a second filesystem, and a user that permissions stop")
+	}
+	t.Cleanup(func() { os.Chmod(shm, 0o755); os.RemoveAll(shm) })
+	a := start(t, t.TempDir())
+	n := network(t, server(t))
+	n.Enabled = false
+	a.net, _ = a.SaveNetwork(n)
+	from, _ := os.OpenRoot(shm)
+	defer from.Close()
+	if err := errors.Join(from.WriteFile("a.bin", []byte("12345"), 0o644), os.Chmod(shm, 0o555)); err != nil {
+		t.Fatal(err)
+	}
+	d := a.add(Request{Pack: 1}).Download
+	d.File, d.Size = "a.bin", 5
+	if err := a.publish(&running{d: d}, from, &d); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("publish: %v", err)
+	}
+	if d.Path != "a.bin" {
+		t.Errorf("the path is forgotten: %q", d.Path)
+	}
+	if ours, err := a.ours(from, &d, true); err != nil || !ours {
+		t.Errorf("ours: %v %v", ours, err)
+	}
+}
+
+// What the user changes while a file is moved into place neither brings the
+// old path back nor gets lost.
+func TestChangeWhileMoving(t *testing.T) {
+	a := start(t, t.TempDir())
+	n := network(t, server(t))
+	n.Enabled = false
+	a.net, _ = a.SaveNetwork(n)
+	d := a.add(Request{Pack: 1}).Download
+	r := &running{d: d, s: &session{}, done: make(chan struct{})}
+	a.mu.Lock()
+	a.live[d.ID] = r
+	a.mu.Unlock()
+	d.Path = "new.bin"
+	if err := a.place(r, &d); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetPriority(d.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.db.Download(d.ID); err != nil || got.Path != "new.bin" {
+		t.Errorf("after a change: path %q, %v", got.Path, err)
+	}
+	a.finish(r, d, nil)
+	if got, err := a.db.Download(d.ID); err != nil || got.Path != "new.bin" || got.Priority != 1 || got.Status != database.Completed {
+		t.Errorf("finished as %+v, %v", got, err)
+	}
+}
+
+// A download whose channel can't be saved isn't added at all.
+func TestAddIsWhole(t *testing.T) {
+	a := start(t, t.TempDir())
+	n := network(t, server(t))
+	n.Enabled = false
+	a.net, _ = a.SaveNetwork(n)
+	db, err := sql.Open("sqlite", filepath.Join(a.dir, "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TRIGGER no BEFORE UPDATE ON networks BEGIN SELECT RAISE(FAIL, 'no'); END"); err != nil {
+		t.Fatal(err)
+	}
+	q := Request{NetworkID: a.net, Bot: "Bot", Pack: 1, Channel: "#new"}
+	if _, _, err := a.Add(q); err == nil {
+		t.Fatal("no error")
+	}
+	if l, err := a.List(database.Filter{}); err != nil || len(l) != 0 {
+		t.Errorf("left %v, %v", l, err)
+	}
+	if _, err := db.Exec("DROP TRIGGER no"); err != nil {
+		t.Fatal(err)
+	}
+	a.add(q)
+	if l := a.Networks()[0].Channels; len(l) != 2 {
+		t.Errorf("channels: %v", l)
+	}
+}
+
+// Of two cancelled downloads of one pack, only one can go on.
+func TestResumeTwins(t *testing.T) {
+	a := start(t, t.TempDir())
+	n := network(t, server(t))
+	n.Enabled = false
+	a.net, _ = a.SaveNetwork(n)
+	var ids []string
+	for range 2 {
+		id := a.add(Request{Pack: 1}).ID
+		if err := a.Cancel(id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	for range 50 {
+		res := make(chan error, 2)
+		for _, id := range ids {
+			go func() { res <- a.Resume(id) }()
+		}
+		if x, y := <-res, <-res; (x == nil) == (y == nil) {
+			t.Fatalf("resumed: %v, %v", x, y)
+		}
+		for _, id := range ids {
+			if err := a.Cancel(id); err != nil && !errors.Is(err, ErrConflict) {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestTLSPolicyIsKept(t *testing.T) {
+	dir := t.TempDir()
+	a := start(t, dir)
+	p := ircclient.STSPolicy{Port: 6697, Duration: time.Hour, Expires: time.Now().Add(time.Hour)}
+	a.sts.Store("irc.example.net", p)
+	a.stop()
+	b := start(t, dir)
+	if got, ok := b.sts.Load("irc.example.net"); !ok || got.Port != p.Port || got.Duration != p.Duration || !got.Expires.Equal(p.Expires) {
+		t.Errorf("after a restart: %+v %v", got, ok)
+	}
+	b.sts.Delete("irc.example.net")
+	if _, ok := b.sts.Load("irc.example.net"); ok {
+		t.Error("not deleted")
 	}
 }
 

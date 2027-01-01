@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { call, type Category, type Download, message, type Network, type Stats } from "./api.ts";
-import { finished } from "./format.ts";
+import { finished, inOrder } from "./format.ts";
 
 export interface Live {
   ready: boolean;
@@ -63,7 +63,7 @@ export function useLive(): Live {
       apply((l) => {
         const i = l.findIndex((o) => o.id === d.id);
         if (finished(d.status)) return i < 0 ? l : l.filter((o) => o.id !== d.id);
-        return i < 0 ? [...l, d] : l.with(i, d);
+        return inOrder(i < 0 ? [...l, d] : l.with(i, d));
       });
     });
     es.addEventListener("removed", (ev) => {

@@ -5,7 +5,7 @@ export type Status =
   | "connecting" | "downloading" | "finalizing" | "retrying" | "paused" | "completed" | "failed" | "cancelled";
 
 export interface Download {
-  id: string; priority: number; network_id: string; network: string; channel: string; bot: string; pack: number;
+  id: string; priority: number; position: number; network_id: string; network: string; channel: string; bot: string; pack: number;
   name: string; category: string; folder: string; status: Status; needs_attention: boolean; reason: string; error: string;
   size: number; received: number; bot_queue_position: number; attempts: number; integrity: string; path: string; full_path: string;
   speed: number; eta_seconds: number | null; created_at: number; started_at: number; finished_at: number;

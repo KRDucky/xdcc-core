@@ -204,6 +204,12 @@ func (s *Store) SetValueOnce(key, value string) (bool, error) {
 	return err == nil, err
 }
 
+// DeleteValue removes a stored value, if there is one.
+func (s *Store) DeleteValue(key string) error {
+	_, err := s.db.Exec("DELETE FROM settings WHERE key = ?", key)
+	return err
+}
+
 // AddSession stores a login, and drops expired ones.
 func (s *Store) AddSession(hash string, expires time.Time) error {
 	return s.tx(func(tx *sql.Tx) error {
@@ -345,7 +351,7 @@ type Download struct {
 	ID            string `json:"id"`
 	Ref           string `json:"ref,omitempty"` // the API client's own ID for it
 	Priority      int    `json:"priority"`      // 1 high, 0 normal, -1 low
-	Sort          int64  `json:"-"`
+	Sort          int64  `json:"position"`      // among those of the same priority, lowest first
 	NetworkID     string `json:"network_id"`
 	Network       string `json:"network"`
 	Channel       string `json:"channel"`

@@ -53,13 +53,25 @@ func env(name, otherwise string) string { return cmp.Or(os.Getenv(name), otherwi
 
 func listen() string { return env("XDCC_LISTEN", ":5510") }
 
+// readyURL is where an app that listens on addr answers from inside.
+func readyURL(addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", err
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/api/v1/ready", nil
+}
+
 func healthcheck() error {
-	_, port, err := net.SplitHostPort(listen())
+	url, err := readyURL(listen())
 	if err != nil {
 		return err
 	}
 	c := http.Client{Timeout: 5 * time.Second}
-	res, err := c.Get("http://127.0.0.1:" + port + "/api/v1/ready")
+	res, err := c.Get(url)
 	if err != nil {
 		return err
 	}
@@ -76,6 +88,10 @@ func run() error {
 		return fmt.Errorf("XDCC_LOG_LEVEL: %w", err)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	proxies, err := api.ParseProxies(os.Getenv("XDCC_TRUSTED_PROXIES"))
+	if err != nil {
+		return fmt.Errorf("XDCC_TRUSTED_PROXIES: %w", err)
+	}
 	config := env("XDCC_CONFIG_DIR", "/config")
 	if err := os.MkdirAll(config, 0o750); err != nil {
 		return err
@@ -99,7 +115,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	s, err := api.New(db, m, log, version)
+	s, err := api.New(db, m, log, version, proxies)
 	if err != nil {
 		return err
 	}

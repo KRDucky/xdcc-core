@@ -140,7 +140,7 @@ func New(db *database.Store, cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{cfg: cfg, db: db, log: cfg.Log, complete: root, hub: hub{subs: map[chan Update]bool{}},
-		sts: ircclient.NewMemorySTSStore(), wake: make(chan struct{}, 1), networks: map[string]database.Network{},
+		sts: &stsStore{db: db, log: cfg.Log}, wake: make(chan struct{}, 1), networks: map[string]database.Network{},
 		sessions: map[string]*session{}, wanted: map[string]time.Time{}, notes: map[string][]database.LogEntry{}, live: map[string]*running{}}
 	if m.settings, err = db.Settings(); err != nil {
 		return nil, err
@@ -333,7 +333,7 @@ func (m *Manager) run(r *running) {
 	m.mu.Lock()
 	d := r.d
 	m.mu.Unlock()
-	if whole, err := m.settle(&d); whole {
+	if whole, err := m.settle(r, &d); whole {
 		m.finish(r, d, err)
 		return
 	}
@@ -390,7 +390,7 @@ func (m *Manager) run(r *running) {
 		m.mu.Unlock()
 		root, err := m.incomplete(d.NetworkID)
 		if err == nil {
-			err = m.publish(root, &d)
+			err = m.publish(r, root, &d)
 			root.Close()
 		}
 		m.finish(r, d, err)
@@ -421,6 +421,7 @@ func (r *running) stop() {
 func (m *Manager) finish(r *running, d database.Download, err error) {
 	if err != nil {
 		m.mu.Lock()
+		d.Priority, d.Sort = r.d.Priority, r.d.Sort
 		r.d = d
 		m.mu.Unlock()
 		m.fail(r, "move_failed", "The download is complete, but couldn't be moved to its folder: "+err.Error()+". Retry only repeats the move")
@@ -462,10 +463,12 @@ func (m *Manager) stopped(r *running) {
 	}
 }
 
-// end takes a download out of the running ones.
+// end takes a download out of the running ones. d may be older than a change
+// of its place in the queue, which is kept.
 func (m *Manager) end(r *running, d database.Download, line string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	d.Priority, d.Sort = r.d.Priority, r.d.Sort
 	r.d = d
 	delete(m.live, d.ID)
 	r.s.lastUsed = time.Now()
@@ -804,7 +807,8 @@ func (m *Manager) Add(q Request) (Download, bool, error) {
 	if added && q.Channel != "" && !slices.ContainsFunc(n.Channels, func(c database.Channel) bool { return fold(c.Name) == fold(q.Channel) }) {
 		n.Channels = append(slices.Clone(n.Channels), database.Channel{Name: q.Channel})
 		if err := m.saveNetwork(n); err != nil {
-			return Download{}, false, err
+			// Half an answer would leave a download that can't reach its bot.
+			return Download{}, false, errors.Join(err, m.db.DeleteDownload(d.ID))
 		}
 	}
 	if added {
@@ -862,18 +866,14 @@ func (m *Manager) Pause(id string) error {
 
 // Resume puts a paused, failed or cancelled download back in the queue.
 func (m *Manager) Resume(id string) error {
-	m.mu.Lock()
-	d, err := m.db.Download(id)
-	if err == nil && d.Status.Finished() {
-		err = m.twin(d)
-	}
-	m.mu.Unlock()
-	if err != nil {
-		return err
-	}
 	return m.change(id, func(r *running, d *database.Download) error {
 		if r != nil || d.Status == database.Completed {
 			return conflict("the download is %s", d.Status)
+		}
+		if d.Status.Finished() {
+			if err := m.twin(*d); err != nil {
+				return err
+			}
 		}
 		if d.Status == database.Paused || d.Status.Finished() {
 			d.Status, d.Reason, d.Error, d.FinishedAt = database.Queued, "", "", 0

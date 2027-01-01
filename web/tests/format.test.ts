@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bytes, duration, parseChannels, tone } from "../src/format.ts";
+import { bytes, duration, inOrder, parseChannels, tone } from "../src/format.ts";
 
 test("bytes", () => {
   assert.equal(bytes(0), "0 B");
@@ -19,4 +19,8 @@ test("channels", () => {
 test("tone", () => {
   assert.equal(tone({ status: "waiting_network", needs_attention: true }), "bad");
   assert.equal(tone({ status: "waiting_network", needs_attention: false }), "wait");
+});
+test("queue order", () => {
+  const l = [{ id: "a", priority: 0, position: 1 }, { id: "b", priority: -1, position: 2 }, { id: "c", priority: 0, position: 3 }, { id: "d", priority: 1, position: 4 }];
+  assert.equal(inOrder(l).map((d) => d.id).join(""), "dacb");
 });

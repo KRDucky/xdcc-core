@@ -41,6 +41,7 @@ export function Downloads({ live, go }: { live: Live; go: (page: string) => void
   const run = useRun();
   const list = useQueue(live, filter, search, sort);
   const chosen = live.downloads.filter((d) => picked.has(d.id));
+  const stoppable = chosen.filter((d) => d.status !== "finalizing"); // the server refuses the rest
   const s = live.stats;
   const connected = live.networks.filter((n) => n.state === "connected").length;
 
@@ -95,9 +96,9 @@ export function Downloads({ live, go }: { live: Live; go: (page: string) => void
           <div className="bulk">
             <label className="check"><input type="checkbox" checked={list.length > 0 && list.every((d) => picked.has(d.id))} onChange={(e) => setPicked(new Set(e.target.checked ? list.map((d) => d.id) : []))} /><span>{chosen.length ? `${chosen.length} selected` : "Select all"}</span></label>
             {chosen.length > 0 && <>
-              <button type="button" onClick={() => each(chosen.filter((d) => d.status !== "paused"), "pause")}>Pause</button>
+              <button type="button" disabled={!stoppable.some((d) => d.status !== "paused")} onClick={() => each(stoppable.filter((d) => d.status !== "paused"), "pause")}>Pause</button>
               <button type="button" onClick={() => each(chosen.filter((d) => d.status === "paused"), "resume")}>Resume</button>
-              <button type="button" onClick={() => setCancelling(chosen)}>Cancel</button>
+              <button type="button" disabled={stoppable.length === 0} onClick={() => setCancelling(stoppable)}>Cancel</button>
             </>}
           </div>
           <ul className="rows">
@@ -157,7 +158,7 @@ export function Details({ d, children }: { d: Download; children?: React.ReactNo
   const step = `${d.status} ${d.attempts} ${d.reason}`;
   useEffect(() => {
     let old = false;
-    call<{ log: LogEntry[] }>("GET", `/downloads/${d.id}`).then((r) => { if (!old) setLog(r.log); }, (e) => { if (!old) setError(message(e)); });
+    call<{ log: LogEntry[] }>("GET", `/downloads/${d.id}`).then((r) => { if (!old) { setLog(r.log); setError(""); } }, (e) => { if (!old) setError(message(e)); });
     return () => { old = true; };
   }, [d.id, step]);
   return (

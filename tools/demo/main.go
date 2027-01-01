@@ -77,7 +77,7 @@ func main() {
 		must(m.SaveCategory(database.Category{Name: c}))
 	}
 
-	s := must(api.New(db, m, lg, "demo"))
+	s := must(api.New(db, m, lg, "demo", nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	srv := &http.Server{Addr: *addr, Handler: s.Handler(webui.Handler()), ReadHeaderTimeout: 10 * time.Second}

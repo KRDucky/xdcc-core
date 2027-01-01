@@ -34,6 +34,7 @@ paths:
   /auth/setup:
     post:
       summary: Create the account, once
+      description: Only from the local network or Tailscale; refused with 403 from elsewhere and through a proxy that isn't trusted.
       security: []
       requestBody: { $ref: "#/components/requestBodies/Credentials" }
       responses: { "204": { description: Created and signed in }, default: { $ref: "#/components/responses/Error" } }
@@ -287,6 +288,7 @@ components:
         id: { type: string }
         ref: { type: string }
         priority: { $ref: "#/components/schemas/Priority" }
+        position: { type: integer, description: "Order among unfinished downloads of the same priority, lowest first. The numbers have gaps" }
         network_id: { type: string }
         network: { type: string }
         channel: { type: string }

@@ -15,8 +15,9 @@ import (
 	"io"
 	"log/slog"
 	"mime"
-	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,11 +47,12 @@ type Server struct {
 	m       *downloads.Manager
 	log     *slog.Logger
 	version string
+	proxies []netip.Prefix // whose X-Forwarded-For counts
 	started time.Time
 	done    chan struct{} // closed on shutdown, which ends event streams
 
 	mu       sync.Mutex
-	failures map[string]failures
+	failures map[netip.Addr]failures
 }
 
 type failures struct {
@@ -58,12 +60,13 @@ type failures struct {
 	since time.Time
 }
 
-// New returns a server. It makes an API key if there is none yet.
-func New(db *database.Store, m *downloads.Manager, log *slog.Logger, version string) (*Server, error) {
+// New returns a server. It makes an API key if there is none yet. proxies are
+// the reverse proxies whose word on the client's address is taken.
+func New(db *database.Store, m *downloads.Manager, log *slog.Logger, version string, proxies []netip.Prefix) (*Server, error) {
 	if _, err := db.SetValueOnce(keyAPI, rand.Text()); err != nil {
 		return nil, err
 	}
-	return &Server{db: db, m: m, log: log, version: version, started: time.Now(), done: make(chan struct{}), failures: map[string]failures{}}, nil
+	return &Server{db: db, m: m, log: log, version: version, proxies: proxies, started: time.Now(), done: make(chan struct{}), failures: map[netip.Addr]failures{}}, nil
 }
 
 // Close ends the event streams, which would otherwise hold up a shutdown.
@@ -300,6 +303,9 @@ func hashPassword(p string) (string, error) {
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) error {
+	if !s.nearby(r) {
+		return problem{403, "forbidden", "The account can only be created from the local network. Open the app there directly, or name your reverse proxy in XDCC_TRUSTED_PROXIES"}
+	}
 	var c credentials
 	if err := read(r, &c); err != nil {
 		return err
@@ -323,15 +329,64 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) error {
 	if err := s.db.SetValue(keyUser, c.Username); err != nil {
 		return err
 	}
+	// After a password reset, browsers of the old account are out.
+	if err := s.db.DeleteSessions(""); err != nil {
+		return err
+	}
 	return s.signIn(w, r)
 }
 
-func address(r *http.Request) string {
-	h, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+// ParseProxies reads a list of addresses and networks (CIDR), separated by
+// commas or spaces.
+func ParseProxies(list string) (l []netip.Prefix, err error) {
+	for _, v := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' }) {
+		p, err := netip.ParsePrefix(v)
+		if a, errA := netip.ParseAddr(v); errA == nil && a.Zone() == "" {
+			p, err = netip.PrefixFrom(a, a.BitLen()), nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%q isn't an address or a network such as 172.18.0.0/16", v)
+		}
+		l = append(l, p)
 	}
-	return h
+	return l, nil
+}
+
+func (s *Server) trusted(a netip.Addr) bool {
+	return slices.ContainsFunc(s.proxies, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// address is the client's: the peer's, or what trusted proxies say. Each proxy
+// appends the address it saw, so the last one that isn't a trusted proxy is the
+// client; what stands before it is the client's own claim.
+func (s *Server) address(r *http.Request) netip.Addr {
+	peer, _ := netip.ParseAddrPort(r.RemoteAddr)
+	a := peer.Addr().Unmap().WithZone("")
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for _, hop := range slices.Backward(hops) {
+		if !s.trusted(a) {
+			break
+		}
+		next, err := netip.ParseAddr(strings.TrimSpace(hop))
+		if err != nil {
+			break
+		}
+		a = next.Unmap().WithZone("")
+	}
+	return a
+}
+
+var tailscale = netip.MustParsePrefix("100.64.0.0/10")
+
+// nearby tells whether a request comes from this machine, the local network or
+// Tailscale. Through a proxy that isn't trusted there is no telling.
+func (s *Server) nearby(r *http.Request) bool {
+	peer, _ := netip.ParseAddrPort(r.RemoteAddr)
+	if !s.trusted(peer.Addr().Unmap().WithZone("")) && (r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "") {
+		return false
+	}
+	a := s.address(r)
+	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || tailscale.Contains(a)
 }
 
 // attempt books a sign-in attempt, and refuses too many.
@@ -344,7 +399,7 @@ func (s *Server) attempt(r *http.Request) error {
 			delete(s.failures, a)
 		}
 	}
-	a := address(r)
+	a := s.address(r)
 	f := s.failures[a]
 	if f.n >= maxFailures {
 		return problem{429, "rate_limited", "Too many attempts. Wait five minutes"}
@@ -375,7 +430,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	good := bcrypt.CompareHashAndPassword([]byte(pw), []byte(c.Password)) == nil
 	if !good || !strings.EqualFold(strings.TrimSpace(c.Username), name) {
-		s.log.Warn("sign-in refused", "address", address(r))
+		s.log.Warn("sign-in refused", "address", s.address(r))
 		return problem{401, "unauthorized", "The user name or password is wrong"}
 	}
 	return s.signIn(w, r)
@@ -384,7 +439,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 // signIn starts a session for whoever has just proved to know the password.
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) error {
 	s.mu.Lock()
-	delete(s.failures, address(r))
+	delete(s.failures, s.address(r))
 	s.mu.Unlock()
 	token := rand.Text()
 	if err := s.db.AddSession(hash(token), time.Now().Add(sessionLife)); err != nil {

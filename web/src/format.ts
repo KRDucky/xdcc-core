@@ -41,6 +41,10 @@ export function tone(d: Pick<Download, "status" | "needs_attention">): Tone {
 
 export const finished = (s: Status) => s === "completed" || s === "failed" || s === "cancelled";
 
+// The queue's order, as the server lists it.
+export const inOrder = <T extends Pick<Download, "priority" | "position">>(l: T[]): T[] =>
+  l.toSorted((a, b) => b.priority - a.priority || a.position - b.position);
+
 export function title(d: Pick<Download, "name" | "pack">): string { return d.name || `Pack #${d.pack}`; }
 
 export const integrityText: Record<string, string> = {

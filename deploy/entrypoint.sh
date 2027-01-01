@@ -17,7 +17,8 @@ for v in "$PUID" "$PGID"; do
 done
 dir="${XDCC_CONFIG_DIR:-/config}"
 mkdir -p "$dir"
-find "$dir" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown "$PUID:$PGID" {} + || die "can't give $dir to $PUID:$PGID"
+# -h: a link changes hands itself, never the file it points to.
+find "$dir/" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown -h "$PUID:$PGID" {} + || die "can't give $dir to $PUID:$PGID"
 for d in "${XDCC_INCOMPLETE_DIR:-/downloads/incomplete}" "${XDCC_COMPLETE_DIR:-/downloads/complete}"; do
   # A fresh mount belongs to root; only folders made here change hands.
   [ -d "$d" ] || { mkdir -p "$d" && chown "$PUID:$PGID" "$d"; } || die "can't make $d"

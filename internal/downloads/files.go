@@ -3,6 +3,7 @@
 package downloads
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -72,8 +73,9 @@ func lstat(r *os.Root, name string) error { _, err := r.Lstat(name); return err 
 
 // move puts the finished file src, in the network's incomplete folder, at dst
 // below the completed root. It never replaces a file, and dst only appears
-// whole: across filesystems the data is copied beside it first.
-func (m *Manager) move(from *os.Root, src, dst string) error {
+// whole: across filesystems the data is copied beside it first, under a name
+// with the download's id, because two may finish with the same file name.
+func (m *Manager) move(from *os.Root, src, dst, id string) error {
 	in, err := from.Open(".")
 	if err != nil {
 		return err
@@ -87,14 +89,18 @@ func (m *Manager) move(from *os.Root, src, dst string) error {
 	defer out.Close()
 	err = rename(in, src, out, base)
 	if errors.Is(err, unix.EXDEV) {
-		err = copyThen(from, src, m.complete, path.Join(dir, "."+base+copySuffix), func(tmp string) error {
+		err = copyThen(from, src, m.complete, path.Join(dir, "."+id+copySuffix), func(tmp string) error {
 			return rename(out, tmp, out, base)
 		})
 	}
 	if err != nil {
 		return err
 	}
-	return out.Sync()
+	// Some filesystems can't sync a folder, which says nothing of the file.
+	if err := out.Sync(); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOTSUP) {
+		return err
+	}
+	return nil
 }
 
 // rename moves without replacing. Filesystems without RENAME_NOREPLACE get a
@@ -152,7 +158,7 @@ func (m *Manager) incomplete(networkID string) (*os.Root, error) {
 
 // settle finishes a download whose file is already whole, after a restart or
 // a failed move. It reports whether it did.
-func (m *Manager) settle(d *database.Download) (bool, error) {
+func (m *Manager) settle(r *running, d *database.Download) (bool, error) {
 	if d.File == "" || d.Size <= 0 {
 		return false, nil
 	}
@@ -163,38 +169,106 @@ func (m *Manager) settle(d *database.Download) (bool, error) {
 	defer root.Close()
 	here := regular(root, d.File) == d.Size
 	if d.Path != "" && regular(m.complete, d.Path) == d.Size {
-		if here { // published, but the copy's source was not yet removed
+		ours, err := m.ours(root, d, here)
+		switch {
+		case err != nil:
+			return true, err
+		case ours && here: // published, but the copy's source was not yet removed
 			return true, root.Remove(d.File)
+		case ours:
+			return true, nil
 		}
-		return true, nil
 	}
 	if !here {
 		return false, nil
 	}
-	return true, m.publish(root, d)
+	return true, m.publish(r, root, d)
+}
+
+// ours tells whether the file at d.Path is this download's. The path was saved
+// before the move, so another download or program may have taken the name.
+func (m *Manager) ours(root *os.Root, d *database.Download, here bool) (bool, error) {
+	l, err := m.db.Downloads(database.Filter{Statuses: []database.Status{database.Completed}})
+	if err != nil {
+		return false, err
+	}
+	for _, o := range l {
+		if o.ID != d.ID && o.Path == d.Path {
+			return false, nil
+		}
+	}
+	if !here {
+		return true, nil
+	}
+	return same(root, d.File, m.complete, d.Path)
+}
+
+// same compares two files.
+func same(a *os.Root, aName string, b *os.Root, bName string) (bool, error) {
+	f, err := a.Open(aName)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	g, err := b.Open(bName)
+	if err != nil {
+		return false, err
+	}
+	defer g.Close()
+	x, y := make([]byte, 256<<10), make([]byte, 256<<10)
+	for {
+		n, errF := io.ReadFull(f, x)
+		k, errG := io.ReadFull(g, y)
+		if !bytes.Equal(x[:n], y[:k]) {
+			return false, nil
+		}
+		for _, err := range []error{errF, errG} {
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				return false, err
+			}
+		}
+		if errF != nil || errG != nil {
+			return true, nil // both ended: the lengths read were equal
+		}
+	}
 }
 
 // publish moves the finished file to its category. The new path is saved
 // first, so that a crash in between can be told from a file that isn't ours.
-func (m *Manager) publish(root *os.Root, d *database.Download) error {
+func (m *Manager) publish(r *running, root *os.Root, d *database.Download) error {
 	for range 5 {
 		p, err := m.plan(d.Folder, d.File)
 		if err != nil {
 			return err
 		}
 		d.Path = p
-		if err := m.db.SaveDownload(*d); err != nil {
+		if err := m.place(r, d); err != nil {
 			return err
 		}
-		if err = m.move(root, d.File, p); err == nil {
+		if err = m.move(root, d.File, p, d.ID); err == nil {
 			return nil
 		}
-		d.Path = ""
-		if !errors.Is(err, fs.ErrExist) {
+		taken := errors.Is(err, fs.ErrExist)
+		// If the file is there, only what follows the move failed, and the
+		// path is kept for settle to check on a retry.
+		if taken || regular(m.complete, p) != d.Size {
+			d.Path = ""
+		}
+		if !taken {
 			return err
 		}
 	}
 	return errors.New("another program keeps taking the file's name")
+}
+
+// place saves where the file is about to go, also in the running copy: what
+// saves that during the move must not bring the old path back.
+func (m *Manager) place(r *running, d *database.Download) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r.d.Path = d.Path
+	d.Priority, d.Sort = r.d.Priority, r.d.Sort
+	return m.db.SaveDownload(*d)
 }
 
 // deleteFiles removes what a download left: its partial, and the finished

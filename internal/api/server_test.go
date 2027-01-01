@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -42,7 +43,7 @@ func setup(t *testing.T) (*Server, *client) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(db, m, slog.New(slog.DiscardHandler), "test")
+	s, err := New(db, m, slog.New(slog.DiscardHandler), "test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +132,68 @@ func TestAccess(t *testing.T) {
 		api.do("POST", "/auth/login", good, 401)
 	}
 	api.do("POST", "/auth/login", obj{"username": "ian", "password": "another password"}, 429)
+}
+
+// A password reset, as docs/DEPLOYMENT.md has it, ends the old sign-ins.
+func TestReset(t *testing.T) {
+	s, old := signedIn(t)
+	if err := s.db.DeleteValue(keyPassword); err != nil {
+		t.Fatal(err)
+	}
+	jar, _ := cookiejar.New(nil)
+	c := &client{t: t, url: old.url, c: &http.Client{Jar: jar}}
+	c.do("POST", "/auth/setup", obj{"username": "new", "password": "correct horse"}, 204)
+	c.do("GET", "/system", nil, 200)
+	old.do("GET", "/system", nil, 401)
+}
+
+func TestClientAddress(t *testing.T) {
+	proxies, err := ParseProxies("172.18.0.0/16, 10.0.0.2")
+	if err != nil || len(proxies) != 2 {
+		t.Fatal(proxies, err)
+	}
+	if _, err := ParseProxies("proxy"); err == nil {
+		t.Error("a name is taken for an address")
+	}
+	s := &Server{proxies: proxies}
+	for _, c := range []struct {
+		peer, forwarded, want string
+		nearby                bool
+	}{
+		{"192.168.1.5", "", "192.168.1.5", true},
+		{"127.0.0.1", "", "127.0.0.1", true},
+		{"::ffff:192.168.1.5", "", "192.168.1.5", true},
+		{"fd00::5", "", "fd00::5", true},
+		{"100.100.1.1", "", "100.100.1.1", true},
+		{"203.0.113.9", "", "203.0.113.9", false},
+		{"203.0.113.9", "192.168.1.5", "203.0.113.9", false}, // its own claim
+		{"192.168.1.9", "203.0.113.9", "192.168.1.9", false}, // a proxy we don't know
+		{"172.18.0.3", "203.0.113.9", "203.0.113.9", false},
+		{"172.18.0.3", "192.168.1.5", "192.168.1.5", true},
+		{"172.18.0.3", "192.168.1.5, 203.0.113.9, 10.0.0.2", "203.0.113.9", false},
+		{"172.18.0.3", "nonsense", "172.18.0.3", true},
+	} {
+		r := httptest.NewRequest("POST", "/", nil)
+		r.RemoteAddr = net.JoinHostPort(c.peer, "4000")
+		if c.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", c.forwarded)
+		}
+		if got := s.address(r).String(); got != c.want || s.nearby(r) != c.nearby {
+			t.Errorf("%s for %q: %s, nearby %v", c.peer, c.forwarded, got, s.nearby(r))
+		}
+	}
+}
+
+// The account isn't for whoever finds the app from the internet.
+func TestSetupFromAfar(t *testing.T) {
+	s, c := setup(t)
+	good := obj{"username": "ian", "password": "correct horse"}
+	c.hdr = obj2("X-Forwarded-For", "203.0.113.9")
+	c.do("POST", "/auth/setup", good, 403)
+	s.proxies, _ = ParseProxies("127.0.0.1")
+	c.do("POST", "/auth/setup", good, 403)
+	c.hdr = obj2("X-Forwarded-For", "192.168.1.5")
+	c.do("POST", "/auth/setup", good, 204)
 }
 
 func obj2(k, v string) map[string]string { return map[string]string{k: v} }
