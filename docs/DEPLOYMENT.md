@@ -5,7 +5,10 @@ docker compose up -d --build
 ```
 
 Open `http://<server>:5510` and create the account at once: the first visitor
-gets it. Only the local network and Tailscale can, not the internet. There is no published image yet.
+gets it. Other addresses than those of the local network and Tailscale are
+refused, but don't rely on it where the internet can reach the port: Docker
+can hide the visitor's address behind its own, for one with IPv6, and so does a
+reverse proxy that sends no `X-Forwarded-For`. There is no published image yet.
 
 | Variable | Default | |
 |---|---|---|
