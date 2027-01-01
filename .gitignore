@@ -18,3 +18,8 @@
 /.handoff/
 /AGENTS.md
 /CLAUDE.md
+
+# The web UI: dependencies and the build that go:embed takes in
+/web/node_modules/
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep

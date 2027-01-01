@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Started as root: gives /config to PUID:PGID and drops to that user. Started
+# with `user:` or --user: runs as given. Download folders are never chowned.
+set -eu
+
+case "${1:-}" in -*) set -- xdcc-core "$@" ;; esac
+die() { echo "xdcc-core entrypoint: $*" >&2; exit 1; }
+
+umask "${UMASK:-002}" || die "UMASK must be an octal mask such as 002"
+[ "$(id -u)" = 0 ] || exec "$@"
+
+PUID="${PUID:-1000}"
+PGID="${PGID:-1000}"
+for v in "$PUID" "$PGID"; do
+  case "$v" in '' | *[!0-9]*) die "PUID and PGID must be numbers, as shown by \`id\` on the host" ;; esac
+done
+dir="${XDCC_CONFIG_DIR:-/config}"
+mkdir -p "$dir"
+find "$dir" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown "$PUID:$PGID" {} + || die "can't give $dir to $PUID:$PGID"
+for d in "${XDCC_INCOMPLETE_DIR:-/downloads/incomplete}" "${XDCC_COMPLETE_DIR:-/downloads/complete}"; do
+  # A fresh mount belongs to root; only folders made here change hands.
+  [ -d "$d" ] || { mkdir -p "$d" && chown "$PUID:$PGID" "$d"; } || die "can't make $d"
+done
+exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups --inh-caps=-all --no-new-privs -- "$@"

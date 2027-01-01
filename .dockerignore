@@ -1,0 +1,7 @@
+.git
+.github
+docs
+testdata
+**/testdata
+web/node_modules
+internal/webui/dist/*

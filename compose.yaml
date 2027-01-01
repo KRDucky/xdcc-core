@@ -1,0 +1,22 @@
+# XDCC Core. docker compose up -d --build, then open http://<server>:5510
+# and create the account right away: whoever comes first gets it.
+services:
+  xdcc-core:
+    image: xdcc-core:local
+    build: .
+    restart: unless-stopped
+    environment:
+      PUID: "1000" # the owner of the download folder; see `id`
+      PGID: "1000"
+      TZ: Etc/UTC
+    ports:
+      - "5510:5510"
+      # Only for passive DCC, which most bots don't need. Turn it on in
+      # Settings with the same range, and forward it in the router.
+      # - "49152-49160:49152-49160"
+    volumes:
+      - ./config:/config
+      # One mount for both folders, so that finishing a download is a rename.
+      # Give Curator the same mount at the same path.
+      - ./downloads:/downloads
+    stop_grace_period: 45s

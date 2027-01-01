@@ -1,0 +1,366 @@
+openapi: 3.1.0
+info:
+  title: XDCC Core API
+  version: "1"
+  license: { name: GPL-3.0-or-later, identifier: GPL-3.0-or-later }
+  description: |
+    Manage XDCC downloads. Send the API key from Settings in the `X-Api-Key`
+    header, or as a bearer token. See docs/API.md for the download lifecycle
+    and an integration example.
+
+    Times are Unix seconds and sizes are bytes. Within version 1, fields and
+    statuses may be added: ignore what you don't know.
+servers: [{ url: /api/v1 }]
+security: [{ key: [] }, { bearer: [] }, { session: [] }]
+
+paths:
+  /health:
+    get: { summary: The process is up, security: [], responses: { "200": { description: Up } } }
+  /ready:
+    get:
+      summary: The app can work
+      security: []
+      responses: { "200": { description: Ready }, "503": { $ref: "#/components/responses/Error" } }
+  /openapi.yaml:
+    get: { summary: This document, security: [], responses: { "200": { description: YAML } } }
+  /auth:
+    get:
+      summary: Whether an account exists and this browser is signed in
+      security: []
+      responses:
+        "200":
+          description: State
+          content: { application/json: { schema: { type: object, properties: { setup_needed: { type: boolean }, signed_in: { type: boolean } } } } }
+  /auth/setup:
+    post:
+      summary: Create the account, once
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Credentials" }
+      responses: { "204": { description: Created and signed in }, default: { $ref: "#/components/responses/Error" } }
+  /auth/login:
+    post:
+      summary: Sign a browser in
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Credentials" }
+      responses: { "204": { description: Signed in }, default: { $ref: "#/components/responses/Error" } }
+  /auth/logout:
+    post: { summary: Sign this browser out, security: [{ session: [] }], responses: { "204": { description: Done } } }
+  /auth/password:
+    post:
+      summary: Change the password and sign out every other browser
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [current, new], properties: { current: { type: string }, new: { type: string } } } } }
+      responses: { "204": { description: Changed }, default: { $ref: "#/components/responses/Error" } }
+  /auth/key:
+    get: { summary: Show the API key, security: [{ session: [] }], responses: { "200": { $ref: "#/components/responses/Key" } } }
+    post: { summary: Replace the API key, security: [{ session: [] }], responses: { "200": { $ref: "#/components/responses/Key" } } }
+  /system:
+    get:
+      summary: Version, capabilities, folders and figures
+      responses:
+        "200":
+          description: System
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string, const: xdcc-core }
+                  version: { type: string }
+                  api_version: { type: integer }
+                  started_at: { type: integer }
+                  complete_dir: { type: string, description: The folder that full_path is in }
+                  capabilities: { type: array, items: { type: string } }
+                  stats: { $ref: "#/components/schemas/Stats" }
+                  totals: { type: object, properties: { completed: { type: integer }, completed_bytes: { type: integer }, failed: { type: integer } } }
+  /events:
+    get:
+      summary: Server-Sent Events
+      description: |
+        `hello` comes first: read the state then, and after every reconnect.
+        `download` has a Download, `removed` an ID, `stats` the Stats once a
+        second. `networks` has no data: read /networks again. A client that
+        falls behind is disconnected.
+      responses: { "200": { description: Stream, content: { text/event-stream: { schema: { type: string } } } } }
+  /downloads:
+    get:
+      summary: List downloads, unfinished first in queue order, then newest first
+      parameters:
+        - { name: ids, in: query, description: Comma-separated. Unknown IDs are left out, schema: { type: string } }
+        - { name: status, in: query, description: "Comma-separated statuses, or `unfinished` or `finished`", schema: { type: string } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: search, in: query, description: Words in the name or bot, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: A page
+          content:
+            application/json:
+              schema: { type: object, properties: { downloads: { type: array, items: { $ref: "#/components/schemas/Download" } }, more: { type: boolean } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      summary: Add a download
+      description: |
+        Safe to repeat. With a `ref` that was used before, or for a pack that
+        is already on its way, it answers 200 with that download and
+        `existed: true`.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/NewDownload" } } }
+      responses:
+        "200": { $ref: "#/components/responses/Added" }
+        "201": { $ref: "#/components/responses/Added" }
+        default: { $ref: "#/components/responses/Error" }
+  /downloads/parse:
+    post:
+      summary: Read pasted XDCC commands, without adding anything
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string, examples: ["/msg Bot xdcc batch 1-3"] } } } } }
+      responses:
+        "200":
+          description: The packs asked for
+          content:
+            application/json:
+              schema: { type: object, properties: { requests: { type: array, items: { type: object, properties: { bot: { type: string }, pack: { type: integer } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /downloads/order:
+    post:
+      summary: Put the named downloads in this order, in the places they have now
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [ids], properties: { ids: { type: array, maxItems: 500, items: { type: string } } } } } }
+      responses: { "204": { description: Done }, default: { $ref: "#/components/responses/Error" } }
+  /downloads/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      summary: One download and its log
+      responses:
+        "200":
+          description: Download
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  download: { $ref: "#/components/schemas/Download" }
+                  log: { type: array, items: { $ref: "#/components/schemas/LogEntry" } }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Change the priority
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [priority], properties: { priority: { $ref: "#/components/schemas/Priority" } } } } }
+      responses: { "204": { description: Done }, default: { $ref: "#/components/responses/Error" } }
+    delete:
+      summary: Remove a download from the list, stopping it if it runs
+      description: An unfinished file is always deleted. A finished one only with delete_files=true.
+      parameters: [{ name: delete_files, in: query, schema: { type: boolean, default: false } }]
+      responses: { "204": { description: Removed }, default: { $ref: "#/components/responses/Error" } }
+  /downloads/{id}/pause:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post: { summary: Stop and keep what has arrived, responses: { "204": { description: Accepted }, default: { $ref: "#/components/responses/Error" } } }
+  /downloads/{id}/resume:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post: { summary: "Queue a paused, failed or cancelled download again", responses: { "204": { description: Accepted }, default: { $ref: "#/components/responses/Error" } } }
+  /downloads/{id}/cancel:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post: { summary: Stop, delete the unfinished file and keep the entry, responses: { "204": { description: Accepted }, default: { $ref: "#/components/responses/Error" } } }
+  /categories:
+    get:
+      summary: List categories
+      responses:
+        "200":
+          description: Categories
+          content: { application/json: { schema: { type: object, properties: { categories: { type: array, items: { $ref: "#/components/schemas/Category" } } } } } }
+  /categories/{name}:
+    parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+    put:
+      summary: Add a category or change its folder
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { folder: { type: string, description: Below the completed folder; the name by default } } } } }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/Category" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete: { summary: Remove a category, responses: { "204": { description: Removed }, default: { $ref: "#/components/responses/Error" } } }
+  /networks:
+    get:
+      summary: List networks with their connection's state
+      responses:
+        "200":
+          description: Networks. Passwords are never shown
+          content: { application/json: { schema: { type: object, properties: { networks: { type: array, items: { $ref: "#/components/schemas/Network" } } } } } }
+    post:
+      summary: Add a network
+      requestBody: { $ref: "#/components/requestBodies/Network" }
+      responses: { "201": { $ref: "#/components/responses/ID" }, default: { $ref: "#/components/responses/Error" } }
+  /networks/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    put:
+      summary: Replace a network
+      description: A password or key that isn't sent stays as it is; an empty one is cleared. Running downloads finish before the connection takes the change.
+      requestBody: { $ref: "#/components/requestBodies/Network" }
+      responses: { "200": { $ref: "#/components/responses/ID" }, default: { $ref: "#/components/responses/Error" } }
+    delete: { summary: Remove a network that no unfinished download needs, responses: { "204": { description: Removed }, default: { $ref: "#/components/responses/Error" } } }
+  /networks/{id}/connect:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post: { summary: "Connect now, also after the network refused us", responses: { "204": { description: Accepted }, default: { $ref: "#/components/responses/Error" } } }
+  /networks/{id}/disconnect:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post: { summary: Leave a network the queue doesn't need, responses: { "204": { description: Accepted }, default: { $ref: "#/components/responses/Error" } } }
+  /settings:
+    get:
+      summary: Read the settings
+      responses: { "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } } }
+    put:
+      summary: Change settings. A field that isn't sent stays
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+      responses:
+        "200": { description: The settings now, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    key: { type: apiKey, in: header, name: X-Api-Key }
+    bearer: { type: http, scheme: bearer }
+    session: { type: apiKey, in: cookie, name: xdcc_session }
+  parameters:
+    ID: { name: id, in: path, required: true, schema: { type: string } }
+  requestBodies:
+    Credentials:
+      required: true
+      content: { application/json: { schema: { type: object, required: [username, password], properties: { username: { type: string }, password: { type: string, minLength: 8 } } } } }
+    Network:
+      required: true
+      content: { application/json: { schema: { $ref: "#/components/schemas/NetworkInput" } } }
+  responses:
+    Error:
+      description: |
+        The message is for people; decide by the code: invalid, unauthorized,
+        cross_origin, not_found, conflict, too_large, rate_limited, not_ready
+        or internal.
+      content:
+        application/json:
+          schema: { type: object, properties: { error: { type: object, properties: { code: { type: string }, message: { type: string } } } } }
+    Key: { description: The key, content: { application/json: { schema: { type: object, properties: { api_key: { type: string } } } } } }
+    ID: { description: Saved, content: { application/json: { schema: { type: object, properties: { id: { type: string } } } } } }
+    Added:
+      description: The download. 201 if it is new
+      content: { application/json: { schema: { type: object, properties: { download: { $ref: "#/components/schemas/Download" }, existed: { type: boolean } } } } }
+  schemas:
+    Priority: { type: integer, enum: [-1, 0, 1], default: 0, description: Low, normal, high }
+    Status:
+      type: string
+      enum: [queued, waiting_network, waiting_channel, requesting, awaiting_offer, bot_queued, negotiating, connecting, downloading, finalizing, retrying, paused, completed, failed, cancelled]
+    LogEntry: { type: object, properties: { at: { type: integer }, text: { type: string } } }
+    Category: { type: object, properties: { name: { type: string }, folder: { type: string } } }
+    Stats:
+      type: object
+      properties:
+        speed: { type: integer, description: Bytes a second }
+        received: { type: integer, description: Since the app started }
+        disk_free: { type: integer }
+        disk_total: { type: integer }
+    NewDownload:
+      type: object
+      required: [bot, pack]
+      properties:
+        network_id: { type: string, description: This or network is required }
+        network: { type: string, description: The network's name }
+        channel: { type: string, description: Joined first if the network doesn't join it yet }
+        bot: { type: string }
+        pack: { type: integer, minimum: 1 }
+        name: { type: string, description: Shown until the bot names the file }
+        size: { type: integer, description: Shown until the bot gives the size }
+        category: { type: string }
+        folder: { type: string, description: Below the completed folder, instead of the category's }
+        priority: { $ref: "#/components/schemas/Priority" }
+        ref: { type: string, maxLength: 200, description: Your own ID for this download }
+        paused: { type: boolean }
+    Download:
+      type: object
+      properties:
+        id: { type: string }
+        ref: { type: string }
+        priority: { $ref: "#/components/schemas/Priority" }
+        network_id: { type: string }
+        network: { type: string }
+        channel: { type: string }
+        bot: { type: string }
+        pack: { type: integer }
+        name: { type: string }
+        category: { type: string }
+        folder: { type: string }
+        status: { $ref: "#/components/schemas/Status" }
+        needs_attention: { type: boolean, description: It waits for the user, not for time }
+        reason: { type: string, description: Why it waits or failed, for people }
+        error: { type: string, description: "Why it failed, for programs, such as invalid_pack or disk_full" }
+        size: { type: integer, description: 0 is unknown }
+        received: { type: integer }
+        bot_queue_position: { type: integer, description: 0 is unknown }
+        attempts: { type: integer }
+        integrity: { type: string, enum: ["", size, crc32, md5, sha256], description: How the finished file was checked. size means only its length }
+        path: { type: string, description: Below the completed folder, once completed }
+        full_path: { type: string, description: "The same, as this app sees it" }
+        speed: { type: integer }
+        eta_seconds: { type: [integer, "null"] }
+        created_at: { type: integer }
+        started_at: { type: integer }
+        finished_at: { type: integer }
+    NetworkInput:
+      type: object
+      required: [name, host, port, nick]
+      properties:
+        name: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        tls: { type: boolean, default: true }
+        nick: { type: string }
+        alt_nicks: { type: array, items: { type: string } }
+        real_name: { type: string }
+        channels: { type: array, items: { type: object, required: [name], properties: { name: { type: string }, key: { type: string } } } }
+        sasl_user: { type: string }
+        sasl_password: { type: string }
+        server_password: { type: string }
+        enabled: { type: boolean, default: true }
+        always_on: { type: boolean, description: "Stay connected, instead of only when a download needs it" }
+    Network:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        tls: { type: boolean }
+        nick: { type: string }
+        alt_nicks: { type: array, items: { type: string } }
+        real_name: { type: string }
+        channels: { type: array, items: { type: object, properties: { name: { type: string }, has_key: { type: boolean } } } }
+        sasl_user: { type: string }
+        has_sasl_password: { type: boolean }
+        has_server_password: { type: boolean }
+        enabled: { type: boolean }
+        always_on: { type: boolean }
+        state: { type: string, enum: ["off", idle, connecting, connected, disconnecting, failed] }
+        current_nick: { type: string }
+        problem: { type: string }
+        refused_channels: { type: array, items: { type: string } }
+        log: { type: array, items: { $ref: "#/components/schemas/LogEntry" } }
+    Settings:
+      type: object
+      properties:
+        max_active: { type: integer, description: Downloads at once. Those in a bot's queue don't count }
+        max_per_network: { type: integer, description: 0 is no limit of its own }
+        speed_limit: { type: integer, description: Bytes a second for everything; 0 is none }
+        max_attempts: { type: integer, description: Automatic retries of one download }
+        idle_minutes: { type: integer }
+        queue_wait_hours: { type: integer }
+        allow_private: { type: boolean, description: Accept bots on private addresses }
+        passive_enabled: { type: boolean }
+        passive_address: { type: string }
+        passive_first_port: { type: integer }
+        passive_last_port: { type: integer }
