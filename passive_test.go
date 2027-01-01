@@ -84,8 +84,14 @@ func checkListeners(t *testing.T, items []EventItem, bind netip.Addr) []Event {
 // firstListening reports the first EventListening's address, as it happens.
 func firstListening(tr *Transfer) <-chan netip.AddrPort {
 	out := make(chan netip.AddrPort, 1)
+	ready := make(chan struct{})
 	go func() {
+		first := true
 		for it := range tr.Events(context.Background()) {
+			if first {
+				first = false
+				close(ready)
+			}
 			if it.Kind == ItemEvent && it.Event.Kind == EventListening {
 				out <- it.Event.Peer
 				break
@@ -93,6 +99,7 @@ func firstListening(tr *Transfer) <-chan netip.AddrPort {
 		}
 		close(out)
 	}()
+	<-ready
 	return out
 }
 
@@ -135,8 +142,7 @@ func failedWith(t *testing.T, o TerminalState, k ErrorKind) {
 // without listening.
 func TestPassiveOffByDefault(t *testing.T) {
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true}, noRetry)
-	tr := r.request(1)
-	items := collect(tr)
+	tr, items := r.watch(1)
 	failedWith(t, wait(t, tr, 10*time.Second), KindPolicyRefused)
 	if got := <-items; count(got, EventListening) != 0 || count(got, EventOfferRejected) != 1 {
 		t.Fatalf("listening %d, rejected %d", count(got, EventListening), count(got, EventOfferRejected))
@@ -151,9 +157,8 @@ func TestPassiveDownload(t *testing.T) {
 		Packs:  []sim.Pack{{Number: 1, Name: "file.bin", Content: content}},
 		Faults: []sim.Fault{{Kind: sim.FaultSlow, N: 64 << 10, Delay: 5 * time.Millisecond}}},
 		passiveOpt(lo4))
-	tr := r.request(1)
-	listening := firstListening(tr)
-	items := collect(tr)
+	var listening <-chan netip.AddrPort
+	tr, items := r.watch(1, func(tr *Transfer) { listening = firstListening(tr) })
 	waitState(t, tr, StateReceiving)
 	advertised, ok := <-listening
 	if !ok {
@@ -187,8 +192,7 @@ func TestPassiveResume(t *testing.T) {
 			c.Timeouts.Checkpoint = 10 * time.Millisecond
 		})
 	seedPartial(t, r, 100_000)
-	tr := r.request(1)
-	items := collect(tr)
+	tr, items := r.watch(1)
 	r.mustComplete(tr, content)
 	got := <-items
 	if !resumed(got) || count(got, EventResumeAccepted) != 1 {
@@ -218,8 +222,7 @@ func TestPassiveAcceptWrongToken(t *testing.T) {
 			c.Timeouts.Checkpoint = 10 * time.Millisecond
 		})
 	seedPartial(t, r, 100_000)
-	tr := r.request(1)
-	items := collect(tr)
+	tr, items := r.watch(1)
 	failedWith(t, wait(t, tr, 10*time.Second), KindAcceptMismatch)
 	if count(<-items, EventListening) != 0 {
 		t.Fatal("listened after a mismatched ACCEPT")
@@ -233,8 +236,7 @@ func TestPassiveTimeout(t *testing.T) {
 	// 127.0.0.2: nothing ever reaches it.
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true}, noRetry, listenWindow(300*time.Millisecond),
 		passiveOpt(lo4, func(p *PassivePolicy) { p.Bind = lo4b }))
-	tr := r.request(1)
-	items := collect(tr)
+	tr, items := r.watch(1)
 	start := time.Now()
 	failedWith(t, wait(t, tr, 10*time.Second), KindListenTimeout)
 	if d := time.Since(start); d > 5*time.Second {
@@ -253,8 +255,7 @@ func TestPassiveWrongSource(t *testing.T) {
 
 	t.Run("warn only", func(t *testing.T) {
 		r := newRig(t, bc, passiveOpt(lo4))
-		tr := r.request(1)
-		items := collect(tr)
+		tr, items := r.watch(1)
 		r.mustComplete(tr, content)
 		got := <-items
 		m := events(got, EventSourceMismatch)
@@ -266,8 +267,7 @@ func TestPassiveWrongSource(t *testing.T) {
 	t.Run("require match", func(t *testing.T) {
 		r := newRig(t, bc, noRetry, listenWindow(time.Second),
 			passiveOpt(lo4, func(p *PassivePolicy) { p.SourceCheck = SourceCheckRequireMatch }))
-		tr := r.request(1)
-		items := collect(tr)
+		tr, items := r.watch(1)
 		failedWith(t, wait(t, tr, 10*time.Second), KindListenTimeout)
 		got := <-items
 		m := events(got, EventSourceMismatch)
@@ -286,9 +286,8 @@ func TestPassiveWrongSource(t *testing.T) {
 		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true,
 			Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}},
 			passiveOpt(lo4, func(p *PassivePolicy) { p.SourceCheck = SourceCheckRequireMatch }))
-		tr := r.request(1)
-		listening := firstListening(tr)
-		items := collect(tr)
+		var listening <-chan netip.AddrPort
+		tr, items := r.watch(1, func(tr *Transfer) { listening = firstListening(tr) })
 		intruded := make(chan error, 1)
 		go func() {
 			ap, ok := <-listening
@@ -316,8 +315,7 @@ func TestPassiveWrongSource(t *testing.T) {
 	t.Run("require match, unusable address", func(t *testing.T) {
 		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true, Host: "0.0.0.0"}, noRetry,
 			passiveOpt(lo4, func(p *PassivePolicy) { p.SourceCheck = SourceCheckRequireMatch }))
-		tr := r.request(1)
-		items := collect(tr)
+		tr, items := r.watch(1)
 		failedWith(t, wait(t, tr, 10*time.Second), KindPolicyRefused)
 		got := <-items
 		if count(got, EventListening) != 0 || count(got, EventOfferRejected) != 1 {
@@ -348,8 +346,7 @@ func TestPassivePortExhaustion(t *testing.T) {
 
 	r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true}, noRetry,
 		passiveOpt(lo4, func(pp *PassivePolicy) { pp.Ports = PortRange{p, p} }))
-	tr := r.request(1)
-	items := collect(tr)
+	tr, items := r.watch(1)
 	failedWith(t, wait(t, tr, 10*time.Second), KindListenFailed)
 	if count(<-items, EventListening) != 0 {
 		t.Fatal("listening without a port")
@@ -364,8 +361,7 @@ func TestPassivePortExhaustion(t *testing.T) {
 	r2 := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Passive: true,
 		Packs: []sim.Pack{{Number: 1, Name: "file.bin", Content: content}}}, noRetry, // one attempt: a retry would hide a give-up at the held port
 		passiveOpt(lo4, func(pp *PassivePolicy) { pp.Ports = ports }))
-	tr2 := r2.request(1)
-	items2 := collect(tr2)
+	tr2, items2 := r2.watch(1)
 	r2.mustComplete(tr2, content)
 	ls := checkListeners(t, <-items2, netip.Addr{})
 	if len(ls) != 1 {
@@ -397,8 +393,7 @@ func TestIPv6(t *testing.T) {
 
 	t.Run("active", func(t *testing.T) {
 		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Host: "::1", Packs: packs}, allow6)
-		tr := r.request(1)
-		items := collect(tr)
+		tr, items := r.watch(1)
 		r.mustComplete(tr, content)
 		if c := events(<-items, EventConnected); len(c) != 1 || c[0].Peer.Addr() != lo6 {
 			t.Fatalf("connected %+v", c)
@@ -412,8 +407,7 @@ func TestIPv6(t *testing.T) {
 	t.Run("passive", func(t *testing.T) {
 		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Host: "::1", Passive: true, Packs: packs},
 			passiveOpt(lo6, func(p *PassivePolicy) { p.SourceCheck = SourceCheckRequireMatch }))
-		tr := r.request(1)
-		items := collect(tr)
+		tr, items := r.watch(1)
 		r.mustComplete(tr, content)
 		got := <-items
 		if ls := checkListeners(t, got, netip.Addr{}); len(ls) != 1 || ls[0].Peer.Addr() != lo6 {
@@ -428,8 +422,7 @@ func TestIPv6(t *testing.T) {
 		// only; an IPv6 listener is dialed from a system-chosen address.
 		r := newRig(t, sim.BotConfig{Profile: sim.IrofferLike, Host: "::1", Passive: true, PassiveSource: lo4c, Packs: packs},
 			passiveOpt(lo6, func(p *PassivePolicy) { p.SourceCheck = SourceCheckRequireMatch }))
-		tr := r.request(1)
-		items := collect(tr)
+		tr, items := r.watch(1)
 		r.mustComplete(tr, content)
 		if c := events(<-items, EventConnected); len(c) != 1 || c[0].Peer.Addr() != lo6 {
 			t.Fatalf("connected %+v", c)

@@ -37,6 +37,8 @@ type pump struct {
 	quit  chan struct{}
 	sent  []string      // outbound lines written, for assertions
 	gate  chan struct{} // the writer reads outbound only while this is closed
+
+	hold sync.Mutex // held by the writer for each line it writes
 }
 
 func newPump(t *testing.T, addr, nick string, host link.Host) *pump {
@@ -119,7 +121,9 @@ func (p *pump) writer() {
 		}
 		p.mu.Unlock()
 		if it.Epoch == cur && conn != nil {
+			p.hold.Lock()
 			conn.Write(it.Line.ToWire())
+			p.hold.Unlock()
 		}
 	}
 }
@@ -326,6 +330,20 @@ func (r *rig) second(nick string) *Client {
 	r.t.Cleanup(func() { c.Shutdown(context.Background(), ShutdownGraceful) })
 	newPump(r.t, r.srv.Addr(), nick, host)
 	return c
+}
+
+// watch requests a pack and collects its events. The request goes out only
+// once the subscriptions are there, also those that also makes, so the bot's
+// answer can't come before them. It needs the pump.
+func (r *rig) watch(pack uint32, also ...func(*Transfer)) (*Transfer, <-chan []EventItem) {
+	r.t.Helper()
+	r.p.hold.Lock()
+	defer r.p.hold.Unlock()
+	tr := r.request(pack)
+	for _, f := range also {
+		f(tr)
+	}
+	return tr, collect(tr)
 }
 
 func (r *rig) request(pack uint32, mods ...func(PackRequest) PackRequest) *Transfer {
