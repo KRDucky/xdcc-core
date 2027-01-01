@@ -41,14 +41,13 @@ Claude and Codex may alternate implementation/review roles as assigned by Ian. A
 
 | Item | Verified repository state |
 |---|---|
-| Main at inspection | `cb95ec9b8abb3d61ede77834fcf663cef3fb28f3` — merge of #39 (library soak acceptance) |
-| Library phase | Existing documentation reports M0–M12, G0 and E1 complete; release candidate v0.1.0-rc.2. Do not infer a published stable release. |
-| Active application PR | [#40 — Add the download application: queue, HTTP API and web UI](https://github.com/KRDucky/xdcc-core/pull/40), branch `app`, head `6f77be66ef922735603edcf3563215d6f6e257a4`, open at inspection |
-| Contributor | PR reports Claude Code generated implementation; do not overwrite its branch. |
-| Application status | **Ready for independent review, not merged at inspection.** PR proposes SQLite queue, versioned API/SSE, React/TypeScript UI, container deployment and a Curator API mapping. |
-| Branding | Packwright is owner-selected; PR #40 currently describes `cmd/xdcc-core`, so verify branding/binary/config naming against the actual branch with the implementation owner. Do not rename the repository/module. |
-| Curator adapter | Not implemented according to PR #40. Curator's architecture decision is already merged in its own repository. |
-| Next coordinated action | Review current #40 head, reconcile the approved branding and application behavior, record findings/evidence and agree on fixes with the implementation owner. No review or test result is certified by this initial ledger. |
+| Main at inspection | `7d26300ea1cbb3c728f7154c355fbdb3373ff53a` — merge of #40 (Packwright) |
+| Library phase | Existing documentation reports M0–M12, G0 and E1 complete; `v0.1.0` is tagged at `cb95ec9` according to `docs/PROJECT_MEMORY.md`. |
+| Application | [#40 — Add Packwright](https://github.com/KRDucky/xdcc-core/pull/40), branch `app`, head `e815a727adf201c2559d0ff8562ae3189c455905`, **merged**. Not released. |
+| Contributor | Claude Code implemented #40. |
+| Branding | Done in #40: program, image, database, web UI and `PACKWRIGHT_` settings. Repository, module and library stay XDCC Core. |
+| Curator adapter | Not implemented. `docs/CURATOR_INTEGRATION.md` maps Curator's download-client interface to the API. |
+| Next coordinated action | Unassigned. Candidates: an independent review of the merged code at `7d26300`, and a test against a bot that Ian runs or has permission for. Ian assigns. |
 
 ### PR #40 reported validation (not independently rerun)
 
@@ -91,5 +90,21 @@ Append a new entry when implementation is ready for review, review has concluded
 - Tests: documentation-only; no Go, browser or runtime tests executed for this ledger.
 - Next action: both agents use this ledger; implementation owner/reviewer coordinate the live application PR at its latest SHA.
 - Authorization: owner requested the coordination file; no application release or production deployment authorized by this request.
+
+### 2027-01-01 18:17 UTC — Claude Code / Packwright application, PR #40
+- Role: implementation
+- Status: merged
+- Branch / PR: `app`, [#40](https://github.com/KRDucky/xdcc-core/pull/40)
+- Base SHA: `cb95ec9b8abb3d61ede77834fcf663cef3fb28f3`
+- Implementation head SHA: `e815a727adf201c2559d0ff8562ae3189c455905`; merge commit `7d26300ea1cbb3c728f7154c355fbdb3373ff53a`
+- Scope: queue, HTTP API, web UI, container. Excluded: Curator's side, releases, published images, public IRC.
+- Changes since the snapshot of `6f77be6`: the Packwright names, default group 1500 and umask 022 (`bb8780b`); orderly shutdown when serving fails, clearer lock errors (`e815a72`).
+- Owner decisions: the first account takes a one-time setup code from the log; the Packwright name; "merge when ready".
+- Commands and outcomes: CI passed on `e815a72` (Go tests with the race detector, fuzz smoke, web UI and image build, API compatibility, dependency policy, specification checks). The long acceptance and large-file jobs don't run on pull requests; they were started on `main` by the merge, and their result isn't recorded here. Locally after the last change: race tests, vet and staticcheck of `cmd/` only, and a start, second-instance and stop check by hand.
+- Reviews: Bugbot, Cursor's security reviewer and Graphify, all automatic. Graphify last reviewed `bb8780b`, not `e815a72`. No independent review by Codex or a person took place.
+- Findings declined, with reasons on the PR: a duplicate-add race that can't be reached, `PUT` defaults that are documented, and publishing the web port on all addresses.
+- Outstanding gaps: no real bot or public network tested; TLS, SASL and passive DCC not tested through the app; some library tests subscribe to events after sending a request and could fail on a slow machine (fixed in `passive_test.go` only); the features and digest pins listed under #40 above.
+- Next action and assigned owner: none assigned; Ian decides.
+- Merge/release authorization: Ian approved the merge in the project chat at 17:59 UTC. No release or deployment authorized.
 
 **Packwright handles downloading. Curator handles media management. Keep that boundary intact.**
