@@ -350,7 +350,7 @@ func TestRestart(t *testing.T) {
 
 // TestSettle covers a crash on either side of the move into place.
 func TestSettle(t *testing.T) {
-	for _, where := range []string{"before", "after", "copied", "taken"} {
+	for _, where := range []string{"before", "after", "copied", "taken", "twin"} {
 		t.Run(where, func(t *testing.T) {
 			s := server(t)
 			bot(t, s, sim.BotConfig{Packs: []sim.Pack{}})
@@ -372,6 +372,13 @@ func TestSettle(t *testing.T) {
 				}
 				os.WriteFile(filepath.Join(a.dir, "complete", "whole.bin"), []byte(there), 0o644)
 			}
+			if where == "twin" { // the same file, moved by a download that didn't finish
+				e := a.add(Request{Pack: 8, Paused: true}).Download
+				e.Path = raw.Path
+				if err := a.db.SaveDownload(e); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := a.db.SaveDownload(raw); err != nil {
 				t.Fatal(err)
 			}
@@ -380,7 +387,7 @@ func TestSettle(t *testing.T) {
 			}
 			got := a.wait(d.ID, database.Completed, database.Failed)
 			want, left := "whole.bin", 1
-			if where == "taken" {
+			if where == "taken" || where == "twin" {
 				want, left = "whole (1).bin", 2
 			}
 			if b, _ := os.ReadFile(got.FullPath); got.Path != want || string(b) != "12345" {
@@ -690,6 +697,12 @@ func TestTLSPolicyIsKept(t *testing.T) {
 	b := start(t, dir)
 	if got, ok := b.sts.Load("irc.example.net"); !ok || got.Port != p.Port || got.Duration != p.Duration || !got.Expires.Equal(p.Expires) {
 		t.Errorf("after a restart: %+v %v", got, ok)
+	}
+	if err := b.db.SetValue(stsName("irc.example.net"), "{"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := b.sts.Load("irc.example.net"); !ok || got.Port != 6697 || !got.Expires.After(time.Now()) {
+		t.Errorf("unreadable: %+v %v", got, ok)
 	}
 	b.sts.Delete("irc.example.net")
 	if _, ok := b.sts.Load("irc.example.net"); ok {

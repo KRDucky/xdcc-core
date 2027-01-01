@@ -5,6 +5,7 @@ package downloads
 import (
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	"github.com/KRDucky/xdcc-core/internal/database"
 	"github.com/KRDucky/xdcc-core/link/ircclient"
@@ -19,7 +20,8 @@ type stsStore struct {
 
 func stsName(host string) string { return "sts:" + host }
 
-// Load returns the policy for host.
+// Load returns the policy for host. One that can't be read still demands TLS,
+// on the usual port; the server then replaces it.
 func (s *stsStore) Load(host string) (p ircclient.STSPolicy, ok bool) {
 	raw, err := s.db.Value(stsName(host))
 	if err == nil && raw == "" {
@@ -30,8 +32,9 @@ func (s *stsStore) Load(host string) (p ircclient.STSPolicy, ok bool) {
 	}
 	if err != nil {
 		s.log.Error("can't read a network's TLS policy", "host", host, "error", err)
+		p = ircclient.STSPolicy{Port: 6697, Duration: time.Hour, Expires: time.Now().Add(time.Hour)}
 	}
-	return p, err == nil
+	return p, true
 }
 
 // Store replaces the policy for host.

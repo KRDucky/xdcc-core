@@ -186,14 +186,16 @@ func (m *Manager) settle(r *running, d *database.Download) (bool, error) {
 }
 
 // ours tells whether the file at d.Path is this download's. The path was saved
-// before the move, so another download or program may have taken the name.
+// before the move, so another download or program may have taken the name. While
+// the source is here, any other download with the path counts, finished or not:
+// at worst the file is then stored twice, never lost.
 func (m *Manager) ours(root *os.Root, d *database.Download, here bool) (bool, error) {
-	l, err := m.db.Downloads(database.Filter{Statuses: []database.Status{database.Completed}})
+	l, err := m.db.Downloads(database.Filter{})
 	if err != nil {
 		return false, err
 	}
 	for _, o := range l {
-		if o.ID != d.ID && o.Path == d.Path {
+		if o.ID != d.ID && o.Path == d.Path && (here || o.Status == database.Completed) {
 			return false, nil
 		}
 	}

@@ -304,7 +304,7 @@ func hashPassword(p string) (string, error) {
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) error {
 	if !s.nearby(r) {
-		return problem{403, "forbidden", "The account can only be created from the local network. Open the app there directly, or name your reverse proxy in XDCC_TRUSTED_PROXIES"}
+		return problem{403, "forbidden", "The account can only be created from the local network. Open the app there directly, or name your reverse proxy in XDCC_TRUSTED_PROXIES and have it send X-Forwarded-For"}
 	}
 	var c credentials
 	if err := read(r, &c); err != nil {
@@ -358,10 +358,12 @@ func (s *Server) trusted(a netip.Addr) bool {
 
 // address is the client's: the peer's, or what trusted proxies say. Each proxy
 // appends the address it saw, so the last one that isn't a trusted proxy is the
-// client; what stands before it is the client's own claim.
-func (s *Server) address(r *http.Request) netip.Addr {
+// client; what stands before it is the client's own claim. known is false when a
+// trusted proxy doesn't say who it speaks for, and a is then the proxy's.
+func (s *Server) address(r *http.Request) (a netip.Addr, known bool) {
 	peer, _ := netip.ParseAddrPort(r.RemoteAddr)
-	a := peer.Addr().Unmap().WithZone("")
+	a = peer.Addr().Unmap().WithZone("")
+	known = !s.trusted(a)
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for _, hop := range slices.Backward(hops) {
 		if !s.trusted(a) {
@@ -369,11 +371,11 @@ func (s *Server) address(r *http.Request) netip.Addr {
 		}
 		next, err := netip.ParseAddr(strings.TrimSpace(hop))
 		if err != nil {
-			break
+			return a, false
 		}
-		a = next.Unmap().WithZone("")
+		a, known = next.Unmap().WithZone(""), true
 	}
-	return a
+	return a, known
 }
 
 var tailscale = netip.MustParsePrefix("100.64.0.0/10")
@@ -385,8 +387,8 @@ func (s *Server) nearby(r *http.Request) bool {
 	if !s.trusted(peer.Addr().Unmap().WithZone("")) && (r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "") {
 		return false
 	}
-	a := s.address(r)
-	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || tailscale.Contains(a)
+	a, known := s.address(r)
+	return known && (a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || tailscale.Contains(a))
 }
 
 // attempt books a sign-in attempt, and refuses too many.
@@ -399,7 +401,7 @@ func (s *Server) attempt(r *http.Request) error {
 			delete(s.failures, a)
 		}
 	}
-	a := s.address(r)
+	a, _ := s.address(r)
 	f := s.failures[a]
 	if f.n >= maxFailures {
 		return problem{429, "rate_limited", "Too many attempts. Wait five minutes"}
@@ -430,7 +432,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	good := bcrypt.CompareHashAndPassword([]byte(pw), []byte(c.Password)) == nil
 	if !good || !strings.EqualFold(strings.TrimSpace(c.Username), name) {
-		s.log.Warn("sign-in refused", "address", s.address(r))
+		addr, _ := s.address(r)
+		s.log.Warn("sign-in refused", "address", addr)
 		return problem{401, "unauthorized", "The user name or password is wrong"}
 	}
 	return s.signIn(w, r)
@@ -439,7 +442,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 // signIn starts a session for whoever has just proved to know the password.
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) error {
 	s.mu.Lock()
-	delete(s.failures, s.address(r))
+	addr, _ := s.address(r)
+	delete(s.failures, addr)
 	s.mu.Unlock()
 	token := rand.Text()
 	if err := s.db.AddSession(hash(token), time.Now().Add(sessionLife)); err != nil {

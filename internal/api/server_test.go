@@ -171,14 +171,18 @@ func TestClientAddress(t *testing.T) {
 		{"172.18.0.3", "203.0.113.9", "203.0.113.9", false},
 		{"172.18.0.3", "192.168.1.5", "192.168.1.5", true},
 		{"172.18.0.3", "192.168.1.5, 203.0.113.9, 10.0.0.2", "203.0.113.9", false},
-		{"172.18.0.3", "nonsense", "172.18.0.3", true},
+		{"172.18.0.3", "172.18.0.1", "172.18.0.1", true}, // a client among the proxies
+		{"172.18.0.3", "", "172.18.0.3", false},          // the proxy doesn't say
+		{"172.18.0.3", "nonsense", "172.18.0.3", false},
+		{"172.18.0.3", "192.168.1.5, unknown", "172.18.0.3", false},
+		{"172.18.0.3", "nonsense, 10.0.0.2", "10.0.0.2", false},
 	} {
 		r := httptest.NewRequest("POST", "/", nil)
 		r.RemoteAddr = net.JoinHostPort(c.peer, "4000")
 		if c.forwarded != "" {
 			r.Header.Set("X-Forwarded-For", c.forwarded)
 		}
-		if got := s.address(r).String(); got != c.want || s.nearby(r) != c.nearby {
+		if got, _ := s.address(r); got.String() != c.want || s.nearby(r) != c.nearby {
 			t.Errorf("%s for %q: %s, nearby %v", c.peer, c.forwarded, got, s.nearby(r))
 		}
 	}
@@ -191,6 +195,10 @@ func TestSetupFromAfar(t *testing.T) {
 	c.hdr = obj2("X-Forwarded-For", "203.0.113.9")
 	c.do("POST", "/auth/setup", good, 403)
 	s.proxies, _ = ParseProxies("127.0.0.1")
+	c.do("POST", "/auth/setup", good, 403)
+	c.hdr = nil
+	c.do("POST", "/auth/setup", good, 403)
+	c.hdr = obj2("Forwarded", "for=203.0.113.9")
 	c.do("POST", "/auth/setup", good, 403)
 	c.hdr = obj2("X-Forwarded-For", "192.168.1.5")
 	c.do("POST", "/auth/setup", good, 204)
