@@ -10,6 +10,8 @@ services:
       PGID: "1500"
       TZ: Etc/UTC
     ports:
+      # All of the host's addresses. If one is public, name a local one, such
+      # as "192.168.1.10:5510:5510".
       - "5510:5510"
       # Only for passive DCC, which most bots don't need. Turn it on in
       # Settings with the same range, and forward it in the router.

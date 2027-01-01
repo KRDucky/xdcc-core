@@ -102,8 +102,10 @@ func run() error {
 		return err
 	}
 	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) {
 		return fmt.Errorf("another packwright already uses %s", config)
+	} else if err != nil {
+		return fmt.Errorf("locking %s: %w", config, err)
 	}
 	db, err := database.Open(filepath.Join(config, "packwright.db"))
 	if err != nil {
@@ -137,11 +139,12 @@ func run() error {
 		stop()
 	case <-ctx.Done():
 		log.Info("stopping")
-		s.Close()
-		end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		err = srv.Shutdown(end)
 	}
+	// Requests end before the database closes, also when serving failed.
+	s.Close()
+	end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = errors.Join(err, srv.Shutdown(end))
 	wg.Wait()
 	return err
 }
