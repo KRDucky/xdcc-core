@@ -20,12 +20,15 @@ import (
 // File name suffixes (SECURITY.md §5 rule 7 refuses names ending in them).
 const (
 	suffixPartial = PartialSuffix
-	suffixSidecar = ".xdccmeta"
+	suffixSidecar = SidecarSuffix
 	suffixTemp    = ".xdccmeta.tmp"
 )
 
 // PartialSuffix ends a partial's name: <name>.xdccpart.
 const PartialSuffix = ".xdccpart"
+
+// SidecarSuffix ends the name of a partial's record: <name>.xdccmeta.
+const SidecarSuffix = ".xdccmeta"
 
 // DefaultMode is the final permission of a published file (SECURITY.md §6).
 const DefaultMode os.FileMode = 0o640

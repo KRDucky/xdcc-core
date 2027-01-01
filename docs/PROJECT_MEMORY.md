@@ -2,10 +2,12 @@
 
 Current project state for contributors and agents. Keep this short and update it at each milestone.
 
-**Last updated:** 2026-12-17
+**Last updated:** 2027-01-01
 
 ## Current state
 
+- **Application (owner decision, 2027-01-01, ADR 0003):** the repository also holds the standalone download app, Packwright, in `cmd/packwright`. XDCC Core stays the name of the library, the repository and the module. First version on branch `app`: queue, networks, categories, history, HTTP API (`api/openapi.yaml`), web UI (`web/`), Docker image. Code: `internal/downloads` (queue and sessions), `internal/database`, `internal/api`, `internal/command`, `internal/webui`. Tested against `internal/sim` only. Not there yet: NickServ, per-transfer speed limits, schedules, directory browser, backup from the UI, scoped keys, metrics, the log in the UI, automated browser tests.
+- **Release:** `v0.1.0` of the library is tagged at `cb95ec9`.
 - **Language (owner decision, 2026-12-15):** Go 1.27, module `github.com/KRDucky/xdcc-core`, `CGO_ENABLED=0`, so that Curator can import it. The Rust implementation was ported (G0, `GO_PORT.md`, `G0_REPORT.md`) and removed; it remains in git history. Licence GPL-3.0-or-later.
 - **Platform scope (owner decision, 2026-11-03):** Linux only. Windows and macOS CI and support commitments are removed. Historical M0 to M2 results remain evidence for their revisions. Conservative filename sanitization is unchanged.
 - **Phase:** Phase 0 (research and design, revised after independent review of nine findings in three rounds, plus one clarification) led to the implementation milestones below; its unresolved questions remain in `COMPATIBILITY.md` §5, with the Tier 1 answers M11 gave.

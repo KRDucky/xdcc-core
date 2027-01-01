@@ -16,11 +16,13 @@ Linux; Windows and macOS support is out of scope.
 
 ## Setup
 
-Install Go 1.27 or newer. The module has three dependencies:
+Install Go 1.27 or newer, and Node 22 or newer for the web UI in `web/`
+(`npm ci && npm test && npm run build`). The library has three dependencies:
 `golang.org/x/sys` (`openat2`, `renameat2` and the other Linux calls of
 `internal/store`), `golang.org/x/text` (Unicode
 normalisation tables for filenames) and `pgregory.net/rapid` (property tests
-only). Commit `go.sum` so builds resolve
+only). The app adds `modernc.org/sqlite` and `golang.org/x/crypto`
+(ADR 0003). Commit `go.sum` so builds resolve
 exactly the reviewed dependency graph.
 
 Run from the repository root, as CI does:

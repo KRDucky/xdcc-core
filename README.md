@@ -1,4 +1,15 @@
-# XDCC Core
+# XDCC Core and Packwright
+
+Packwright is a download manager for XDCC, with a queue, a web UI and an
+[HTTP API](docs/API.md). XDCC Core is the Go library that it is built on.
+
+- **Packwright** (`cmd/packwright`) is new and unreleased. [Run it with
+  Docker](docs/DEPLOYMENT.md), or try it against simulated bots:
+  `(cd web && npm ci && npm run build) && go run ./tools/demo`. It has been
+  tested against those only, never on a public IRC network.
+- **XDCC Core** is described below.
+
+## The library
 
 A Go library for XDCC protocol handling and reliable DCC downloads, written for
 use in the Curator media manager and usable on its own.
